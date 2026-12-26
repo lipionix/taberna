@@ -3,6 +3,8 @@
 import json
 import os
 import time
+from collections import OrderedDict
+from threading import Lock
 from typing import NamedTuple
 
 from . import source
@@ -22,6 +24,43 @@ from .schemas import (
 _BUDGET_ERROR = (
     "Total photo response size limit exceeded; request fewer photos or smaller max_dim"
 )
+
+
+_CACHE_TTL = 900
+_CACHE_COUNT = 32
+_CACHE_BYTES = 20 * 1024 * 1024
+_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+_cache_lock = Lock()
+
+
+def clear_photo_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cached_photo(url: str, max_bytes: int) -> tuple[bytes, str] | None:
+    with _cache_lock:
+        entry = _cache.get(url)
+        if entry is None:
+            return None
+        expires, data, mime = entry
+        if expires <= time.monotonic():
+            del _cache[url]
+            return None
+        if len(data) > max_bytes:
+            raise ValueError(_BUDGET_ERROR)
+        _cache.move_to_end(url)
+        return data, mime
+
+
+def _cache_photo(url: str, data: bytes, mime: str) -> None:
+    with _cache_lock:
+        _cache[url] = (time.monotonic() + _CACHE_TTL, data, mime)
+        _cache.move_to_end(url)
+        size = sum(len(entry[1]) for entry in _cache.values())
+        while len(_cache) > _CACHE_COUNT or size > _CACHE_BYTES:
+            _, (_, evicted, _) = _cache.popitem(last=False)
+            size -= len(evicted)
 
 
 class LoadedPhoto(NamedTuple):
@@ -98,15 +137,22 @@ def load_offer_photos(
         except ValueError as exc:
             errors.append({"index": idx, "id": photo_id, "error": str(exc)})
             continue
-        if not is_fixture and live_fetches > 0:
-            time.sleep(source.PHOTO_REQUEST_INTERVAL_SECONDS)
         effective_max = min(PHOTO_MAX_BYTES, remaining_budget)
+        use_cache = not is_fixture and not blocked
         try:
-            if not is_fixture:
-                live_fetches += 1
-            data, mime_type = source.fetch_photo(
-                url, max_bytes=effective_max, blocked=blocked, provider=provider
-            )
+            cached = _cached_photo(url, effective_max) if use_cache else None
+            if cached is not None:
+                data, mime_type = cached
+            else:
+                if not is_fixture:
+                    if live_fetches:
+                        time.sleep(source.PHOTO_REQUEST_INTERVAL_SECONDS)
+                    live_fetches += 1
+                data, mime_type = source.fetch_photo(
+                    url, max_bytes=effective_max, blocked=blocked, provider=provider
+                )
+                if use_cache:
+                    _cache_photo(url, data, mime_type)
         except source.Limited as exc:
             limited_error = str(exc)
             errors.append({"index": idx, "id": photo_id, "error": limited_error})

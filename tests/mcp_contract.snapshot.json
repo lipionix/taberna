@@ -15,6 +15,22 @@
       "arguments": [
         {
           "description": "",
+          "name": "plan_id",
+          "required": true
+        },
+        {
+          "description": "",
+          "name": "offer_ids",
+          "required": true
+        }
+      ],
+      "description": "Compare 2–5 listings in one plan. Pass comma-separated offer_ids.",
+      "name": "compare_shortlist"
+    },
+    {
+      "arguments": [
+        {
+          "description": "",
           "name": "goal",
           "required": true
         },
@@ -1802,7 +1818,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}.",
+      "description": "Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans} with scope, pending, favorites, latest gaps, unfinished full run and checked_age_seconds.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},
@@ -1811,7 +1827,7 @@
       "name": "plans",
       "output_schema": {
         "$defs": {
-          "PlanRow": {
+          "PlanSummary": {
             "properties": {
               "baseline": {
                 "type": "integer"
@@ -1826,9 +1842,22 @@
                   }
                 ]
               },
+              "checked_age_seconds": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "config": {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              "favorites_count": {
+                "type": "integer"
               },
               "full": {
                 "anyOf": [
@@ -1840,7 +1869,13 @@
                   }
                 ]
               },
+              "gaps_count": {
+                "type": "integer"
+              },
               "id": {
+                "type": "integer"
+              },
+              "items_in_scope": {
                 "type": "integer"
               },
               "paused": {
@@ -1853,6 +1888,9 @@
                   }
                 ]
               },
+              "pending_reviews": {
+                "type": "integer"
+              },
               "revision": {
                 "type": "integer"
               },
@@ -1864,6 +1902,16 @@
                   "deleted"
                 ],
                 "type": "string"
+              },
+              "unfinished_full": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -1874,16 +1922,22 @@
               "baseline",
               "checked",
               "full",
-              "paused"
+              "paused",
+              "items_in_scope",
+              "pending_reviews",
+              "favorites_count",
+              "unfinished_full",
+              "gaps_count",
+              "checked_age_seconds"
             ],
-            "title": "PlanRow",
+            "title": "PlanSummary",
             "type": "object"
           }
         },
         "properties": {
           "plans": {
             "items": {
-              "$ref": "#/$defs/PlanRow"
+              "$ref": "#/$defs/PlanSummary"
             },
             "type": "array"
           }
@@ -1902,7 +1956,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text.",
+      "description": "Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1956,6 +2010,11 @@
               "remote"
             ],
             "type": "string"
+          },
+          "include_unpriced": {
+            "default": false,
+            "description": "Include listings with price=null when min_price/max_price is set.",
+            "type": "boolean"
           },
           "limit": {
             "anyOf": [
@@ -2171,6 +2230,16 @@
               }
             ]
           },
+          "checked_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "coverage": {
             "anyOf": [
               {
@@ -2279,6 +2348,10 @@
               }
             ]
           },
+          "unpriced_excluded": {
+            "description": "Count of price=null listings excluded by min_price/max_price before final group routing.",
+            "type": "integer"
+          },
           "visible_decisions": {
             "additionalProperties": {
               "type": "integer"
@@ -2288,6 +2361,8 @@
           }
         },
         "required": [
+          "checked_age_seconds",
+          "unpriced_excluded",
           "source",
           "snapshot",
           "checked",
@@ -3216,6 +3291,16 @@
             },
             "type": "array"
           },
+          "checked_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "items_in_scope": {
             "description": "Total listings in the current plan revision.",
             "type": "integer"
@@ -3239,6 +3324,7 @@
           }
         },
         "required": [
+          "checked_age_seconds",
           "plan",
           "run",
           "categories_seen",
@@ -3567,6 +3653,16 @@
             },
             "type": "array"
           },
+          "checked_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "items_in_scope": {
             "description": "Total listings in the current plan revision.",
             "type": "integer"
@@ -3590,6 +3686,7 @@
           }
         },
         "required": [
+          "checked_age_seconds",
           "plan",
           "run",
           "categories_seen",

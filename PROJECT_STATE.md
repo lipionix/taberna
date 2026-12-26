@@ -3,7 +3,7 @@
 Стабильные правила, карта модулей, плейбуки и команды — в [AGENTS.md](AGENTS.md). Архитектура — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - **Стек**: Python 3.13+, `uv.lock`, Pydantic v2, MCP SDK v2 (stdio), SQLite WAL + FTS5, Linux systemd user.
-- **Статус**: `0.2.0` (`taberna --version`, совпадает с версией MCP) + `offer_photos` в `Unreleased`. Локальная приёмка Ф1–Ф6 пройдена из установленного wheel.
+- **Статус**: `0.2.0` (`taberna --version`, совпадает с версией MCP) + улучшения MCP в `Unreleased`. Локальная приёмка Ф1–Ф6 пройдена из установленного wheel.
 - **CI**: `.github/workflows/ci.yml` (Python 3.13, 3.14, 3.15, pinned SHA, без systemd).
 - **Быстрая проверка**: `make test-fast` и `make mcp-smoke`.
 - **Полная проверка**: `make check` (`lock-check`, `docs-check`, `lint`, `format-check`, `typecheck`, `shellcheck`, `test` ≥90% с ветвями, `build`, `smoke`) и локально `make smoke-systemd`. Первичная настройка окружения и хуков: `make setup`.
@@ -19,7 +19,8 @@
 
 ## Эстафета
 
-- **Активный план**: нет.
-- **Последний подтверждённый этап**: MCP UX hardening для слабых моделей и lazy/codemode-харнессов (самодостаточные префиксы `[:120]` в `api.py`, расширенные `Quick signatures` и правила бюджета/дедупликации/раскрытия хвоста в `instructions.md` и `guides.py`, экранирование `|` в `gen_mcp_docs.py`, регрессионный тест префиксов в `tests/test_contract.py`, синк `MCP_REFERENCE.md` и снапшота; `make check` и `make mcp-smoke` зелёные, независимое ревью пройдено).
-- **Следующий шаг**: по запросу пользователя (например, независимая выборка пилота, `make smoke-systemd` или новый аудит/релиз).
-- **Непроверенный скоуп**: независимая выборка пилота и `make smoke-systemd`.
+- **Активный план** отсутствует.
+- **Последний этап** — сводки планов и возраст проверки, `results(include_unpriced=true)`, причины и критерии сравнения, кэш фото в памяти, промпт `compare_shortlist`. SQLite v3 без изменений.
+- **Особенности** — `unpriced_excluded` считается до окончательного распределения по группам. Для старых курсоров повторить запрос без `cursor`. Для проверки в IDE перезапустить MCP `taberna`.
+- **Следующий шаг** по запросу — независимая выборка пилота или отдельный план экспорта избранного в Markdown.
+- **Не проверены** живой OLX, независимая выборка пилота и `make smoke-systemd` на этом этапе.

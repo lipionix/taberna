@@ -8,12 +8,12 @@ Read these resources when needed instead of guessing contracts:
 - `taberna://guide/workflows` — standard call chains (discovery, control plan, batch triage, resale, monitoring).
 - `taberna://plans` — current saved plans list (JSON).
 - `taberna://plan/{plan_id}` and `taberna://status/{plan_id}` — single plan config and live status templates (JSON).
-Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`.
+Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`, `compare_shortlist` (2–5 comma-separated offer IDs).
 
 ## Coverage first
 - Preserve all plausible candidates, including sparse, old and miscategorized listings. Explicit exclude rules are hard constraints. Prefer flag_text for uncertain wording and avoid speculative exclusions. Keep alert_checks enabled unless requested otherwise.
 - Start triage with results(group="pending") after sync. The default 15 compact cards mix relevant, discounted, ambiguous, sparse, uncertain, fresh and long-waiting listings. Automatic exclusions remain at the tail for audit. Priority is a reading order, never proof of value or condition.
-- In results(group="pending"), compact cards expose `priority`, `reason`, `photos_total`, `description_len`, `same_seller_count` (when >1), `price_mentions`, `signal`, and `price_type`. Entries with `priority="sparse"` highlight sparsely described private listings (note: the field is `priority`, not `lane`), where `offer_photos` is the main way to verify model and condition.
+- In results(group="pending"), compact cards expose `criteria` when a comparison was attempted, plus `priority`, `reason`, `photos_total`, `description_len`, `same_seller_count` (when >1), `price_mentions`, `signal`, and `price_type`. Entries with `priority="sparse"` highlight sparsely described private listings (note: the field is `priority`, not `lane`), where `offer_photos` is the main way to verify model and condition.
 - Only `sync` and `offer_photos` perform network HTTP requests. All other tools (`results`, `offers`, `offer`, `status`, `plans`, `events`, `mark`, `review`, `review_batch`) are 100% local reads/writes (0 HTTP requests).
 - Inspect weak signal quotes in context. Open only promising or ambiguous IDs via offers or offer before reviewing. Use compact=false for full result cards. Do not infer a defect from warranty, testing, trade-in or an accessory alone.
 - Continue the same snapshot with cursor. After saving reviews, refresh pending without a cursor to reflect current decisions. Report unreviewed counts separately from search gaps. Sample exclusions and cross-check alternative queries.
@@ -26,17 +26,17 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 - Do not put bare accessory/packaging words (e.g. `коробка`, `чехол`, `зарядка`, `кабель`, `камера`) into `exclude_title`/`exclude_text` — use contextual phrases (`только ...`, `... для ...`) or `flag_text`. For short alphanumeric tokens in `extract`, set `scope: "title_first"` (or `"title"`) with negative context.
 - Use `exclude_text` for title and description only. Use `exclude_params` for structured fields.
 - Quick signatures (unknown top-level arguments are rejected):
-  - `plans() -> {plans}`
+  - `plans() -> {plans}` includes items_in_scope, pending_reviews, favorites_count, unfinished_full, gaps_count. In plans, status and results, checked_age_seconds is the age of the last check or null if unknown.
   - `plan(config={goal, mode, criteria: str, queries: [str], ranked: [{query, category_id?}], categories: [int], rules?: {extract: [ExtractRule], ...}}, replace?) -> {id, revision, state}`
   - `sync(plan_id, budget=8 [1..100], mode="resume"|"full"|"fresh"|"retry") -> {plan, run, items_in_scope, pending_reviews, ...}`
   - `status(plan_id, run_id?) -> {plan, run, items_in_scope, pending_reviews, categories_seen, access}`
-  - `results(plan_id, group=..., limit<=50 [def 15 pending / 10 other], min_price?, max_price?, text?, category_id?, new_to_plan?, cursor?, compact=true) -> {items, total, remaining_items, truncated, cursor, overlap}` (no `offset`)
+  - `results(plan_id, group=..., limit<=50 [def 15 pending / 10 other], min_price?, max_price?, include_unpriced=false, text?, category_id?, new_to_plan?, cursor?, compact=true) -> {items, total, remaining_items, truncated, cursor, overlap}` (no `offset`)
   - `offers(plan_id, offer_ids [1..25], include_details=true) -> {revision, offers, missing}`
   - `offer(plan_id, offer_id, scenario?, include_history=false) -> {offer, comparison, revision, photos_total, ...}`
   - `offer_photos(plan_id, offer_id, indices?, limit=3 [1..4], max_dim=1024 [320..1600]) -> {loaded, errors, ...} + ImageContent`
   - `review_batch(plan_id, items [1..25]) -> {saved, errors, saved_count, error_count}` (or single `review(...)`)
   - `mark(plan_id, offer_id, note?, favorite?, hidden?)`, `events(plan_id, after=0, limit=30 [1..100])`, `watch(plan_id, action)`
-- When the user specifies an explicit budget, filter `results` with `max_price` immediately and separately inspect `group="unpriced"` (which holds both `price=null` offers and `match` offers with `<3` peers, since `max_price` excludes `price=null`).
+- When the user specifies an explicit budget, filter `results` with `max_price` immediately and check `unpriced_excluded` (missing prices before final group routing). Repeat with `include_unpriced=true` to inspect those listings. Check `group="unpriced"` separately for matches without a discount estimate.
 - When running multiple plans for the same topic, deduplicate additional plans via `results(plan_id=<extra>, new_to_plan=<main>)` instead of re-scanning overlapping IDs.
 - Never stop scanning silently while `remaining_items > 0` or present a shortlist as complete without explicitly disclosing the uninspected tail (`remaining_items`) and any unfinished `sync` (`unfinished_full`, `run.error`, `run.gaps`).
 - For personal searches with `other_cities=true`, disclose national median warnings when fewer than three comparable offers are available in Almaty.

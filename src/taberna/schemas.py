@@ -152,8 +152,17 @@ class PlanOut(TypedDict):
     paused: float | None
 
 
+class PlanSummary(PlanRow):
+    items_in_scope: int
+    pending_reviews: int
+    favorites_count: int
+    unfinished_full: int | None
+    gaps_count: int
+    checked_age_seconds: int | None
+
+
 class PlansOut(TypedDict):
-    plans: list[PlanRow]
+    plans: list[PlanSummary]
 
 
 class CategorySeen(TypedDict):
@@ -431,6 +440,7 @@ class OfferSummary(TypedDict):
 
 
 class StatusOut(TypedDict):
+    checked_age_seconds: int | None
     plan: PlanRow
     run: RunInfo | None
     categories_seen: list[CategorySeen]
@@ -509,6 +519,13 @@ class ReviewBatchOut(TypedDict):
 
 
 class ResultsOut(TypedDict):
+    checked_age_seconds: int | None
+    unpriced_excluded: Annotated[
+        int,
+        Field(
+            description="Count of price=null listings excluded by min_price/max_price before final group routing."
+        ),
+    ]
     source: str
     snapshot: float
     checked: float | None

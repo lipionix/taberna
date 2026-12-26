@@ -378,6 +378,64 @@ class PhotoFetchTransportTest(unittest.TestCase):
 
 
 class OfferPhotosOrchestrationTest(unittest.TestCase):
+    def setUp(self):
+        photos.clear_photo_cache()
+        self.addCleanup(photos.clear_photo_cache)
+
+    def test_cache_expiry_fixture_errors_and_budget(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, TABERNA_HOME=tmp),
+        ):
+            fix = self._setup_fixture(tmp, [_listing(601, [_photo(1), _photo(2)])], {})
+            os.environ["TABERNA_FIXTURE"] = str(fix)
+            api.plan(Config(goal="Sample", queries=["sample"]))
+            api.sync(1)
+            del os.environ["TABERNA_FIXTURE"]
+            with (
+                patch.object(
+                    source, "fetch_photo", return_value=(JPEG_BYTES, "image/jpeg")
+                ) as fetch,
+                patch("taberna.photos.time.monotonic", return_value=10) as now,
+            ):
+                fetch.side_effect = [OSError("failure"), (JPEG_BYTES, "image/jpeg")]
+                self.assertEqual(
+                    api.offer_photos(1, 601, indices=[0])["error_count"], 1
+                )
+                self.assertEqual(
+                    api.offer_photos(1, 601, indices=[0])["loaded_count"], 1
+                )
+                fetch.side_effect = None
+                api.offer_photos(1, 601, indices=[0, 1])
+                self.assertEqual(fetch.call_count, 3)
+                with patch.object(photos, "PHOTO_MAX_TOTAL_BYTES", len(JPEG_BYTES) + 1):
+                    meta = api.offer_photos(1, 601, indices=[0, 1])
+                    self.assertEqual(meta["loaded_count"], 1)
+                    self.assertIn("size limit", meta["errors"][0]["error"])
+                self.assertEqual(fetch.call_count, 3)
+                with patch.dict(os.environ, TABERNA_FIXTURE=str(fix)):
+                    fetch.return_value = (b"fixture", "image/jpeg")
+                    api.offer_photos(1, 601, indices=[0])
+                self.assertEqual(fetch.call_count, 4)
+                self.assertEqual(
+                    api.offer_photos(1, 601, indices=[0])["total_bytes"],
+                    len(JPEG_BYTES),
+                )
+                now.return_value = 910
+                api.offer_photos(1, 601, indices=[0])
+                self.assertEqual(fetch.call_count, 5)
+
+    def test_cache_lru_limits(self):
+        for limit in ("_CACHE_COUNT", "_CACHE_BYTES"):
+            photos.clear_photo_cache()
+            with patch.object(photos, limit, 2):
+                for url in ("a", "b"):
+                    photos._cache_photo(url, b"x", "image/jpeg")
+                self.assertIsNotNone(photos._cached_photo("a", 1))
+                photos._cache_photo("c", b"x", "image/jpeg")
+                self.assertIsNone(photos._cached_photo("b", 1))
+                self.assertIsNotNone(photos._cached_photo("a", 1))
+
     def _setup_fixture(self, tmp: str, items: list[dict], photo_map: dict) -> Path:
         fix = Path(tmp) / "input.json"
         fixture = {"*": {"0": {"data": items}}, "photos": photo_map}

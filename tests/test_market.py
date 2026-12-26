@@ -32,6 +32,25 @@ RAM = {
 
 
 class UniversalAssessmentTests(unittest.TestCase):
+    def test_comparison_rejection_reasons(self):
+        analysis = dict(decision="match", unit="piece", facts={})
+        target = offer(1, analysis=analysis)
+        for changes, reason in [
+            (dict(pending_detail=True), "pending_detail"),
+            (dict(review_state="stale"), "stale review"),
+            (dict(duplicate_of=12), "duplicate_of=12"),
+            (dict(status="expired"), "недоступно"),
+            (dict(last_seen=0), "90 дней"),
+            (dict(analysis=analysis | dict(decision="check")), "decision=match"),
+            (dict(analysis=analysis | dict(unit="unknown")), "единицу"),
+            (dict(analysis=analysis | dict(conflict=True)), "противоречат"),
+            ({}, "по умолчанию): model"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, quote(target | changes, [], {})["reason"])
+        analysis["facts"] = {"ddr": "DDR4"}
+        self.assertTrue(quote(target, [], RAM)["reason"].endswith("modules, module_gb"))
+
     def test_universal_intent_and_condition(self):
         plan = {"goal": "Велосипед Trek Marlin 7"}
         for title, body, expected in [

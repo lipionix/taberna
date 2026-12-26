@@ -200,24 +200,31 @@ def _target_rejection(
     *,
     profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> str | None:
+    if target.get("pending_detail"):
+        return "Ожидается проверка карточки (pending_detail)"
+    if target.get("review_state") == "stale":
+        return "Разбор устарел (stale review)"
+    if target.get("duplicate_of") is not None:
+        return f"Дубликат объявления (duplicate_of={target['duplicate_of']})"
+    if target.get("status") in UNAVAILABLE:
+        return f"Объявление недоступно ({target['status']})"
     if (
-        analysis.get("decision") != "match"
-        or target.get("pending_detail")
-        or target.get("status") in UNAVAILABLE
-        or (
-            target.get("last_seen") is not None
-            and now - target["last_seen"] > PEER_WINDOW_SECONDS
-        )
-        or target.get("review_state") == "stale"
-        or target.get("duplicate_of") is not None
+        target.get("last_seen") is not None
+        and now - target["last_seen"] > PEER_WINDOW_SECONDS
     ):
-        return "Исключено, дубликат или требуется повторный разбор"
+        return "Объявление не наблюдалось более 90 дней"
+    if analysis.get("decision") != "match":
+        return "Для сравнения требуется decision=match"
     if analysis.get("unit") in (None, "unknown", ""):
         return "Нужно уточнить единицу продажи"
-    if analysis.get("conflict") or any(
-        facts.get(k) in (None, "unknown", "") for k in required
-    ):
-        return "Недостаточно непротиворечивых характеристик для точного сравнения"
+    if analysis.get("conflict"):
+        return "Характеристики противоречат друг другу"
+    missing = [k for k in required if facts.get(k) in (None, "unknown", "")]
+    if missing:
+        default = (
+            "" if (plan.get("rules") or {}).get("compare_keys") else " (по умолчанию)"
+        )
+        return f"Не хватает характеристик compare_keys{default}: {', '.join(missing)}"
     if plan.get("mode") == "resale" and not is_home_city_offer(target, profile):
         return (
             f"Для перепродажи требуется подтверждённый город {profile.home_city_label}"

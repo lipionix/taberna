@@ -249,6 +249,10 @@ def _register_prompts(server) -> None:
         name="check_updates",
         description="Check active monitoring status and new events for a plan.",
     )(guides.prompt_check_updates)
+    server.prompt(
+        name="compare_shortlist",
+        description="Compare 2–5 listings in one plan. Pass comma-separated offer_ids.",
+    )(guides.prompt_compare_shortlist)
 
 
 def _build_server():

@@ -31,6 +31,7 @@ EXPECTED_TOOLS = {
             "new_to_plan",
             "min_price",
             "max_price",
+            "include_unpriced",
             "category_id",
             "exclude_arranged",
             "sort",
@@ -368,7 +369,13 @@ class ContractTest(unittest.TestCase):
         prompts = asyncio.run(server.list_prompts())
         self.assertEqual(
             {p.name for p in prompts},
-            {"search_personal", "evaluate_resale", "triage_queue", "check_updates"},
+            {
+                "search_personal",
+                "evaluate_resale",
+                "triage_queue",
+                "check_updates",
+                "compare_shortlist",
+            },
         )
         p1 = asyncio.run(server.get_prompt("search_personal", {"goal": "widget"}))
         self.assertTrue(p1.messages)
@@ -390,6 +397,33 @@ class ContractTest(unittest.TestCase):
         self.assertIn("plan 1", str(p5.messages[0].content))
         p6 = asyncio.run(server.get_prompt("check_updates", {"plan_id": "1"}))
         self.assertIn("plan 1", str(p6.messages[0].content))
+        comparison = asyncio.run(
+            server.get_prompt(
+                "compare_shortlist", {"plan_id": "1", "offer_ids": "12, 34"}
+            )
+        )
+        for token in (
+            "[12, 34]",
+            "offer_photos",
+            "favorite=true",
+            "current revision",
+            "hidden=1",
+        ):
+            self.assertIn(token, str(comparison.messages[0].content))
+
+    def test_shortlist_requires_distinct_positive_ids(self):
+        from taberna import guides
+
+        for plan, ids in [
+            ("0", "1,2"),
+            ("1", "1"),
+            ("1", "1,01"),
+            ("1", "2,0"),
+            ("1", "1,2,3,4,5,6"),
+            ("1", "1,x"),
+        ]:
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                guides.prompt_compare_shortlist(plan, ids)
 
     def test_offer_output_schema_accepts_olx_photo_dicts_and_str_seller_id(
         self,
@@ -614,6 +648,7 @@ class ContractTest(unittest.TestCase):
                         "evaluate_resale",
                         "triage_queue",
                         "check_updates",
+                        "compare_shortlist",
                     },
                 )
 

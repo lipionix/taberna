@@ -254,6 +254,8 @@ def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     )[:3]
     if mentions:
         result["price_mentions"] = mentions
+    if criteria := card["comparison"].get("criteria"):
+        result["criteria"] = criteria
     if card["comparison"]["discount_pct"] is not None:
         result["discount_pct"] = card["comparison"]["discount_pct"]
         result["warnings"] = card["comparison"]["warnings"]

@@ -9,7 +9,9 @@ from .db import dump, emit, lock, plan_row
 from .ingest import MalformedListing, mark_unavailable, save
 from .market import UNAVAILABLE
 from .providers import OLX_KZ, MalformedResponse, MarketplaceProvider
+from .schemas import PlanSummary
 from .source import Limited, fetch
+from .types import PlanRow
 
 FRESH_PAGE_LIMIT = 5
 MAX_SEGMENT_FAILURES = 3
@@ -80,7 +82,7 @@ def categories_seen(db, plan_id: int, revision: int, limit: int = 5) -> list[dic
 
 def _scope_counts(
     db: sqlite3.Connection, plan_id: int, revision: int
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     placeholders = ",".join("?" for _ in UNAVAILABLE)
     row = db.execute(
         f"""select
@@ -89,7 +91,7 @@ def _scope_counts(
                 when i.hidden = 0
                  and r.id is null
                  and coalesce(json_extract(o.body, '$.status'), '') not in ({placeholders})
-                then 1 else 0 end), 0) pending_reviews
+                then 1 else 0 end), 0) pending_reviews, count(*) filter(where i.favorite=1)
         from items i
         join offers o on o.id = i.id
         left join reviews r
@@ -97,18 +99,63 @@ def _scope_counts(
         where i.plan = ? and i.scope = ?""",  # noqa: S608
         (*sorted(UNAVAILABLE), revision, plan_id, revision),
     ).fetchone()
-    return int(row[0]), int(row[1])
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+def checked_age_seconds(checked: float | None, now: float | None = None) -> int | None:
+    if checked is None:
+        return None
+    return max(0, int((time.time() if now is None else now) - checked))
+
+
+def _gaps(segments: dict, todo: list) -> list[str]:
+    gaps = [k for k, s in segments.items() if s["state"] not in ("observed", "split")]
+    for item in todo:
+        key = task_key(item)
+        if key not in segments:
+            gaps.append(key)
+    return gaps
+
+
+def _latest_run(db: sqlite3.Connection, plan: PlanRow, run: int | None = None):
+    return db.execute(
+        """select * from runs where plan=? and ((? is null and revision=?) or id=?)
+        order by coalesce(ended,started) desc, id desc limit 1""",
+        (plan["id"], run, plan["revision"], run),
+    ).fetchone()
+
+
+def plan_summary(db: sqlite3.Connection, plan: PlanRow) -> PlanSummary:
+    summary = PlanSummary(
+        **plan,
+        items_in_scope=0,
+        pending_reviews=0,
+        favorites_count=0,
+        unfinished_full=None,
+        gaps_count=0,
+        checked_age_seconds=None,
+    )
+    if plan["state"] == "deleted":
+        return summary
+    (
+        summary["items_in_scope"],
+        summary["pending_reviews"],
+        summary["favorites_count"],
+    ) = _scope_counts(db, plan["id"], plan["revision"])
+    summary["checked_age_seconds"] = checked_age_seconds(plan["checked"])
+    summary["unfinished_full"] = unfinished_full(db, plan)
+    if row := _latest_run(db, plan):
+        summary["gaps_count"] = len(
+            _gaps(json.loads(row["segments"]), json.loads(row["todo"]))
+        )
+    return summary
 
 
 def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, Any]:
     plan = plan_row(db, p)
     cats = categories_seen(db, p, plan["revision"])
-    items_in_scope, pending_reviews = _scope_counts(db, p, plan["revision"])
-    row = db.execute(
-        """select * from runs where plan=? and ((? is null and revision=?) or id=?)
-        order by coalesce(ended,started) desc, id desc limit 1""",
-        (p, run, plan["revision"], run),
-    ).fetchone()
+    items_in_scope, pending_reviews, _ = _scope_counts(db, p, plan["revision"])
+    row = _latest_run(db, plan, run)
     if not row:
         if run is not None:
             raise ValueError("Run not found for this plan")
@@ -116,6 +163,7 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
             plan=plan,
             run=None,
             categories_seen=cats,
+            checked_age_seconds=checked_age_seconds(plan["checked"]),
             items_in_scope=items_in_scope,
             pending_reviews=pending_reviews,
             access=dict(db.execute("select * from settings")),
@@ -124,13 +172,7 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
     r["unfinished_full"] = unfinished_full(db, plan)
     for key in ("segments", "todo"):
         r[key] = json.loads(r[key])
-    r["gaps"] = [
-        k for k, s in r["segments"].items() if s["state"] not in ("observed", "split")
-    ]
-    for item in r["todo"]:
-        key = task_key(item)
-        if key not in r["segments"]:
-            r["gaps"].append(key)
+    r["gaps"] = _gaps(r["segments"], r["todo"])
     # Detail refreshes are history, not independent search discoveries.
     states = {
         key: seg["state"]
@@ -164,6 +206,7 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
         plan=plan,
         run=r,
         categories_seen=cats,
+        checked_age_seconds=checked_age_seconds(plan["checked"]),
         items_in_scope=items_in_scope,
         pending_reviews=pending_reviews,
         access=dict(db.execute("select * from settings")),

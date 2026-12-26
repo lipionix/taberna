@@ -11,6 +11,104 @@ from .test_market import RAM, offer
 
 
 class Release(Case):
+    def test_plan_summary_scope_and_age(self):
+        self.create()
+        self.assertIsNone(api.plans()["plans"][0]["checked_age_seconds"])
+        self.assertIsNone(api.status(1)["checked_age_seconds"])
+        self.assertIsNone(api.results(1)["checked_age_seconds"])
+        api.sync(1, budget=1)
+        api.mark(1, 1, favorite=True, hidden=True)
+        status = api.status(1)
+        run = status["run"]
+        assert run is not None
+        summary = api.plans()["plans"][0]
+        self.assertNotIn("favorites_count", status["plan"])
+        self.assertEqual(summary["favorites_count"], 1)
+        self.assertEqual(summary["items_in_scope"], status["items_in_scope"])
+        self.assertEqual(summary["pending_reviews"], status["pending_reviews"])
+        self.assertEqual(summary["unfinished_full"], run["id"])
+        self.assertEqual(summary["gaps_count"], len(run["gaps"]))
+        self.assertGreater(summary["gaps_count"], 0)
+        api.sync(1)
+        checked = api.status(1)["plan"]["checked"]
+        assert checked is not None
+        with patch("time.time", return_value=checked + 31.6):
+            self.assertEqual(api.plans()["plans"][0]["checked_age_seconds"], 31)
+            self.assertEqual(api.status(1)["checked_age_seconds"], 31)
+            page = api.results(1, limit=1)
+            self.assertEqual(page["checked_age_seconds"], 31)
+        with patch("time.time", return_value=checked + 42):
+            self.assertEqual(
+                api.results(1, cursor=page["cursor"])["checked_age_seconds"], 42
+            )
+        api.watch(1, "delete")
+        deleted = api.plans()["plans"][0]
+        self.assertEqual(
+            (
+                deleted["items_in_scope"],
+                deleted["pending_reviews"],
+                deleted["favorites_count"],
+                deleted["gaps_count"],
+            ),
+            (0, 0, 0, 0),
+        )
+        self.assertIsNone(deleted["checked_age_seconds"])
+        self.assertIsNone(deleted["unfinished_full"])
+
+    def test_missing_price_budget_and_cursor(self):
+        self.create()
+        items = [lot(1), lot(2, None), lot(3, None), lot(4, 40000), lot(5, None)]
+        items[-1]["params"][0]["value"]["type"] = "arranged"
+        self.feed({"*": {"0": {"data": items}}})
+        api.sync(1)
+        api.mark(1, 3, hidden=True)
+        self.assertEqual(api.results(1)["unpriced_excluded"], 0)
+        self.assertEqual(
+            api.results(1, min_price=1, group="hidden")["unpriced_excluded"], 1
+        )
+        self.assertEqual(
+            api.results(1, max_price=20000, category_id=458)["unpriced_excluded"], 0
+        )
+        self.assertEqual(
+            api.results(1, max_price=20000, text="absent")["unpriced_excluded"], 0
+        )
+        filtered = api.results(1, max_price=20000, exclude_arranged=True)
+        self.assertEqual(filtered["unpriced_excluded"], 1)
+        self.assertEqual([x["id"] for x in filtered["items"]], [1])
+        self.assertIn("ddr", filtered["items"][0]["comparison"]["criteria"])
+        pending = api.results(1, group="pending", max_price=20000)
+        self.assertEqual(
+            pending["items"][0]["criteria"],
+            filtered["items"][0]["comparison"]["criteria"],
+        )
+        for sort in ("price_asc", "price_desc"):
+            page = api.results(
+                1, max_price=20000, include_unpriced=True, sort=sort, limit=1
+            )
+            self.assertEqual(page["unpriced_excluded"], 0)
+            self.assertEqual(page["total"], 3)
+            self.assertEqual(page["items"][0]["id"], 1)
+            self.assertIsNone(
+                api.results(1, cursor=page["cursor"])["items"][0]["price"]
+            )
+            with self.assertRaisesRegex(ValueError, "Cursor filters"):
+                api.results(1, max_price=20000, sort=sort, cursor=page["cursor"])
+
+    def test_cursor_from_previous_response_schema_requires_refresh(self):
+        self.create()
+        api.sync(1)
+        page = api.results(1, limit=1)
+        with connect() as db:
+            db.execute("update views set body=json_remove(body, '$.unpriced_excluded')")
+        with self.assertRaisesRegex(ValueError, "Refresh results"):
+            api.results(1, cursor=page["cursor"])
+
+    def test_non_match_comparison_reason(self):
+        self.create()
+        api.sync(1)
+        card = next(x for x in api.results(1, group="check")["items"] if x["id"] == 8)
+        self.assertIn("decision=match", card["comparison"]["reason"])
+
     def test_no_peer_scan_for_ambiguous_offer(self):
         self.create()
         api.sync(1)

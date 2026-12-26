@@ -226,9 +226,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         "unit": analysis["unit"],
         "reason": analysis["reason"],
         "question": analysis["question"],
-        "comparison": {
-            k: v for k, v in comparison.items() if k not in ("examples", "criteria")
-        },
+        "comparison": {k: v for k, v in comparison.items() if k != "examples"},
     }
 
 
@@ -259,7 +257,7 @@ _EMPTY_COMPARISON: dict[str, object] = {
     "median": None,
     "range": None,
     "discount_pct": None,
-    "reason": "",
+    "reason": "Сравнение рассчитывается только для подходящих лотов (decision=match)",
     "warnings": [],
 }
 
@@ -338,7 +336,8 @@ def _cards(
     category_id: int | None = None,
     exclude_arranged: bool = False,
     sort: str = "default",
-) -> tuple[list[dict], dict[str, int], int]:
+    include_unpriced: bool = False,
+) -> tuple[list[dict], dict[str, int], int, int]:
     compare_keys = market.compare_keys(config)
     same_cat = bool((config.get("rules") or {}).get("compare_same_category"))
     peers: dict[tuple, list[dict]] = {}
@@ -359,19 +358,26 @@ def _cards(
     sellers = {}
     counts = {}
     pending = 0
+    unpriced_excluded = 0
     for item in rows:
         if allowed is not None and item["id"] not in allowed:
             continue
         price = item["price"]
         category = item.get("category")
         cat_id = category.get("id") if isinstance(category, dict) else None
-        if min_price is not None and (price is None or price < min_price):
-            continue
-        if max_price is not None and (price is None or price > max_price):
-            continue
         if category_id is not None and cat_id != category_id:
             continue
         if exclude_arranged and OLX_KZ_PROFILE.is_negotiable(item.get("price_type")):
+            continue
+        if price is None:
+            if not include_unpriced and (
+                min_price is not None or max_price is not None
+            ):
+                unpriced_excluded += _visible(item, group)
+                continue
+        elif (min_price is not None and price < min_price) or (
+            max_price is not None and price > max_price
+        ):
             continue
         analysis = item["analysis"]
         decision = analysis["decision"]
@@ -409,7 +415,7 @@ def _cards(
     else:
         cards.sort(key=lambda card: _sort_key(card, target, sort))
     _annotate_sellers(cards, sellers)
-    return cards, counts, pending
+    return cards, counts, pending, unpriced_excluded
 
 
 def snapshot(
@@ -424,6 +430,7 @@ def snapshot(
     category_id: int | None = None,
     exclude_arranged: bool = False,
     sort: str = "default",
+    include_unpriced: bool = False,
 ) -> dict:
     if new_to_plan == plan_id:
         raise ValueError("Specify a different plan for comparison")
@@ -454,13 +461,14 @@ def snapshot(
             novel, overlap = _difference(db, {item["id"] for item in rows}, new_to_plan)
             allowed = novel if allowed is None else allowed & novel
 
-    cards, counts, pending = _cards(
+    cards, counts, pending, unpriced_excluded = _cards(
         rows,
         plan["config"],
         group,
         allowed,
         min_price=min_price,
         max_price=max_price,
+        include_unpriced=include_unpriced,
         category_id=category_id,
         exclude_arranged=exclude_arranged,
         sort=sort,
@@ -469,6 +477,7 @@ def snapshot(
         source="local",
         snapshot=now,
         checked=plan["checked"],
+        unpriced_excluded=unpriced_excluded,
         revision=plan["revision"],
         group=group,
         geography=OLX_KZ_PROFILE.all_regions_label
@@ -734,6 +743,7 @@ def results_page(
     exclude_arranged: bool = False,
     sort: str = "default",
     compact: bool = True,
+    include_unpriced: bool = False,
 ) -> ResultsOut:
     request_filters = dict(
         group=group,
@@ -741,6 +751,7 @@ def results_page(
         new_to_plan=new_to_plan,
         min_price=min_price,
         max_price=max_price,
+        include_unpriced=include_unpriced,
         category_id=category_id,
         exclude_arranged=exclude_arranged,
         sort=sort,
@@ -750,6 +761,7 @@ def results_page(
         or text != ""
         or new_to_plan is not None
         or min_price is not None
+        or include_unpriced
         or max_price is not None
         or category_id is not None
         or exclude_arranged
@@ -777,7 +789,7 @@ def results_page(
             raise ValueError(
                 "Cursor filters do not match the saved view. Omit filters or call results without cursor."
             )
-        if start >= data["total"]:
+        if "unpriced_excluded" not in data or start >= data["total"]:
             raise ValueError(
                 "Expired or invalid view. Refresh results without cursor using the same filters."
             )
@@ -795,6 +807,7 @@ def results_page(
             now,
             min_price=min_price,
             max_price=max_price,
+            include_unpriced=include_unpriced,
             category_id=category_id,
             exclude_arranged=exclude_arranged,
             sort=sort,
@@ -808,6 +821,7 @@ def results_page(
                 (token, plan_id, now + VIEW_TTL_SECONDS, dump(data)),
             )
         data.pop("filters", None)
+    data["checked_age_seconds"] = crawl.checked_age_seconds(data["checked"], now)
     items = data["items"][start : start + page_size]
     end = start + len(items)
     remaining_items = max(0, data["total"] - end)

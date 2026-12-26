@@ -15,8 +15,8 @@ Taberna `0.2.0` · инструменты, ресурсы и промпты MCP.
 | `offer_photos` | read-only (external) | Network HTTP. Fetch images; req: plan_id, offer_id (limit 1..4, indices, max_dim 320..1600). Returns {loaded, errors}. Default limit 3. Call selectively on finalists/uncertain lots, not the whole pending queue. MCP returns metadata + ImageContent blocks; CLI prints metadata only. |
 | `offers` | read-only | Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists). |
 | `plan` | state change | Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
-| `plans` | read-only | Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}. |
-| `results` | read-only | Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text. |
+| `plans` | read-only | Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans} with scope, pending, favorites, latest gaps, unfinished full run and checked_age_seconds. |
+| `results` | read-only | Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text. |
 | `review` | idempotent write | Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items. |
 | `review_batch` | idempotent write | Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos. |
 | `status` | read-only | Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run). |
@@ -89,13 +89,13 @@ Local write. Create/replace plan; req: config (opt replace). Returns {id, revisi
 
 ### `plans`
 
-Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}.
+Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans} with scope, pending, favorites, latest gaps, unfinished full run and checked_age_seconds.
 
 Параметры: нет.
 
 ### `results`
 
-Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text.
+Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -111,6 +111,7 @@ Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_pl
 | `exclude_arranged` | `boolean` | нет | `false` | Exclude listings with arranged/negotiable price_type. |
 | `sort` | `default` \| `price_asc` \| `price_desc` \| `newest` \| `discount` | нет | `"default"` | Sort order applied after peer pricing. |
 | `compact` | `boolean` | нет | `true` | true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps. |
+| `include_unpriced` | `boolean` | нет | `false` | Include listings with price=null when min_price/max_price is set. |
 
 ### `review`
 
@@ -286,6 +287,7 @@ Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete)
 | Имя | Аргументы | Описание |
 |---|---|---|
 | `check_updates` | `plan_id`* | Check active monitoring status and new events for a plan. |
+| `compare_shortlist` | `plan_id`*, `offer_ids`* | Compare 2–5 listings in one plan. Pass comma-separated offer_ids. |
 | `evaluate_resale` | `goal`*, `target_profit_kzt` | End-to-end Almaty resale evaluation workflow with break-even scenarios. |
 | `search_personal` | `goal`*, `budget_kzt` | End-to-end personal search workflow on OLX.kz with control plan and triage. |
 | `triage_queue` | `plan_id`* | Batch-triage pending listings using offers and review_batch. |

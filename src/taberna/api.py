@@ -175,10 +175,14 @@ def watch(
 
 
 def plans() -> PlansOut:
-    """Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}."""
+    """Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans} with scope, pending, favorites, latest gaps, unfinished full run and checked_age_seconds."""
     with connect() as db:
+        db.execute("begin")
         return {
-            "plans": [plan_row(db, x[0]) for x in db.execute("select id from plans")]
+            "plans": [
+                crawl.plan_summary(db, plan_row(db, x[0]))
+                for x in db.execute("select id from plans")
+            ]
         }
 
 
@@ -432,8 +436,14 @@ def results(
             description="true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps."
         ),
     ] = True,
+    include_unpriced: Annotated[
+        bool,
+        Field(
+            description="Include listings with price=null when min_price/max_price is set."
+        ),
+    ] = False,
 ) -> ResultsOut:
-    """Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text."""
+    """Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text."""
     with connect() as db:
         return catalog.results_page(
             db,
@@ -445,6 +455,7 @@ def results(
             new_to_plan=new_to_plan,
             min_price=min_price,
             max_price=max_price,
+            include_unpriced=include_unpriced,
             category_id=category_id,
             exclude_arranged=exclude_arranged,
             sort=sort,
