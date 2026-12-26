@@ -95,3 +95,24 @@ class Search(Case):
         self.assertEqual(core(cli), core(result))
         self.assertEqual(api.results(1, "favorite")["items"][0]["id"], 8)
         self.assertEqual(api.offer(1, 8)["offer"]["note"], "уточнить DDR")
+
+
+class Delivery(Case):
+    def test_remote_costs(self):
+        cfg = api.Config(
+            goal="ОЗУ 2х16",
+            queries=["жедел жад"],
+            categories=[458],
+            other_cities=True,
+            costs=1000,
+        )
+        api.plan(cfg)
+        api.sync(1)
+        self.assertEqual(api.results(1, "remote")["items"][0]["id"], 9)
+        self.assertEqual(
+            api.offer(1, 9)["comparison"]["shipping_limit_after_costs"], 8000
+        )
+        cfg.shipping = 8500
+        api.plan(cfg, 1)
+        self.assertEqual(api.results(1, "remote")["total"], 0)
+        self.assertIn(9, [x["id"] for x in api.results(1, "check")["items"]])

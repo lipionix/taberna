@@ -9,25 +9,25 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 SCHEMA = """
-CREATE TABLE plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
+CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
  state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
-CREATE TABLE offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
-CREATE TABLE history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
-CREATE VIRTUAL TABLE search USING fts5(content);
-CREATE TABLE updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
-CREATE INDEX update_id ON updates(id);
-CREATE TABLE items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
+CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
+CREATE TABLE IF NOT EXISTS history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(content);
+CREATE TABLE IF NOT EXISTS updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
+CREATE INDEX IF NOT EXISTS update_id ON updates(id);
+CREATE TABLE IF NOT EXISTS items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
  favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,PRIMARY KEY(plan,id));
-CREATE TABLE reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
+CREATE TABLE IF NOT EXISTS reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
  PRIMARY KEY(plan,id,revision,version));
-CREATE TABLE runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
+CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
  mode TEXT, requests INTEGER DEFAULT 0, todo TEXT, segments TEXT, error TEXT);
-CREATE TABLE hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
-CREATE INDEX hits_id ON hits(id);
-CREATE TABLE events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
-CREATE UNIQUE INDEX once_event ON events(plan,id,version,kind);
-CREATE TABLE views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
-CREATE TABLE settings(key TEXT PRIMARY KEY,value REAL);
+CREATE TABLE IF NOT EXISTS hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
+CREATE INDEX IF NOT EXISTS hits_id ON hits(id);
+CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
+CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
 PRAGMA user_version=1;
 """
 
@@ -66,13 +66,7 @@ def connect():
         db.execute("pragma journal_mode=wal")
         version = db.execute("pragma user_version").fetchone()[0]
         if not version:
-            db.executescript(
-                "BEGIN IMMEDIATE;"
-                + SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
-                .replace("VIRTUAL TABLE ", "VIRTUAL TABLE IF NOT EXISTS ")
-                .replace("INDEX ", "INDEX IF NOT EXISTS ")
-                + "COMMIT;"
-            )
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
         elif version != 1:
             raise ValueError("Unsupported database version")
         with db:
@@ -121,6 +115,11 @@ def normalize(raw):
             for x in raw.get("photos") or []
         ],
     )
+    for key in ("title", "description", "city", "url", "status", "created_time"):
+        if obj[key] is not None and not isinstance(obj[key], str):
+            raise ValueError("Invalid listing field")
+    if obj["seller_id"] is not None and type(obj["seller_id"]) not in (int, str):
+        raise ValueError("Invalid seller")
     params = sorted(raw.get("params") or [], key=lambda x: x["key"])
     price = next((a["value"] for a in params if a["key"] == "price"), None) or {}
     amount = price.get("value")

@@ -148,7 +148,7 @@ def review(
     revision: PositiveInt,
     decision: Literal["match", "exclude", "check"],
     reason: Text,
-    facts: dict,
+    facts: dict[str, str | int | float | bool | None],
     evidence: dict,
     unit: Text,
     question: str = "",
@@ -157,7 +157,13 @@ def review(
     duplicate_of: PositiveInt | None = None,
 ) -> dict:
     """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
-    if not evidence or not reason.strip() or (conflict and decision != "check"):
+    if (
+        not evidence
+        or not any(evidence.values())
+        or not unit.strip()
+        or not reason.strip()
+        or (conflict and decision != "check")
+    ):
         raise ValueError("Provide evidence; conflicts require check")
     if decision == "check" and not question.strip():
         raise ValueError("Missing seller question")
@@ -318,12 +324,13 @@ def results(
     """Stable local snapshot. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
     with connect() as db:
         now = time.time()
-        db.execute("delete from views where expires<?", (now,))
+        db.execute("begin")
         if cursor:
             token, offset = cursor.split(":")
             start = int(offset)
             row = db.execute(
-                "select body from views where token=? and plan=?", (token, plan_id)
+                "select body from views where token=? and plan=? and expires>?",
+                (token, plan_id, now),
             ).fetchone()
             if not row or start < 0:
                 raise ValueError("Expired or invalid view. Refresh results.")
@@ -335,7 +342,7 @@ def results(
             plan = state["plan"]
             run = state["run"] or {}
             allowed = None
-            if text:
+            if text.strip():
                 q = " AND ".join(
                     '"' + s.replace('"', '""') + '"*' for s in text.split()
                 )
@@ -346,6 +353,13 @@ def results(
                     )
                 }
             rows = list(pool(db, plan))
+            db.commit()
+            by_kind = {}
+            for item in rows:
+                a = item["analysis"]
+                by_kind.setdefault(
+                    (a["facts"].get("kind", "generic"), a["unit"]), []
+                ).append(item)
             cards = []
             for x in rows:
                 if allowed is not None and x["id"] not in allowed:
@@ -362,11 +376,16 @@ def results(
                 if group == "pending" and x["review_state"] == "current":
                     continue
                 decision = a["decision"]
-                if group in ("check", "exclude") and group != decision:
+                if group == "exclude" and group != decision:
                     continue
                 if group in ("match", "unpriced", "remote") and decision != "match":
                     continue
-                q = market.quote(x, rows, plan["config"]) if decision == "match" else {}
+                peers = by_kind[a["facts"].get("kind", "generic"), a["unit"]]
+                q = (
+                    market.quote(x, peers, plan["config"])
+                    if decision == "match"
+                    else {}
+                )
                 discount = q.get("discount_pct")
                 label = decision
                 if decision == "match":
@@ -378,12 +397,13 @@ def results(
                             and (
                                 q["median"] - x["price"]
                                 > (plan["config"]["shipping"] or 0)
+                                + plan["config"]["costs"]
                             )
                             else "check"
                         )
                     elif discount is None:
                         label = "unpriced"
-                if group in ("match", "unpriced", "remote") and group != label:
+                if group in ("match", "unpriced", "remote", "check") and group != label:
                     continue
                 card = {
                     k: x[k]
@@ -431,6 +451,7 @@ def results(
                 total=len(cards),
                 items=cards,
             )
+            db.execute("delete from views where expires<?", (now,))
             db.execute(
                 "insert into views values(?,?,?,?)",
                 (token, plan_id, now + 900, dump(data)),

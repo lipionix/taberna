@@ -199,7 +199,7 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         for m in re.finditer(pattern, text):
             add("speaker_type", value, m.group())
     for count, pattern in {
-        1: r"\b(?:одна\s+колонк\w*|1\s+колонк\w*|бір\s+(?:\w+\s+)?(?:колонк\w*|зорайтқыш\w*)|single\s+speaker|one\s+speaker)\b",
+        1: r"\b(?:одна\s+(?:\w+\s+)?колонк\w*|1\s+колонк\w*|бір\s+(?:\w+\s+)?(?:колонк\w*|зорайтқыш\w*)|single\s+speaker|one\s+speaker)\b",
         2: r"\b(?:пара\s+(?:\w+\s+)?колонок|две\s+(?:\w+\s+)?колонк\w*|2\s+колонк\w*|жұп\s+(?:\w+\s+)?(?:колонк\w*|зорайтқыш\w*)|pair\s+of\s+speakers|stereo\s+pair)\b",
     }.items():
         for m in re.finditer(pattern, text):
@@ -559,6 +559,20 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         if facts.get(key) not in (None, "unknown", "")
     }
     result["criteria"] = ", ".join(sorted(comparable))
+    if (
+        analysis.get("decision") in ("exclude", "pending")
+        or target.get("review_state") == "stale"
+        or target.get("duplicate_of") is not None
+    ):
+        result["reason"] = "Исключено, дубликат или требуется повторный разбор"
+        return result
+    if (
+        kind == "ram"
+        and facts.get("modules") not in (None, 1)
+        and facts.get("price_unit") == "piece"
+    ):
+        result["reason"] = "Цена за одну планку, нужна стоимость комплекта"
+        return result
     if analysis.get("conflict") or any(
         facts.get(k) in (None, "unknown", "") for k in required
     ):
@@ -605,6 +619,7 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
             or offer_id == target_id
             or offer_id in seen_ids
             or offer.get("duplicate_of") is not None
+            or offer.get("review_state") == "stale"
             or not _almaty(offer.get("city"))
         ):
             continue
@@ -621,6 +636,7 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         other_facts = other.get("facts") or {}
         if (
             other.get("conflict")
+            or other.get("unit") != analysis.get("unit")
             or other.get("decision") in {"exclude", "pending"}
             or other_facts.get("kind", "generic") != kind
             or any(other_facts.get(k) != facts.get(k) for k in comparable)
@@ -655,6 +671,9 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
             result["shipping_limit"] = round(midpoint - target_price, 2)
             shipping = plan.get("shipping")
             costs = plan.get("costs", 0)
+            result["shipping_limit_after_costs"] = round(
+                midpoint - target_price - costs, 2
+            )
             if _amount(shipping) and _amount(costs):
                 result["net_savings"] = round(
                     midpoint - target_price - shipping - costs, 2

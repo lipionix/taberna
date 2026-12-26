@@ -1,12 +1,14 @@
 """Fixed one-shot paired sampling. Private output never goes into Git."""
 
+import os
 import time
 
 from taberna.db import connect, dump, home, lock, normalize
-from taberna.source import fetch
+from taberna.source import Limited, fetch
 
 
 def collect():
+    os.umask(0o077)
     with (
         connect() as db,
         lock("collector.lock"),
@@ -23,9 +25,30 @@ def collect():
                 ("B", b, "relevance:desc"),
             ]:
                 params = dict(filters, city_id=1, limit=50, sort_by=sort, offset=0)
-                page = fetch(db, params)
-                seen = time.time()
-                rows = [normalize(r) for r in page["data"]]
+                try:
+                    page = fetch(db, params)
+                    seen = time.time()
+                    rows = [normalize(r) for r in page["data"]]
+                except (
+                    Limited,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    AttributeError,
+                ) as e:
+                    out.write(
+                        dump(
+                            dict(
+                                branch=branch,
+                                params=params,
+                                seen=time.time(),
+                                error=str(e),
+                            )
+                        )
+                        + "\n"
+                    )
+                    raise SystemExit(str(e)) from None
                 out.write(
                     dump(dict(branch=branch, params=params, seen=seen, rows=rows))
                     + "\n"
