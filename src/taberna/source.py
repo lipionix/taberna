@@ -96,7 +96,7 @@ def validate_photo_url(url: str) -> str:
     if parsed.scheme != "https":
         raise ValueError("Photo URL must use https")
     host = parsed.hostname
-    if host is None or parsed.netloc.lower() != host:
+    if host is None or parsed.netloc.lower() not in (host, f"{host}:443"):
         raise ValueError("Invalid photo URL host or authority")
     if not all(_DNS_LABEL_RE.match(label) for label in host.split(".")):
         raise ValueError("Invalid photo URL hostname")
