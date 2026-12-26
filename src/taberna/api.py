@@ -80,7 +80,7 @@ def plan(
         ),
     ] = None,
 ) -> PlanOut:
-    """Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+    """Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
     values = config.model_dump()
@@ -313,7 +313,7 @@ def offer(
         ),
     ] = False,
 ) -> OfferOut:
-    """Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
+    """Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
     with connect() as db:
         return catalog.offer_detail(db, plan_id, offer_id, scenario, include_history)
 
@@ -329,7 +329,7 @@ def offers(
         Field(description="Include description and params (true by default)."),
     ] = True,
 ) -> OffersOut:
-    """Compact batch view of multiple offers for reviewing queues."""
+    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs)."""
     with connect() as db:
         return catalog.offers_batch(db, plan_id, offer_ids, include_details)
 
@@ -349,11 +349,14 @@ def results(
             "remote",
         ],
         Field(
-            description="Result bucket. pending includes all listings not yet reviewed by host."
+            description="Result bucket. pending = unreviewed by host; match = priced matches (>=3 peers); fewer peers go to unpriced."
         ),
     ] = "all",
     text: Annotated[
-        str, Field(description="Optional local FTS5 full-text filter.")
+        str,
+        Field(
+            description="Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries)."
+        ),
     ] = "",
     limit: Annotated[
         int | None,

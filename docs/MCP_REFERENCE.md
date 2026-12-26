@@ -11,9 +11,9 @@
 |---|---|---|
 | `events` | read-only | Local notification queue. Pass last seq as after. Use offer for history. |
 | `mark` | idempotent write | Change only specified personal fields for this search. |
-| `offer` | read-only | Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
-| `offers` | read-only | Compact batch view of multiple offers for reviewing queues. |
-| `plan` | state change | Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
+| `offer` | read-only | Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
+| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs). |
+| `plan` | state change | Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
 | `plans` | read-only | List saved plans including paused and archived searches. |
 | `results` | read-only | Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price. |
 | `review` | idempotent write | Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews. |
@@ -46,7 +46,7 @@ Change only specified personal fields for this search.
 
 ### `offer`
 
-Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
+Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -57,7 +57,7 @@ Open full source fields, photos, evidence, seller, and price comparisons for one
 
 ### `offers`
 
-Compact batch view of multiple offers for reviewing queues.
+Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -67,7 +67,7 @@ Compact batch view of multiple offers for reviewing queues.
 
 ### `plan`
 
-Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.
+Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -87,8 +87,8 @@ Stable local snapshot. Filters and sort apply after peer pricing so comparables 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
 | `plan_id` | `integer` | да | — | Target plan ID. |
-| `group` | `all` \| `match` \| `unpriced` \| `check` \| `exclude` \| `pending` \| `favorite` \| `hidden` \| `remote` | нет | `"all"` | Result bucket. pending includes all listings not yet reviewed by host. |
-| `text` | `string` | нет | `""` | Optional local FTS5 full-text filter. |
+| `group` | `all` \| `match` \| `unpriced` \| `check` \| `exclude` \| `pending` \| `favorite` \| `hidden` \| `remote` | нет | `"all"` | Result bucket. pending = unreviewed by host; match = priced matches (>=3 peers); fewer peers go to unpriced. |
+| `text` | `string` | нет | `""` | Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries). |
 | `limit` | `integer` \| `null` | нет | `null` | Items per page (defaults to 10 or cursor's page_size). |
 | `cursor` | `string` \| `null` | нет | `null` | Pagination cursor from previous response. Omit filters or repeat the exact same filters. |
 | `new_to_plan` | `integer` \| `null` | нет | `null` | On a control plan, return only IDs absent from this main plan ID. |

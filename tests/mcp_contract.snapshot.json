@@ -274,7 +274,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
+      "description": "Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
       "input_schema": {
         "$defs": {
           "ResaleScenario": {
@@ -962,7 +962,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Compact batch view of multiple offers for reviewing queues.",
+      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs).",
       "input_schema": {
         "properties": {
           "include_details": {
@@ -1028,7 +1028,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.",
+      "description": "Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.",
       "input_schema": {
         "$defs": {
           "Config": {
@@ -1618,7 +1618,7 @@
           },
           "group": {
             "default": "all",
-            "description": "Result bucket. pending includes all listings not yet reviewed by host.",
+            "description": "Result bucket. pending = unreviewed by host; match = priced matches (>=3 peers); fewer peers go to unpriced.",
             "enum": [
               "all",
               "match",
@@ -1704,7 +1704,7 @@
           },
           "text": {
             "default": "",
-            "description": "Optional local FTS5 full-text filter.",
+            "description": "Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries).",
             "type": "string"
           }
         },

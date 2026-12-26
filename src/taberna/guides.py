@@ -24,6 +24,12 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 - All regexes are compiled with `re.IGNORECASE`.
 - Nested quantifiers such as `(a+)+` are rejected to prevent catastrophic backtracking.
 
+## Pitfalls (conflicts & filtering)
+
+- **Built-in fact keys (`condition`, `price_unit`)**: Taberna automatically extracts `condition` (`"working"`) and `price_unit`. Do **not** override `condition` with a broad regex capture (e.g. matching `"new"` inside `"new price"` in a used listing), or items will be flagged `conflict: true`.
+- **Use fixed `value` for synonyms/inflections**: an `extract` rule without `value` captures raw matched text. Different word forms or synonyms in the title vs description produce conflicting values and route the listing to `check`. Prefer separate rules with the same canonical `value`.
+- **`compare_keys` and `required: true` filter against `goal`/`criteria`**: if `goal` or `criteria` specifies a value for a key in `compare_keys` or `required: true` and a listing extracts a different non-unknown value, the listing is automatically excluded (`"Не совпадает характеристика «…»"`). Keep `compare_keys` minimal (broad comparable classes, not synonym-heavy sizes or dimensions).
+
 ## Generic example
 
 ```json
@@ -77,8 +83,8 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
 2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`todo`, `gaps`, `coverage.unresolved`, `categories_seen`).
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
-4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Use `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and `text` to slice large snapshots when `truncated: true`.
-5. Pass `compact=false` to `results` or call `status` for full `coverage` and `gaps`.
+4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. Use `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
+5. Pass `compact=false` to `results` or call `status` for full `coverage` and `gaps`. Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
 
 ## 2. Control plan cross-check
 1. Create a second plan with alternative wording, bare brand/feature queries, and target `categories_seen`.
@@ -87,13 +93,13 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 
 ## 3. Queue triage
 1. Fetch `results(plan_id=..., group="pending", limit=25)`.
-2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])`.
-3. Call `offer(plan_id=..., offer_id=...)` only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
+2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `photos_total`, no URLs).
+3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ...}` with `photos`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
 4. Save decisions in batch via `review_batch(plan_id=..., items=[...])`.
 
 ## 4. Resale evaluation (Almaty only)
 1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
-2. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan.
+2. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan. Scenario metrics (`break_even_resale`, `break_even_purchase`, `max_purchase`, `profit`, `bargain_profit`, `assumptions`) are returned inside `comparison`.
 3. Report break-even resale, break-even purchase, max purchase, downside, and clearly label asking prices as unverified ask data.
 
 ## 5. Monitoring (only when requested)
