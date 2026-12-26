@@ -6,13 +6,18 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 
 # Only fold confusable Cyrillic inside mixed-script tokens, preserving ordinary words.
-_LOOKALIKES = str.maketrans("авекмнорстух", "abekmhopctyx")
+_LOOKALIKES = str.maketrans("авекмнорстухі", "abekmhopctyxi")
 WORD = re.compile(r"[\w]+", re.UNICODE)
-_MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[а-я])\w+")
+_MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[а-яі])\w+")
 
 
 def normalize(value: str) -> str:
-    text = unicodedata.normalize("NFKC", str(value)).casefold().replace("ё", "е")
+    text = (
+        unicodedata.normalize("NFKC", str(value))
+        .casefold()
+        .replace("\u0307", "")
+        .replace("ё", "е")
+    )
     return _MIXED.sub(lambda m: m.group().translate(_LOOKALIKES), text)
 
 
@@ -33,6 +38,9 @@ def contains(text: str, pattern: str) -> bool:
     return re.search(pattern, text, re.I) is not None
 
 
+_NEGATIVE_PARAM_VALUES = frozenset({"нет", "no", "жоқ", "жок", "false", "0"})
+
+
 def listing_sources(offer: dict) -> list[tuple[str, str]]:
     result = [
         (key, normalize(offer[key]))
@@ -47,22 +55,44 @@ def listing_sources(offer: dict) -> list[tuple[str, str]]:
             if not isinstance(param, dict) or param.get("key") == "price":
                 continue
             key = str(param.get("key") or index)
+            name = param.get("name")
             value = param.get("value")
             if isinstance(value, dict):
-                value = " ".join(
-                    str(value[k])
-                    for k in ("label", "key", "value")
-                    if isinstance(value.get(k), (str, int, float))
-                )
+                parts: list[str] = []
+                for k in ("label", "key", "value"):
+                    raw_v = value.get(k)
+                    if isinstance(raw_v, (str, int, float)):
+                        parts.append(str(raw_v))
+                    elif isinstance(raw_v, list):
+                        parts.extend(
+                            str(item)
+                            for item in raw_v
+                            if isinstance(item, (str, int, float))
+                        )
+                value = " ".join(parts)
             if isinstance(value, (str, int, float)):
-                result.append((f"params.{key}", normalize(str(value))))
+                norm_val = normalize(str(value)).strip()
+                if (
+                    isinstance(name, str)
+                    and name.strip()
+                    and norm_val
+                    and norm_val not in _NEGATIVE_PARAM_VALUES
+                    and not any(
+                        token in _NEGATIVE_PARAM_VALUES
+                        for token in norm_val.split()
+                        if len(norm_val.split()) <= 2
+                    )
+                ):
+                    result.append((f"params.{key}", f"{normalize(name)}: {norm_val}"))
+                else:
+                    result.append((f"params.{key}", norm_val))
     return result
 
 
 NEGATIVE = r"\b(?:куплю|покупаю|ищу|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
 SALE = r"\b(?:прода\w*|продам|сатамын|сатам|сатылады|сату|sell\w*|sale|selling)\b"
 RENTAL = r"\b(?:аренд\w*|прокат\w*|напрокат|в\s+аренду|сутки|посуточно|rent|rental)\b"
-_FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
+_FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|на\s+запчаст\w*|под\s+восстановлен\w*|требует\s+ремонт\w*|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
 _WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|рабочем\s+состоянии|полностью\s+готов\w*\s+к\s+работе|(?:протестирован(?:а|ы|о)?|проверен(?:а|ы|о)?\s+в\s+(?:стресс[- ]?)?тестах)\s*,?\s*без\s+ошибок|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested without errors|functional)\b"
 _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|все\w*|пару)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:штук\w*|1\s*шт|единиц\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
@@ -160,10 +190,9 @@ def extract(
 ) -> tuple[dict, dict, bool]:
     evidence: dict[str, list] = {}
     extract_rules = (rules or {}).get("extract") or []
-    rule_keys = set((rules or {}).get("compare_keys") or ()) | {
-        r["key"] for r in extract_rules
-    }
-    use_model = rules is None or "model" in rule_keys
+    compare_keys = set((rules or {}).get("compare_keys") or ())
+    has_custom_model = any(r["key"] == "model" for r in extract_rules)
+    use_model = rules is None or ("model" in compare_keys and not has_custom_model)
     for source, text in sources:
         fn = _short_universal if len(text) <= 160 else _extract_universal_fields
         for key, value, quote in fn(text):
@@ -241,7 +270,7 @@ def requested_facts(plan: dict) -> dict:
 
 
 _PRICE_MENTION = re.compile(
-    r"(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b(?!\s*(?:км|кадр\w*|пробег\w*|час\w*|цикл\w*|оборот\w*|раз\b|м\b|кг\b|г\b|л\b|шт\b|об\b|слов\b|пользоват\w*|подписч\w*)))",
+    r"(?<![\d.,])(?:(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b(?!\s*(?:км|кадр\w*|пробег\w*|час\w*|цикл\w*|оборот\w*|раз\b|м\b|кг\b|г\b|л\b|шт\b|об\b|слов\b|пользоват\w*|подписч\w*)))|[1-9]\d{1,2}[ \t]*к\b(?!\s*(?:гц|hz|fps|м\b|км|кг|л\b|вт|w\b|v\b|a\b|мгц|mhz|ghz)))",
     re.I,
 )
 

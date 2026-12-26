@@ -87,6 +87,7 @@ def result_order(card: dict, target: dict) -> tuple:
 
 
 def _check_rules(
+    offer: dict,
     sources: list[tuple[str, str]],
     text: str,
     rules: dict | None,
@@ -97,6 +98,12 @@ def _check_rules(
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
     title = sources[0][1]
+    if offer.get("price_type") == "exchange" or (
+        offer.get("price") in (None, 0)
+        and contains(text, r"\bтолько\s+обмен\b")
+        and not contains(text, SALE)
+    ):
+        return ("exclude", "Объявление об обмене", "")
     if (
         contains(text, NEGATIVE)
         or contains(title, r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
@@ -224,10 +231,10 @@ def assess(offer: dict, plan: dict) -> dict:
         )
     if facts.get("condition") == "working" and contains(
         text,
-        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested)\b|\bрабоч\w*\s*\?",
+        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested|работает\s+только|работа\w*\s+(?:через\s+раз|с\s+перебо\w*|с\s+нюанс\w*|нестабильн\w*)|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b|\bрабоч\w*\s*\?",
     ):
         facts["condition"] = "unknown"
-    early = _check_rules(sources, text, rules, facts, evidence, conflict)
+    early = _check_rules(offer, sources, text, rules, facts, evidence, conflict)
     decision, reason, question = (
         early if early is not None else _match_target(target, facts, rules, goal, text)
     )
@@ -240,7 +247,7 @@ def assess(offer: dict, plan: dict) -> dict:
         for mention in price_mentions(offer):
             quote = mention["quote"]
             amount = int("".join(c for c in quote if c.isdecimal()))
-            if quote.casefold().endswith("тыс"):
+            if quote.casefold().rstrip().endswith(("тыс", "к")):
                 amount *= 1000
             if amount != offer["price"]:
                 decision, reason, question = (

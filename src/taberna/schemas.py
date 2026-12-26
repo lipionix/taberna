@@ -264,7 +264,12 @@ class OfferSummary(TypedDict):
     description: NotRequired[Annotated[str, Field(description="Listing description.")]]
     price: Annotated[float | None, Field(description="Listed price in KZT or null.")]
     price_type: NotRequired[
-        Annotated[str | None, Field(description="Price type (e.g. price, arranged).")]
+        Annotated[
+            str | None,
+            Field(
+                description="Price type (e.g. price, arranged = price with bargaining on OLX.kz, exchange)."
+            ),
+        ]
     ]
     currency: Annotated[str | None, Field(description="Price currency code.")]
     url: Annotated[str | None, Field(description="OLX listing URL.")]

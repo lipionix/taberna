@@ -1,3 +1,5 @@
+import unittest
+
 from taberna import api, market
 from taberna.db import connect
 
@@ -140,3 +142,176 @@ class Selection(Case):
         )
         self.assertEqual(updated["comparison"]["count"], 0)
         self.assertIsNone(updated["comparison"]["median"])
+
+
+class FieldEdgeCasesTest(unittest.TestCase):
+    def test_turkish_i_and_kazakh_i_normalization(self):
+        from taberna.market import normalize
+
+        self.assertEqual(normalize("İphone 14"), "iphone 14")
+        self.assertEqual(normalize("іphone 14"), "iphone 14")
+
+    def test_exchange_excluded_in_assess(self):
+        from taberna.market import assess
+
+        offer = {
+            "id": 1,
+            "title": "Sample device 128GB",
+            "description": "Только обмен",
+            "price": 0,
+            "price_type": "exchange",
+            "currency": "KZT",
+            "city": "Алматы",
+            "city_id": 1,
+        }
+        res = assess(offer, {"goal": "Sample device", "mode": "personal"})
+        self.assertEqual(res["decision"], "exclude")
+
+    def test_params_name_included_only_for_non_negative_values(self):
+        from taberna.market.evidence import listing_sources
+
+        offer = {
+            "title": "Phone",
+            "params": [
+                {
+                    "key": "vrassrochku",
+                    "name": "В рассрочку",
+                    "value": {"key": ["da"], "label": "Да"},
+                },
+                {
+                    "key": "broken",
+                    "name": "С дефектом",
+                    "value": {"key": ["no"], "label": "Нет"},
+                },
+            ],
+        }
+        sources = dict(listing_sources(offer))
+        self.assertIn("в рассрочку", sources["params.vrassrochku"])
+        self.assertNotIn("с дефектом", sources["params.broken"])
+
+    def test_custom_model_rule_disables_builtin_model_parser(self):
+        from taberna.market.evidence import extract
+
+        rules = {
+            "compare_keys": ["model"],
+            "extract": [{"key": "model", "pattern": r"\balpha\s*14\b", "value": "A14"}],
+        }
+        facts, _evidence, conflict = extract(
+            [("title", "alpha 14 14pro max 128gb")], rules
+        )
+        self.assertEqual(facts["model"], "A14")
+        self.assertFalse(conflict)
+
+    def test_price_mentions_cyrillic_k_and_ignores_tech_units(self):
+        from taberna.market import assess, price_mentions
+
+        mentions = list(
+            price_mentions(
+                {
+                    "title": "Device 4k 120 кГц",
+                    "description": "Цена 115к, цвет 3000k, видео 2k",
+                }
+            )
+        )
+        self.assertEqual([m["quote"] for m in mentions], ["115к"])
+
+        offer = {
+            "id": 2,
+            "title": "Device working цена за штуку",
+            "description": "Цена 115к",
+            "price": 105000,
+            "price_type": "price",
+            "currency": "KZT",
+            "city": "Алматы",
+            "city_id": 1,
+        }
+        res = assess(
+            offer,
+            {
+                "goal": "Device",
+                "mode": "personal",
+                "rules": {"unit_default": "piece"},
+            },
+        )
+        self.assertEqual(res["decision"], "check")
+
+    def test_working_caveats_and_fault_phrases(self):
+        from taberna.market import assess
+
+        caveat = {
+            "id": 3,
+            "title": "Device X",
+            "description": "Работает только от сети, есть нюанс по батарее",
+            "price": 99000,
+            "price_type": "price",
+            "currency": "KZT",
+            "city": "Алматы",
+            "city_id": 1,
+        }
+        res = assess(
+            caveat,
+            {
+                "goal": "Device X",
+                "mode": "personal",
+                "rules": {"require_working": True},
+            },
+        )
+        self.assertEqual(res["decision"], "check")
+        self.assertEqual(res["facts"]["condition"], "unknown")
+
+        faulty = {
+            **caveat,
+            "id": 4,
+            "description": "Продаю на запчасти, требует ремонта",
+        }
+        self.assertEqual(
+            assess(faulty, {"goal": "Device X", "mode": "personal"})["decision"],
+            "exclude",
+        )
+
+    def test_possible_reposts_detects_normalized_and_cross_seller_clones(self):
+        import os
+        import tempfile
+
+        from taberna.schemas import Config
+
+        long_desc = (
+            "Подробное описание устройства с полным комплектом, проверкой при встрече "
+            "и отличным внешним состоянием без царапин."
+        )
+
+        def make_item(oid: int, seller: int, title: str, desc: str, price: int) -> dict:
+            x = lot(oid, price, desc)
+            x["title"] = title
+            x["user"] = {"id": seller}
+            return x
+
+        items = [
+            make_item(10, 1, "Alpha 14 128gb", "short desc one", 120000),
+            make_item(11, 1, "Alpha 14 128гб", "short desc two", 120000),
+            make_item(12, 2, "Alpha 14 128gb", "another short", 120000),
+            make_item(13, 3, "Completely different title", long_desc, 150000),
+            make_item(14, 4, "Another title entirely", long_desc, 155000),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            import json
+            from pathlib import Path
+            from unittest.mock import patch
+
+            fix = Path(tmp) / "input.json"
+            fix.write_text(json.dumps({"*": {"0": {"data": items}}}))
+            with patch.dict(
+                os.environ, {"TABERNA_HOME": tmp, "TABERNA_FIXTURE": str(fix)}
+            ):
+                p = api.plan(Config(goal="Alpha 14", queries=["alpha"]))
+                api.sync(p["id"], budget=5)
+                d10 = api.offer(p["id"], 10)
+                bases = {r["id"]: r["basis"] for r in d10["possible_reposts"]}
+                self.assertEqual(bases[11], "same seller, normalized title")
+                self.assertEqual(bases[12], "same title and price, different seller")
+
+                d13 = api.offer(p["id"], 13)
+                self.assertEqual(
+                    {r["id"]: r["basis"] for r in d13["possible_reposts"]}[14],
+                    "identical description, different seller",
+                )

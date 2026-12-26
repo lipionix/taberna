@@ -389,6 +389,79 @@ def snapshot(
     )
 
 
+def _norm_repost_title(value: str) -> str:
+    return " ".join(market.normalize(value).replace("гб", "gb").split())
+
+
+def _find_reposts(
+    db: Connection,
+    plan_id: int,
+    revision: int,
+    offer_id: int,
+    x: Mapping[str, Any],
+) -> tuple[int, list[dict[str, Any]]]:
+    norm_title = _norm_repost_title(x["title"])
+    norm_desc = " ".join(market.normalize(x.get("description") or "").split())
+    seen: set[int] = set()
+    all_reposts: list[dict[str, Any]] = []
+
+    def _add(row: Mapping[str, Any], basis: str) -> None:
+        rid = row["id"]
+        if rid not in seen:
+            seen.add(rid)
+            all_reposts.append(
+                {
+                    "id": rid,
+                    "title": row["title"],
+                    "url": row["url"],
+                    "basis": basis,
+                }
+            )
+
+    same_seller_rows = db.execute(
+        """select id,
+        json_extract(body,'$.title') title,
+        json_extract(body,'$.url') url
+        from offers
+        where json_extract(body,'$.seller_id')=? and id!=?
+        order by last_seen desc, id desc""",
+        (x["seller_id"], offer_id),
+    )
+    for row in same_seller_rows:
+        if row["title"] == x["title"]:
+            _add(row, "same seller and title")
+        elif norm_title and _norm_repost_title(row["title"] or "") == norm_title:
+            _add(row, "same seller, normalized title")
+
+    cross_rows = db.execute(
+        """select o.id,
+        json_extract(o.body,'$.title') title,
+        json_extract(o.body,'$.url') url,
+        json_extract(o.body,'$.description') description,
+        json_extract(o.body,'$.price') price,
+        json_extract(o.body,'$.city') city
+        from items i join offers o on o.id=i.id
+        where i.plan=? and i.scope=? and o.id!=?
+        order by o.last_seen desc, o.id desc""",
+        (plan_id, revision, offer_id),
+    )
+    for cand in cross_rows:
+        if cand["id"] in seen:
+            continue
+        c_desc = " ".join(market.normalize(cand["description"] or "").split())
+        if len(norm_desc) >= 80 and c_desc == norm_desc:
+            _add(cand, "identical description, different seller")
+        elif (
+            norm_title
+            and _norm_repost_title(cand["title"] or "") == norm_title
+            and x.get("price") not in (None, 0)
+            and cand["price"] == x.get("price")
+            and cand["city"] == x.get("city")
+        ):
+            _add(cand, "same title and price, different seller")
+    return len(all_reposts), all_reposts[:OFFER_LIST_LIMIT]
+
+
 def offer_detail(
     db: Connection,
     plan_id: int,
@@ -426,23 +499,7 @@ def offer_detail(
         offer_id,
         OFFER_LIST_LIMIT,
     )
-    repost_total = db.execute(
-        """select count(*) from offers
-        where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?""",
-        (x["seller_id"], offer_id, x["title"]),
-    ).fetchone()[0]
-    reposts = [
-        dict(r, basis="same seller and title")
-        for r in read(
-            """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
-            where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?
-            order by last_seen desc, id desc limit ?""",
-            x["seller_id"],
-            offer_id,
-            x["title"],
-            OFFER_LIST_LIMIT,
-        )
-    ]
+    repost_total, reposts = _find_reposts(db, plan_id, plan["revision"], offer_id, x)
 
     reviews_total = db.execute(
         "select count(*) from reviews where id=? and plan=?",

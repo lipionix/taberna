@@ -29,6 +29,10 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 - **Built-in fact keys (`condition`, `price_unit`)**: Taberna automatically extracts `condition` (`"working"`) and `price_unit`. Do **not** override `condition` with a broad regex capture (e.g. matching `"new"` inside `"new price"` in a used listing), or items will be flagged `conflict: true`.
 - **Use fixed `value` for synonyms/inflections**: an `extract` rule without `value` captures raw matched text. Different word forms or synonyms in the title vs description produce conflicting values and route the listing to `check`. Prefer separate rules with the same canonical `value`.
 - **`compare_keys` and `required: true` filter against `goal`/`criteria`**: if `goal` or `criteria` specifies a value for a key in `compare_keys` or `required: true` and a listing extracts a different non-unknown value, the listing is automatically excluded (`"Не совпадает характеристика «…»"`). Keep `compare_keys` minimal (broad comparable classes, not synonym-heavy sizes or dimensions).
+- **Avoid bare negated words in `exclude_text`**: words that often appear negated (e.g. `"icloud clean"`, `"no down payment"`) will falsely exclude clean listings. Match explicit negative phrasing instead.
+- **Duplicate Latin and Cyrillic variants**: include both scripts in negative lookaheads and `extract` patterns (e.g. `pro|про`, `max|макс`, `plus|плюс`).
+- **Exclude accessory phrasing via `exclude_title`**: target phrases like `for <product>` (`для <товара>`), cases, bags, or spare parts so accessories do not match the main device keyword.
+- **Capture all values of a spec to catch mismatches**: extract every numeric value of a key (not only target values) so discrepancies between `params` and description surface as conflicts.
 
 ## Generic example
 
@@ -83,7 +87,7 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
 2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`todo`, `gaps`, `coverage.unresolved`, `categories_seen`).
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
-4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. Use `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
+4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
 5. Pass `compact=false` to `results` or call `status` for full `coverage` and `gaps`. Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
 
 ## 2. Control plan cross-check
@@ -94,7 +98,7 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 ## 3. Queue triage
 1. Fetch `results(plan_id=..., group="pending", limit=25)`.
 2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `photos_total`, no URLs).
-3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ...}` with `photos`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
+3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ..., "revision": ..., "photos_total": ...}` — `revision` and `photos_total` are top-level in `offer()`, per-item in `offers()`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
 4. Save decisions in batch via `review_batch(plan_id=..., items=[...])`.
 
 ## 4. Resale evaluation (Almaty only)

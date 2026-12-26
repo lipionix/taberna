@@ -717,7 +717,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Price type (e.g. price, arranged)."
+                "description": "Price type (e.g. price, arranged = price with bargaining on OLX.kz, exchange)."
               },
               "review_state": {
                 "description": "Host review state: current, stale, or unreviewed.",
