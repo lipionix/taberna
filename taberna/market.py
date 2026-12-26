@@ -86,7 +86,7 @@ _ACCESSORY = {
 _NEGATIVE = r"\b(?:куплю|покупаю|ищу|нужна|нужен|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
 _SALE = r"\b(?:прода\w*|продам|сатамын|сатам|сатылады|сату|sell\w*|sale|selling)\b"
 _FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
-_WORK = r"\b(?:рабоч\w*|работа(?:ет|ют|ющие)|исправн\w*|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested|functional)\b"
+_WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested|functional)\b"
 _NO_RAM = r"\b(?:памят\w*\s+(?:в\s+комплект\w*\s+)?не\s+(?:входит|включена|прилагается)|без\s+(?:оператив\w*\s+)?памят\w*|no\s+ram|ram\s+not\s+included)\b"
 _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|все\w*|пару|две\s+планк\w*)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:планк\w*|штук\w*|1\s*шт|единиц\w*|колонк\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:stick|piece|unit|speaker)|each)\b"
@@ -151,6 +151,8 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         add("price_unit", "piece", m.group())
     # Remove negative phrases before looking for positive condition terms.
     text = re.sub(r"\bне\s+(?:неисправ\w*|сломан\w*)\b", " ", text)
+    # Past non-use ("почти не работала") does not establish a current fault.
+    text = re.sub(r"\bне\s+работал[аои]?\b", " ", text)
     faults = list(re.finditer(_FAULT, text))
     for m in faults:
         add("condition", "faulty", m.group())

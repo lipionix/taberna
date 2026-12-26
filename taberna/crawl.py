@@ -9,9 +9,15 @@ from .source import Limited, fetch
 def scopes(config):
     for city in [1, None] if config["other_cities"] else [1]:
         base = {"city_id": city} if city else {}
-        for i in range(max(len(config["queries"]), len(config["categories"]))):
+        ranked = config.get("ranked", [])
+        for i in range(
+            max(len(config["queries"]), len(config["categories"]), len(ranked))
+        ):
             if i < len(config["queries"]):
                 yield dict(base, query=config["queries"][i])
+            if i < len(ranked):
+                filters = {k: v for k, v in ranked[i].items() if v is not None}
+                yield dict(base, **filters, sort_by="relevance:desc")
             if i < len(config["categories"]):
                 yield dict(base, category_id=config["categories"][i])
 
@@ -158,7 +164,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                         t["filters"],
                         limit=50,
                         offset=t["offset"],
-                        sort_by="created_at:desc",
+                        sort_by=t["filters"].get("sort_by", "created_at:desc"),
                     )
                 )
                 if detail:

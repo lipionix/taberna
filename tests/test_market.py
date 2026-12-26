@@ -282,3 +282,14 @@ class QuoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FieldLanguageTests(unittest.TestCase):
+    def test_ambiguous_condition(self):
+        for fragment in [
+            "для рабочих станций",
+            "наработала 176 часов, вообще не работала",
+            "рабочая частота 3200",
+        ]:
+            result = assess({"title": "ОЗУ DDR4 2x16", "description": fragment}, RAM)
+            self.assertEqual(result["decision"], "check")

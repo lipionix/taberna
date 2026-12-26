@@ -1,6 +1,5 @@
 import os
 from unittest.mock import patch
-from urllib.error import HTTPError
 
 from taberna import api, source
 from taberna.db import connect
@@ -117,18 +116,58 @@ class Collection(Case):
 
     def test_http_limits(self):
         del os.environ["TABERNA_FIXTURE"]
-        with patch("taberna.source.build_opener") as opener, connect() as db:
-            request = opener.return_value.open
-            request.side_effect = HTTPError("u", 429, "", {"Retry-After": "900"}, None)
+        with patch("taberna.source.subprocess.run") as request, connect() as db:
+            request.return_value.returncode = 0
+            request.return_value.stdout = b"error\n429\ntext/plain\n900"
             with self.assertRaisesRegex(source.Limited, "429"):
                 source.fetch(db, {})
             with self.assertRaisesRegex(source.Limited, "Retry after"):
                 source.fetch(db, {})
             self.assertEqual(request.call_count, 1)
             db.execute("delete from settings")
-            request.side_effect = HTTPError("u", 403, "", {}, None)
+            request.return_value.stdout = b"blocked\n403\ntext/html\n"
             with self.assertRaisesRegex(source.Limited, "403"):
                 source.fetch(db, {})
             with self.assertRaisesRegex(source.Limited, "denied"):
                 source.fetch(db, {})
             self.assertEqual(request.call_count, 2)
+
+    def test_transport(self):
+        del os.environ["TABERNA_FIXTURE"]
+        with patch("taberna.source.subprocess.run") as request, connect() as db:
+            response = request.return_value
+            response.returncode = 0
+            response.stdout = b'{\n"data": []}\n200\napplication/json; charset=utf-8\n'
+            self.assertEqual(source.fetch(db, {"query": "a & b"}), {"data": []})
+            args = request.call_args.args[0]
+            self.assertEqual(args[:2], ["curl", "-q"])
+            self.assertEqual(
+                args[-1], "https://www.olx.kz/api/v1/offers/?query=a+%26+b"
+            )
+            db.execute("delete from settings")
+            response.stdout = b"\n404\ntext/html\n"
+            self.assertEqual(source.fetch(db, {}, 9), {"data": None})
+            db.execute("delete from settings")
+            response.returncode = 28
+            response.stdout = b"\n000\n\n"
+            with self.assertRaisesRegex(OSError, "curl exit 28"):
+                source.fetch(db, {})
+
+    def test_ranked(self):
+        p = api.plan(
+            api.Config(
+                goal="DDR4",
+                queries=["ddr4"],
+                ranked=[{"query": "DDR4", "category_id": 37}, {"query": "озу"}],
+            )
+        )["id"]
+        with patch("taberna.crawl.fetch", return_value={"data": []}) as request:
+            r = api.sync(p)["run"]
+            params = [c.args[1] for c in request.call_args_list]
+        self.assertEqual(len(r["segments"]), 3)
+        self.assertEqual(
+            [q["sort_by"] for q in params],
+            ["created_at:desc", "relevance:desc", "relevance:desc"],
+        )
+        self.assertEqual(params[1]["category_id"], 37)
+        self.assertNotIn("category_id", params[2])

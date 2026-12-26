@@ -1,5 +1,7 @@
 from scripts.measure import measure
+from scripts.replay import replay
 from taberna import api, ops
+from taberna.db import normalize
 
 from .sample import Case, lot
 
@@ -60,3 +62,34 @@ class Pilot(Case):
         self.assertEqual(decisions, [a for a, _ in LABELS])
         self.assertEqual(notifications, [1, 2, 3, 4, 5, 6])
         self.assertEqual(api.results(1, "pending")["total"], 9)
+
+    def test_offline_replay(self):
+        pages = []
+        for k, key in enumerate(
+            [
+                "ddr4",
+                "озу",
+                "оперативная память",
+                "ддр4",
+                "жедел жад",
+                "оперативка",
+                458,
+                "DDR4",
+            ]
+        ):
+            params = {"offset": 0, "category_id" if key == 458 else "query": key}
+            pages.append(
+                dict(
+                    branch="AB"[k % 2],
+                    seen=12345,
+                    params=params,
+                    rows=[
+                        normalize(lot(1, 15000, LABELS[0][1])),
+                        normalize(lot(2, 15000, LABELS[6][1])),
+                    ],
+                )
+            )
+        result = replay(pages)
+        self.assertEqual(result["unique"], 2)
+        self.assertEqual(result["new_ids"], [1])
+        self.assertEqual(result["queue_seconds"]["n"], 1)

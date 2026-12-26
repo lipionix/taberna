@@ -13,12 +13,19 @@ from .db import connect, dump, emit, one, plan_row
 Text = Annotated[str, Field(min_length=1, max_length=500)]
 
 
+class RankedQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    query: Text
+    category_id: PositiveInt | None = None
+
+
 class Config(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
     )
     goal: Text
     queries: list[Text] = Field(min_length=1, max_length=30)
+    ranked: list[RankedQuery] = Field(default_factory=list, max_length=30)
     categories: list[PositiveInt] = Field(default_factory=list, max_length=20)
     mode: Literal["personal", "resale"] = "personal"
     criteria: str = ""
@@ -34,7 +41,7 @@ class Config(BaseModel):
 
 
 def plan(config: Config, replace: PositiveInt | None = None) -> dict:
-    """Create a one-off plan or replace its entire configuration. Queries are separate cross-category searches. Categories are broad OLX IDs. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+    """Create a one-off plan or replace its entire configuration. Queries are separate cross-category searches. Categories are broad OLX IDs. Add ranked queries for relevance-sorted results, optionally within a category. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
     cfg = dump(config.model_dump())

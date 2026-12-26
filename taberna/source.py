@@ -1,16 +1,10 @@
 import json
 import os
+import subprocess
 import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, build_opener
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
 
 
 class Limited(Exception):
@@ -41,29 +35,53 @@ def fetch(db, params, detail=None):
     url = "https://www.olx.kz/api/v1/offers/" + (
         f"{detail}/" if detail else "?" + urlencode(params)
     )
-    try:
-        with build_opener(NoRedirect).open(url, timeout=12) as stream:
-            if stream.headers.get_content_type() != "application/json":
-                raise Limited("Unexpected response; verify access")
-            return json.loads(stream.read(8_000_000))
-    except HTTPError as e:
-        if detail and e.code in (404, 410):
-            return {"data": None}
-        if e.code == 429:
-            retry = e.headers.get("Retry-After", "")
+    # One public GET, no curlrc, redirects, cookies or automatic retries.
+    response = subprocess.run(
+        [
+            "curl",
+            "-q",
+            "--silent",
+            "--globoff",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "8000000",
+            "--user-agent",
+            "Taberna/0.1.0",
+            "--header",
+            "Accept: application/json",
+            "--write-out",
+            r"\n%{response_code}\n%{content_type}\n%header{retry-after}",
+            "--url",
+            url,
+        ],
+        stdout=subprocess.PIPE,
+    )
+    body, status, content_type, retry_bytes = response.stdout.rsplit(b"\n", 3)
+    code = int(status)
+    if code in (401, 403, 451) or 300 <= code < 400:
+        db.execute("insert or replace into settings values('blocked',1)")
+        db.commit()
+        raise Limited(f"Access stopped: HTTP {code}")
+    if code == 429:
+        retry = retry_bytes.decode("ascii", "replace")
+        try:
+            deadline = time.time() + int(retry)
+        except ValueError:
             try:
-                deadline = time.time() + int(retry)
-            except ValueError:
-                try:
-                    deadline = parsedate_to_datetime(retry).timestamp()
-                except (TypeError, ValueError):
-                    deadline = time.time() + 300
-            deadline = max(time.time() + 60, deadline)
-            db.execute("insert or replace into settings values('retry',?)", (deadline,))
-            db.commit()
-            raise Limited(f"429 retry after {deadline}") from None
-        if e.code in (401, 403, 451) or 300 <= e.code < 400:
-            db.execute("insert or replace into settings values('blocked',1)")
-            db.commit()
-            raise Limited(f"Access stopped: HTTP {e.code}") from None
-        raise
+                deadline = parsedate_to_datetime(retry).timestamp()
+            except (TypeError, ValueError):
+                deadline = time.time() + 300
+        deadline = max(time.time() + 60, deadline)
+        db.execute("insert or replace into settings values('retry',?)", (deadline,))
+        db.commit()
+        raise Limited(f"429 retry after {deadline}") from None
+    if response.returncode:
+        raise OSError(f"curl exit {response.returncode} (HTTP {code})")
+    if detail and code in (404, 410):
+        return {"data": None}
+    if code != 200:
+        raise OSError(f"HTTP {code}")
+    if content_type.split(b";")[0].strip().lower() != b"application/json":
+        raise Limited("Unexpected response; verify access")
+    return json.loads(body)

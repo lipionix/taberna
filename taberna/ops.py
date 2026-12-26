@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -138,6 +139,7 @@ def command(action, arg):
                 journal=db.execute("pragma journal_mode").fetchone()[0],
                 integrity="ok",
                 fixture=bool(os.getenv("TABERNA_FIXTURE")),
+                curl=shutil.which("curl"),
                 access=dict(db.execute("select * from settings")),
                 counts={
                     t: db.execute(f"select count(*) from {t}").fetchone()[0]
