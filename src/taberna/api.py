@@ -67,18 +67,19 @@ def plan(config: Config, replace: PositiveInt | None = None) -> dict:
         if replace:
             db.execute("begin immediate")
             old = plan_row(db, replace)
+            if old["state"] == "deleted":
+                raise ValueError("Unknown plan")
             scope = ("goal", "mode", "other_cities", "categories", "queries", "ranked")
             if all(old["config"].get(k, []) == values[k] for k in scope):
                 db.execute(
                     "update items set scope=scope+1 where plan=? and scope=?",
                     (replace, old["revision"]),
                 )
-            if not db.execute(
+            db.execute(
                 """update plans set config=?,revision=revision+1,baseline=1,full=null,checked=null
-                 where id=? and state!='deleted'""",
+                 where id=?""",
                 (cfg, replace),
-            ).rowcount:
-                raise ValueError("Unknown plan")
+            )
             p = replace
         else:
             p = db.execute("insert into plans(config) values(?)", (cfg,)).lastrowid

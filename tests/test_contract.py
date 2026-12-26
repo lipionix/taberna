@@ -1,4 +1,3 @@
-import argparse
 import inspect
 import io
 import json
@@ -80,11 +79,28 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(server.instructions, INSTRUCTIONS)
 
     def test_cli_actions_include_all_tools(self) -> None:
-        self.assertTrue(callable(main))
-        # Ensure argparse choices match TOOLS + admin commands.
         tool_names = [fn.__name__ for fn in TOOLS]
         self.assertEqual(len(tool_names), len(set(tool_names)))
-        self.assertIsInstance(argparse.ArgumentParser(), argparse.ArgumentParser)
+        stdout = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["taberna", "--help"]),
+            redirect_stdout(stdout),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            main()
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = stdout.getvalue()
+        for name in (
+            *tool_names,
+            "mcp",
+            "worker",
+            "doctor",
+            "export",
+            "backup",
+            "restore",
+        ):
+            with self.subTest(action=name):
+                self.assertIn(name, help_text)
 
     def test_cli_rejects_non_object_json(self) -> None:
         stderr = io.StringIO()

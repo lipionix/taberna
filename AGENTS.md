@@ -41,12 +41,12 @@ make test-fast      # Быстрая проверка (market, pilot, release, c
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
-make test           # unittest + coverage с ветвями (>=90%)
+make test           # pytest + coverage с ветвями (>=90%)
 make check          # Полная проверка перед коммитом (включая build и smoke)
 make smoke-systemd  # Локальный smoke с временным systemd user unit
 ```
 
 Для проверки протокола MCP Ф1–Ф6:
 ```bash
-uv run --locked python -m unittest tests.test_acceptance
+uv run --locked pytest tests/test_acceptance.py
 ```

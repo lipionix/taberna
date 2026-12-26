@@ -33,7 +33,7 @@ make lock-check     # uv.lock согласован с pyproject.toml
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
-make test           # unittest с покрытием (порог 90% с ветвями)
+make test           # pytest с покрытием (порог 90% с ветвями)
 make build          # сборка sdist и wheel через uv build --no-sources
 make smoke          # чистая установка wheel из sdist, CLI/MCP и backup/restore
 make smoke-systemd  # то же в офлайн-режиме + запуск временного systemd user unit

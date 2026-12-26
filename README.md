@@ -105,7 +105,7 @@ uv lock --check
 uv run --locked ruff check src scripts tests
 uv run --locked ruff format --check src scripts tests
 uv run --locked ty check
-uv run --locked coverage run -m unittest discover -q
+uv run --locked coverage run -m pytest
 uv run --locked coverage combine
 uv run --locked coverage report
 scripts/smoke.sh --offline --systemd
