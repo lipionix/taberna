@@ -38,6 +38,7 @@ EXPECTED_TOOLS = {
         },
     ),
     "offer": ({"plan_id", "offer_id"}, {"scenario", "include_history"}),
+    "offer_photos": ({"plan_id", "offer_id"}, {"indices", "limit", "max_dim"}),
     "offers": ({"plan_id", "offer_ids"}, {"include_details"}),
     "review": (
         {
@@ -111,6 +112,11 @@ class ContractTest(unittest.TestCase):
                     )
         for ro in ("plans", "status", "results", "offer", "offers", "events"):
             self.assertTrue(by_name[ro].annotations.read_only_hint)
+            self.assertFalse(by_name[ro].annotations.open_world_hint)
+        self.assertTrue(by_name["offer_photos"].annotations.read_only_hint)
+        self.assertTrue(by_name["offer_photos"].annotations.open_world_hint)
+        self.assertFalse(by_name["offer_photos"].annotations.destructive_hint)
+        self.assertTrue(by_name["offer_photos"].annotations.idempotent_hint)
         self.assertTrue(by_name["sync"].annotations.open_world_hint)
         for dest in ("plan", "watch"):
             self.assertTrue(by_name[dest].annotations.destructive_hint)
@@ -127,6 +133,17 @@ class ContractTest(unittest.TestCase):
         mcp_sync_props = by_name["sync"].input_schema["properties"]
         self.assertEqual(set(mcp_sync_props), {"plan_id", "budget", "mode"})
         self.assertEqual(mcp_sync_props, api_sync_props)
+        api_photo_props = {
+            k: {pk: pv for pk, pv in v.items() if pk != "title"}
+            for k, v in TypeAdapter(cast("Any", by_name_api["offer_photos"]))
+            .json_schema()["properties"]
+            .items()
+        }
+        mcp_photo_props = {
+            k: {pk: pv for pk, pv in v.items() if pk != "title"}
+            for k, v in by_name["offer_photos"].input_schema["properties"].items()
+        }
+        self.assertEqual(mcp_photo_props, api_photo_props)
         ev_schema = by_name["review"].input_schema["properties"]["evidence"]
         self.assertIsInstance(ev_schema.get("additionalProperties"), dict)
 

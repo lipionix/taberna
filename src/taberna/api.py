@@ -6,16 +6,21 @@ from typing import Annotated, Literal, cast
 
 from pydantic import Field, NonNegativeFloat, PositiveInt
 
-from . import catalog, crawl
+from . import catalog, crawl, photos
 from .db import connect, dump, emit, one, plan_row
 from .reviews import save_review, save_review_batch
 from .schemas import (
+    PHOTO_DEFAULT_MAX_DIM,
     Config,
     EventsOut,
     ExtractRule,
     MarkOut,
     OfferOut,
+    OfferPhotosOut,
     OffersOut,
+    PhotoIndices,
+    PhotoLimit,
+    PhotoMaxDim,
     PlanId,
     PlanOut,
     PlansOut,
@@ -54,6 +59,7 @@ __all__ = [
     "events",
     "mark",
     "offer",
+    "offer_photos",
     "offers",
     "plan",
     "plans",
@@ -260,7 +266,7 @@ def review(
     photo_checked: ReviewPhotoChecked = False,
     duplicate_of: ReviewDuplicateOf = None,
 ) -> ReviewOut:
-    """Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews."""
+    """Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews."""
     item = ReviewBatchItem(
         offer_id=offer_id,
         version=version,
@@ -291,7 +297,7 @@ def review_batch(
         ),
     ],
 ) -> ReviewBatchOut:
-    """Save multiple versioned host reviews in one call."""
+    """Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos."""
     with connect() as db:
         db.execute("begin immediate")
         return save_review_batch(db, plan_id, items)
@@ -313,9 +319,27 @@ def offer(
         ),
     ] = False,
 ) -> OfferOut:
-    """Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
+    """Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
     with connect() as db:
         return catalog.offer_detail(db, plan_id, offer_id, scenario, include_history)
+
+
+def offer_photos(
+    plan_id: TargetPlanId,
+    offer_id: TargetOfferId,
+    indices: PhotoIndices = None,
+    limit: PhotoLimit = None,
+    max_dim: PhotoMaxDim = PHOTO_DEFAULT_MAX_DIM,
+) -> OfferPhotosOut:
+    """Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64."""
+    meta, _images = photos.load_offer_photos(
+        plan_id,
+        offer_id,
+        indices=indices,
+        limit=limit,
+        max_dim=max_dim,
+    )
+    return meta
 
 
 def offers(
@@ -329,7 +353,7 @@ def offers(
         Field(description="Include description and params (true by default)."),
     ] = True,
 ) -> OffersOut:
-    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs)."""
+    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists)."""
     with connect() as db:
         return catalog.offers_batch(db, plan_id, offer_ids, include_details)
 
@@ -432,6 +456,7 @@ TOOLS = [
     status,
     results,
     offer,
+    offer_photos,
     offers,
     review,
     review_batch,

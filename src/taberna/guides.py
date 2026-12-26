@@ -82,7 +82,11 @@ Reviews are versioned snapshots tied to a specific `(plan_id, offer_id, revision
   - When `decision: "check"`, `question` **must** be non-empty.
 - `unit`: `"unknown"`, `"piece"`, `"kit"`, `"pair"`, or `"body"`.
   - If `facts.price_unit` is present and not `"unknown"`, it **must** equal `unit`.
-- `photo_checked`: set `true` only after actually inspecting listing photos. Rejected if the listing has no photos.
+- `photo_checked`: set `true` **only** after actually inspecting listing photos returned by `offer_photos`.
+  - Never set `true` just because `photos_total > 0` or `offer()` contains photo links.
+  - The server rejects `photo_checked: true` if the listing has no photos (`photos_total == 0`).
+  - If vision is unavailable, photo fetching fails, or inspection was skipped (e.g. obvious text exclusion), leave `photo_checked: false` and disclose it in your report.
+  - Observations from photos can be recorded in `evidence` with `"source": "photo"` (e.g. `{"quote": "photo #0: label shows DDR4-3200 16GB", "source": "photo", "value": "DDR4"}`).
 - `duplicate_of`: optional listing ID of the original inside the same revision. Do not self-reference or chain duplicates (link all duplicates directly to one original).
 
 ## Batch triage
@@ -108,13 +112,15 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 1. Fetch `results(plan_id=..., group="pending", limit=15)`.
 2. Use the compact priority and weak signal quotes to select promising or ambiguous IDs. Inspect their details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `analysis`, `comparison`, and `photos_total`, no photo URLs).
 3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ..., "revision": ..., "photos_total": ...}` — `revision` and `photos_total` are top-level in `offer()`, per-item in `offers()`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
-4. Save decisions in batch via `review_batch(plan_id=..., items=[...])`. Refresh pending for the updated queue. Use a cursor only for continuing a frozen snapshot.
-5. The default order mixes relevance, comparable discounts, uncertain signals, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
+4. Selectively inspect photos of finalists or uncertain listings with `offer_photos(plan_id=..., offer_id=..., indices=..., limit=..., max_dim=...)` — do not call it on the whole `pending` queue. Use `photos_total` from `offers()` and `photos[]` metadata (`{width}x{height}` `link` template, `width`, `height`) from `offer()` to choose frames and resolution (up to `max_dim=1600` for small labels).
+5. Save decisions in batch via `review_batch(plan_id=..., items=[...])`. Refresh pending for the updated queue. Use a cursor only for continuing a frozen snapshot.
+6. The default order mixes relevance, comparable discounts, uncertain signals, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
 
 ## 4. Resale evaluation (Almaty only)
 1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
-2. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan. Scenario metrics (`break_even_resale`, `break_even_purchase`, `max_purchase`, `profit`, `bargain_profit`, `assumptions`) are returned inside `comparison`.
-3. Report break-even resale, break-even purchase, max purchase, downside, and clearly label asking prices as unverified ask data.
+2. Inspect photos of top candidates with `offer_photos(...)` before finalizing purchase assumptions.
+3. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan. Scenario metrics (`break_even_resale`, `break_even_purchase`, `max_purchase`, `profit`, `bargain_profit`, `assumptions`) are returned inside `comparison`.
+4. Report break-even resale, break-even purchase, max purchase, downside, and clearly label asking prices as unverified ask data.
 
 ## 5. Monitoring (only when requested)
 1. Call `watch(plan_id=..., action="start")` to enable active monitoring.
@@ -150,7 +156,7 @@ def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
         "ranked queries, broad categories, and declarative rules with unit_default when clear.\n"
         "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
         "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
-        "5. Start with results(group='pending') and triage selected listings with offers + review_batch (read taberna://guide/review-contract).\n"
+        "5. Start with results(group='pending') and triage selected listings with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract).\n"
         "6. Report matches, unpriced/remote options, gaps, remaining_items, and concrete seller questions. "
         "Do not call watch unless asked."
     )
@@ -168,7 +174,7 @@ def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
         "categories, and declarative rules with unit_default when clear (see taberna://guide/rules).\n"
         "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
         "3. Start with results(group='pending'). Triage selected listings with offers + review_batch.\n"
-        "4. For top candidates, call offer(scenario=...) with grounded resale_price, resale_basis, "
+        "4. For top candidates, inspect photos with offer_photos(...) if needed, then call offer(scenario=...) with grounded resale_price, resale_basis, "
         "costs, shipping, and minimum_profit without editing the plan.\n"
         "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."
     )
@@ -180,7 +186,7 @@ def prompt_triage_queue(plan_id: str) -> str:
         "1. Read taberna://guide/review-contract.\n"
         f"2. Call results(plan_id={plan_id}, group='pending', limit=15).\n"
         "3. For selected candidates load full text and params via offers(plan_id=..., offer_ids=[...]).\n"
-        "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history.\n"
+        "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history; use offer_photos(...) selectively on finalists/uncertain items before setting photo_checked=true.\n"
         "5. Save decisions in batch via review_batch(plan_id=..., items=[...]) with exact quotes in evidence.\n"
         "6. Report saved count, any errors, remaining pending count, and items with photo_checked=false."
     )

@@ -26,6 +26,8 @@ def _annotation_flags(annotations: Any) -> dict[str, bool]:
 
 
 def _annotation_label(flags: dict[str, bool]) -> str:
+    if flags.get("read_only") and flags.get("open_world"):
+        return "read-only (external)"
     if flags.get("read_only"):
         return "read-only"
     if flags.get("open_world"):

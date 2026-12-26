@@ -275,7 +275,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
+      "description": "Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
       "input_schema": {
         "$defs": {
           "ResaleScenario": {
@@ -833,7 +833,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "OLX photo URL template."
+                "description": "OLX photo URL template (typically contains {width}x{height} placeholders; use offer_photos to inspect images)."
               },
               "width": {
                 "anyOf": [
@@ -971,10 +971,241 @@
       "annotations": {
         "destructive": false,
         "idempotent": true,
+        "open_world": true,
+        "read_only": true
+      },
+      "description": "Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64.",
+      "input_schema": {
+        "properties": {
+          "indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional 0-based photo indices to fetch (up to 4). Omit to load the first photos up to limit."
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 4,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Max photos to load in this call (1..4; defaults to 3 when indices is omitted). When indices is given, limit=None fetches all requested unique indices (up to 4)."
+          },
+          "max_dim": {
+            "default": 1024,
+            "description": "Max width/height in pixels for OLX photo template substitution (320..1600, default 1024; use up to 1600 when reading small stickers/tags).",
+            "maximum": 1600,
+            "minimum": 320,
+            "type": "integer"
+          },
+          "offer_id": {
+            "description": "Target listing ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_id"
+        ],
+        "type": "object"
+      },
+      "name": "offer_photos",
+      "output_schema": {
+        "$defs": {
+          "PhotoErrorItem": {
+            "properties": {
+              "error": {
+                "description": "Short failure or skip reason.",
+                "type": "string"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX photo ID if in range."
+              },
+              "index": {
+                "description": "0-based index in the listing photos list.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "id",
+              "error"
+            ],
+            "title": "PhotoErrorItem",
+            "type": "object"
+          },
+          "PhotoLoadedItem": {
+            "properties": {
+              "bytes": {
+                "description": "Decoded image size in bytes.",
+                "type": "integer"
+              },
+              "height": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Requested (or original for static URL) height in pixels."
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX photo ID."
+              },
+              "index": {
+                "description": "0-based index in the listing photos list.",
+                "type": "integer"
+              },
+              "mime_type": {
+                "description": "Verified MIME type from magic bytes (image/jpeg, image/png, image/webp).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Validated HTTPS URL fetched from CDN.",
+                "type": "string"
+              },
+              "width": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Requested (or original for static URL) width in pixels."
+              }
+            },
+            "required": [
+              "index",
+              "id",
+              "url",
+              "mime_type",
+              "width",
+              "height",
+              "bytes"
+            ],
+            "title": "PhotoLoadedItem",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "error_count": {
+            "type": "integer"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/$defs/PhotoErrorItem"
+            },
+            "type": "array"
+          },
+          "loaded": {
+            "items": {
+              "$ref": "#/$defs/PhotoLoadedItem"
+            },
+            "type": "array"
+          },
+          "loaded_count": {
+            "type": "integer"
+          },
+          "offer_id": {
+            "type": "integer"
+          },
+          "photos_total": {
+            "type": "integer"
+          },
+          "plan_id": {
+            "type": "integer"
+          },
+          "requested_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_id",
+          "version",
+          "revision",
+          "photos_total",
+          "requested_indices",
+          "loaded",
+          "errors",
+          "loaded_count",
+          "error_count",
+          "total_bytes"
+        ],
+        "title": "OfferPhotosOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
         "open_world": false,
         "read_only": true
       },
-      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs).",
+      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).",
       "input_schema": {
         "properties": {
           "include_details": {
@@ -2075,7 +2306,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews.",
+      "description": "Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews.",
       "input_schema": {
         "$defs": {
           "EvidenceItem": {
@@ -2211,7 +2442,7 @@
           },
           "photo_checked": {
             "default": false,
-            "description": "True if photos inspected.",
+            "description": "True only after actually inspecting listing photos (e.g. via offer_photos).",
             "type": "boolean"
           },
           "plan_id": {
@@ -2413,7 +2644,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Save multiple versioned host reviews in one call.",
+      "description": "Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos.",
       "input_schema": {
         "$defs": {
           "EvidenceItem": {
@@ -2551,7 +2782,7 @@
               },
               "photo_checked": {
                 "default": false,
-                "description": "True if photos inspected.",
+                "description": "True only after actually inspecting listing photos (e.g. via offer_photos).",
                 "type": "boolean"
               },
               "question": {

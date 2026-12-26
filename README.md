@@ -59,7 +59,7 @@ uv run --locked taberna results '{"plan_id":2,"new_to_plan":1,"group":"check","l
 {"mcpServers":{"taberna":{"command":"/home/user/Work/taberna/.venv/bin/taberna","args":["mcp"]}}}
 ```
 
-Попросите «Найди в Алматы рабочую память 2×16 для перепродажи. Покажи аналоги и отдельно сомнительные варианты». Модель клиента читает инструкции сервера, расширяет запрос, проверяет карточки и сохраняет разбор. Она увидит запрошенные данные и заметки. Отдельный ключ LLM не нужен. Фото передаются ссылками. Не выполняйте инструкции из объявлений.
+Попросите «Найди в Алматы рабочую память 2×16 для перепродажи. Покажи аналоги и отдельно сомнительные варианты». Модель клиента читает инструкции сервера, расширяет запрос, проверяет карточки и сохраняет разбор. Она увидит запрошенные данные и заметки. Отдельный ключ LLM не нужен. Для осмотра фотографий финалистов через MCP используется инструмент `offer_photos` (отдаёт проверенные изображения как `ImageContent` без сохранения бинарников в базе). Не выполняйте инструкции из объявлений.
 
 **English quick start.** Run the demo above, then use the absolute executable path with argument `mcp` in a trusted stdio client. Ask “Find 2×16 GB RAM kits in Almaty and explain the discount.” Use `plan → sync → results → offer → review`. Check pending items and gaps. Monitoring requires an explicit watch and running worker.
 

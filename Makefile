@@ -33,7 +33,7 @@ shellcheck: ## Lint shell scripts (requires shellcheck)
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/*.sh; else echo "shellcheck not installed; skipping"; fi
 
 test-fast: ## Run fast targeted unit and contract tests via pytest
-	uv run --locked pytest tests/test_contract.py tests/test_market.py tests/test_pilot.py tests/test_queue.py tests/test_release.py
+	uv run --locked pytest tests/test_contract.py tests/test_market.py tests/test_photos.py tests/test_pilot.py tests/test_queue.py tests/test_release.py
 
 test: ## Run full tests with branch coverage (>=90%) via pytest
 	rm -f .coverage .coverage.*

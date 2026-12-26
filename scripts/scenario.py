@@ -1,8 +1,14 @@
+import base64
 import json
 import sys
 from pathlib import Path
 
 from tests.sample import lot, sample
+
+SAMPLE_PNG_B64 = base64.b64encode(
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde"
+).decode("ascii")
 
 p = Path(sys.argv[2])
 p.mkdir(exist_ok=True, parents=True)
@@ -23,6 +29,15 @@ for x in a:
     x["id"] += 813
     x["url"] = f"https://www.olx.kz/d/obyavlenie/test-{x['id']}.html"
     x["category"]["id"] = 458 if x["id"] != 814 else 777
+    if x["id"] == 821:
+        x["photos"] = [
+            {
+                "id": 9001,
+                "link": "https://ireland.apollo.olxcdn.com/v1/files/s821/image;s={width}x{height}",
+                "width": 1200,
+                "height": 900,
+            }
+        ]
 if stage in ["new", "drop", "stop"]:
     a.append(lot(961, 16000 if stage == "new" else 12000))
 if stage == "stop":
@@ -54,6 +69,12 @@ else:
     d = {
         "*": {"0": {"data": a}},
         "458": {"0": {"data": [x for x in a if x["id"] != 814]}},
+        "photos": {
+            "https://ireland.apollo.olxcdn.com/v1/files/s821/image;s=1024x768": {
+                "data": SAMPLE_PNG_B64,
+                "mime_type": "image/png",
+            }
+        },
     }
 (p / "tmp.json").write_text(json.dumps(d))
 (p / "tmp.json").replace(p / "input.json")

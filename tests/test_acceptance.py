@@ -110,6 +110,17 @@ class Acceptance(Case):
                 {e["value"] for e in a["evidence"]["ddr"]}, {"DDR4", "DDR5"}
             )
             self.assertTrue(a["question"])
+            photo_res = await client.call_tool(
+                "offer_photos", {"plan_id": 1, "offer_id": 821}
+            )
+            self.assertEqual(photo_res.content[0].type, "text")
+            img_block = photo_res.content[1]
+            self.assertEqual(img_block.type, "image")
+            assert img_block.type == "image"
+            self.assertEqual(img_block.mime_type, "image/png")
+            photo_meta = json.loads(response_text(photo_res))
+            self.assertEqual(photo_meta["loaded_count"], 1)
+            a["photo_checked"] = True
             await call("review", offer_id=821, version=1, revision=1, **a)
             await call("mark", offer_id=821, note="тест", favorite=True)
             await call("watch", action="start")

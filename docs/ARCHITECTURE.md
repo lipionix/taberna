@@ -8,9 +8,12 @@
 flowchart LR
     CLI["CLI / MCP stdio (app.py)"] --> API["api.py (TOOLS, Pydantic)"]
     API --> CRAWL["crawl.py (сегменты, бюджет)"]
-    CRAWL --> SRC["source.py (fixture / curl)"]
+    API --> PHOTOS["photos.py (offer_photos)"]
+    PHOTOS --> SRC["source.py (fixture / curl)"]
+    PHOTOS --> DB["db.py (SQLite WAL v3)"]
+    CRAWL --> SRC
     CRAWL --> ING["ingest.py (версии, FTS5, events)"]
-    ING --> DB["db.py (SQLite WAL v3)"]
+    ING --> DB
     API --> CAT["catalog.py (выдача, курсоры)"]
     CAT --> DB
     CAT --> MKT["market/ (evidence, selection, pricing, queue)"]
@@ -25,6 +28,7 @@ flowchart LR
 - **`api.py`** — тонкий фасад экспортируемых инструментов `TOOLS` для CLI и MCP.
 - **`schemas.py`** — Pydantic v2-модели, общие алиасы параметров и `TypedDict`-контракты ответов.
 - **`reviews.py`** — валидация и сохранение версионированных разборов (`review`, `review_batch`).
+- **`photos.py`** — загрузка проверенных фотографий объявления по запросу (`offer_photos`) без сохранения бинарников в SQLite (читает метаданные и `settings.blocked`, закрывает БД до сетевых вызовов через `source.fetch_photo`).
 - **`source.py`** — единственный модуль, делающий внешние HTTP-запросы (системный `curl` без редиректов, cookies и автоповторов) или читающий `TABERNA_FIXTURE`.
 - **`crawl.py`** — планировщик обхода: строит сегменты поиска (`queries`, `ranked`, `categories`), делит переполненные сегменты, учитывает бюджет запросов, `unresolved` и `coverage`.
 - **`ingest.py`** — нормализует сырой ответ OLX, пишет версии в `offers`/`history`, обновляет FTS5-индекс `search`, генерирует события (`new`, `drop`, `edit`, `summary`, `gap`).

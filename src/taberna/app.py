@@ -1,18 +1,30 @@
 import argparse
+import base64
 import functools
 import json
 import os
 import sqlite3
 import sys
 from importlib.resources import files
-from typing import cast
+from typing import Annotated, cast
 
 from pydantic import validate_call
 
 from . import __version__, guides
 from .api import TOOLS, StatusOut, plans, status
 from .db import connect, dump, plan_row
-from .schemas import PlanId, SyncBudget, SyncMode
+from .schemas import (
+    PHOTO_DEFAULT_MAX_DIM,
+    OfferPhotosOut,
+    PhotoIndices,
+    PhotoLimit,
+    PhotoMaxDim,
+    PlanId,
+    SyncBudget,
+    SyncMode,
+    TargetOfferId,
+    TargetPlanId,
+)
 
 INSTRUCTIONS = (
     files("taberna").joinpath("instructions.md").read_text(encoding="utf-8").strip()
@@ -40,6 +52,12 @@ def _tool_annotations():
         idempotent_hint=False,
         open_world_hint=False,
     )
+    external_read = ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
     external_sync = ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
@@ -51,6 +69,7 @@ def _tool_annotations():
         "status": read_only,
         "results": read_only,
         "offer": read_only,
+        "offer_photos": external_read,
         "offers": read_only,
         "events": read_only,
         "mark": idempotent_write,
@@ -109,6 +128,52 @@ def _register_sync(server, annotation, doc: str) -> None:
         annotations=annotation,
         structured_output=True,
     )(sync_tool)
+
+
+def _register_offer_photos(server, annotation, doc: str) -> None:
+    import anyio
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent
+
+    from . import photos
+
+    async def offer_photos_tool(
+        plan_id: TargetPlanId,
+        offer_id: TargetOfferId,
+        indices: PhotoIndices = None,
+        limit: PhotoLimit = None,
+        max_dim: PhotoMaxDim = PHOTO_DEFAULT_MAX_DIM,
+    ) -> Annotated[CallToolResult, OfferPhotosOut]:
+        def run():
+            try:
+                return photos.load_offer_photos(
+                    plan_id,
+                    offer_id,
+                    indices=indices,
+                    limit=limit,
+                    max_dim=max_dim,
+                )
+            except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
+                raise ToolError(str(exc)) from exc
+
+        meta, images = await anyio.to_thread.run_sync(run)
+        content: list[ContentBlock] = [TextContent(type="text", text=dump(meta))]
+        content.extend(
+            ImageContent(
+                type="image",
+                data=base64.b64encode(img.data).decode("ascii"),
+                mime_type=img.mime_type,
+            )
+            for img in images
+        )
+        return CallToolResult(content=content, structured_content=dict(meta))
+
+    offer_photos_tool.__doc__ = doc
+    server.tool(
+        name="offer_photos",
+        annotations=annotation,
+        structured_output=True,
+    )(offer_photos_tool)
 
 
 def _register_resources(server) -> None:
@@ -198,6 +263,11 @@ def _build_server():
     for fn in TOOLS:
         if fn.__name__ == "sync":
             _register_sync(server, annotations["sync"], fn.__doc__ or "")
+            continue
+        if fn.__name__ == "offer_photos":
+            _register_offer_photos(
+                server, annotations["offer_photos"], fn.__doc__ or ""
+            )
             continue
         server.tool(
             name=fn.__name__,

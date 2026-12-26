@@ -11,13 +11,14 @@ Taberna `0.2.0` · инструменты, ресурсы и промпты MCP.
 |---|---|---|
 | `events` | read-only | Local notification queue. Pass last seq as after. Use offer for history. |
 | `mark` | idempotent write | Change only specified personal fields for this search. |
-| `offer` | read-only | Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
-| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs). |
+| `offer` | read-only | Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
+| `offer_photos` | read-only (external) | Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64. |
+| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists). |
 | `plan` | state change | Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
 | `plans` | read-only | List saved plans including paused and archived searches. |
 | `results` | read-only | Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price. |
-| `review` | idempotent write | Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews. |
-| `review_batch` | idempotent write | Save multiple versioned host reviews in one call. |
+| `review` | idempotent write | Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews. |
+| `review_batch` | idempotent write | Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos. |
 | `status` | read-only | Last observation, request counts, scope, failures and remaining work. |
 | `sync` | external sync | Fetch public OLX offers. Inspect todo and gaps in the returned run. |
 | `watch` | state change | Explicitly enable, pause, resume or remove monitoring. History survives deletion. |
@@ -46,7 +47,7 @@ Change only specified personal fields for this search.
 
 ### `offer`
 
-Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
+Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -55,9 +56,21 @@ Open full source fields, photos, evidence, seller, and price comparisons for one
 | `scenario` | `ResaleScenario` \| `null` | нет | `null` | One-off resale scenario in KZT (resale plans only); does not modify the plan. |
 | `include_history` | `boolean` | нет | `false` | Include full version snapshots in history; false returns history_count only. |
 
+### `offer_photos`
+
+Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64.
+
+| Параметр | Тип | Обязательный | По умолчанию | Описание |
+|---|---|---|---|---|
+| `plan_id` | `integer` | да | — | Target plan ID. |
+| `offer_id` | `integer` | да | — | Target listing ID. |
+| `indices` | array[`integer`] \| `null` | нет | `null` | Optional 0-based photo indices to fetch (up to 4). Omit to load the first photos up to limit. |
+| `limit` | `integer` \| `null` | нет | `null` | Max photos to load in this call (1..4; defaults to 3 when indices is omitted). When indices is given, limit=None fetches all requested unique indices (up to 4). |
+| `max_dim` | `integer` | нет | `1024` | Max width/height in pixels for OLX photo template substitution (320..1600, default 1024; use up to 1600 when reading small stickers/tags). |
+
 ### `offers`
 
-Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs).
+Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -101,7 +114,7 @@ Stable local snapshot. Filters and sort apply after peer pricing so comparables 
 
 ### `review`
 
-Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews.
+Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -116,12 +129,12 @@ Save versioned host analysis with quoted evidence. Prefer review_batch when savi
 | `unit` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | да | — | Selling unit. |
 | `question` | `string` | нет | `""` | Required if decision='check'. |
 | `conflict` | `boolean` | нет | `false` | True if sources disagree. |
-| `photo_checked` | `boolean` | нет | `false` | True if photos inspected. |
+| `photo_checked` | `boolean` | нет | `false` | True only after actually inspecting listing photos (e.g. via offer_photos). |
 | `duplicate_of` | `integer` \| `null` | нет | `null` | Original listing ID in same revision. |
 
 ### `review_batch`
 
-Save multiple versioned host reviews in one call.
+Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -246,7 +259,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `unit` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | да | — | Selling unit. |
 | `question` | `string` | нет | `""` | Required if decision='check'. |
 | `conflict` | `boolean` | нет | `false` | True if sources disagree. |
-| `photo_checked` | `boolean` | нет | `false` | True if photos inspected. |
+| `photo_checked` | `boolean` | нет | `false` | True only after actually inspecting listing photos (e.g. via offer_photos). |
 | `duplicate_of` | `integer` \| `null` | нет | `null` | Original listing ID in same revision. |
 
 ### `Rules`

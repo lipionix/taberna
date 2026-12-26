@@ -8,6 +8,7 @@ from pydantic import (
     ConfigDict,
     Field,
     NonNegativeFloat,
+    NonNegativeInt,
     PositiveInt,
     field_validator,
     model_validator,
@@ -25,6 +26,14 @@ _NESTED_QUANTIFIER = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]"
 OFFER_LIST_LIMIT = 20
 OFFER_REVIEWS_LIMIT = 10
 VIEW_TTL_SECONDS = 900
+
+PHOTO_DEFAULT_LIMIT = 3
+PHOTO_MAX_COUNT = 4
+PHOTO_DEFAULT_MAX_DIM = 1024
+PHOTO_MIN_DIM = 320
+PHOTO_MAX_DIM = 1600
+PHOTO_MAX_BYTES = 2_000_000
+PHOTO_MAX_TOTAL_BYTES = 5_000_000
 
 
 class EvidenceItem(TypedDict):
@@ -88,7 +97,42 @@ ReviewEvidence = Annotated[
 ReviewUnit = Annotated[Unit, Field(description="Selling unit.")]
 ReviewQuestion = Annotated[str, Field(description="Required if decision='check'.")]
 ReviewConflict = Annotated[bool, Field(description="True if sources disagree.")]
-ReviewPhotoChecked = Annotated[bool, Field(description="True if photos inspected.")]
+ReviewPhotoChecked = Annotated[
+    bool,
+    Field(
+        description="True only after actually inspecting listing photos (e.g. via offer_photos)."
+    ),
+]
+PhotoIndices = Annotated[
+    Annotated[list[NonNegativeInt], Field(min_length=1, max_length=PHOTO_MAX_COUNT)]
+    | None,
+    Field(
+        description=(
+            "Optional 0-based photo indices to fetch (up to 4). "
+            "Omit to load the first photos up to limit."
+        )
+    ),
+]
+PhotoLimit = Annotated[
+    Annotated[int, Field(ge=1, le=PHOTO_MAX_COUNT)] | None,
+    Field(
+        description=(
+            "Max photos to load in this call (1..4; defaults to 3 when indices is omitted). "
+            "When indices is given, limit=None fetches all requested unique indices (up to 4)."
+        )
+    ),
+]
+PhotoMaxDim = Annotated[
+    int,
+    Field(
+        ge=PHOTO_MIN_DIM,
+        le=PHOTO_MAX_DIM,
+        description=(
+            "Max width/height in pixels for OLX photo template substitution "
+            "(320..1600, default 1024; use up to 1600 when reading small stickers/tags)."
+        ),
+    ),
+]
 ReviewDuplicateOf = Annotated[
     PositiveInt | None,
     Field(description="Original listing ID in same revision."),
@@ -252,9 +296,62 @@ class ComparisonInfo(TypedDict):
 
 class PhotoInfo(TypedDict):
     id: Annotated[int | str | None, Field(description="OLX photo ID.")]
-    link: Annotated[str | None, Field(description="OLX photo URL template.")]
+    link: Annotated[
+        str | None,
+        Field(
+            description=(
+                "OLX photo URL template (typically contains {width}x{height} placeholders; "
+                "use offer_photos to inspect images)."
+            )
+        ),
+    ]
     width: Annotated[int | None, Field(description="Photo width in pixels.")]
     height: Annotated[int | None, Field(description="Photo height in pixels.")]
+
+
+class PhotoLoadedItem(TypedDict):
+    index: Annotated[
+        int, Field(description="0-based index in the listing photos list.")
+    ]
+    id: Annotated[int | str | None, Field(description="OLX photo ID.")]
+    url: Annotated[str, Field(description="Validated HTTPS URL fetched from CDN.")]
+    mime_type: Annotated[
+        str,
+        Field(
+            description="Verified MIME type from magic bytes (image/jpeg, image/png, image/webp)."
+        ),
+    ]
+    width: Annotated[
+        int | None,
+        Field(description="Requested (or original for static URL) width in pixels."),
+    ]
+    height: Annotated[
+        int | None,
+        Field(description="Requested (or original for static URL) height in pixels."),
+    ]
+    bytes: Annotated[int, Field(description="Decoded image size in bytes.")]
+
+
+class PhotoErrorItem(TypedDict):
+    index: Annotated[
+        int, Field(description="0-based index in the listing photos list.")
+    ]
+    id: Annotated[int | str | None, Field(description="OLX photo ID if in range.")]
+    error: Annotated[str, Field(description="Short failure or skip reason.")]
+
+
+class OfferPhotosOut(TypedDict):
+    plan_id: int
+    offer_id: int
+    version: int
+    revision: int
+    photos_total: int
+    requested_indices: list[int]
+    loaded: list[PhotoLoadedItem]
+    errors: list[PhotoErrorItem]
+    loaded_count: int
+    error_count: int
+    total_bytes: int
 
 
 class OfferSummary(TypedDict):
