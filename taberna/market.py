@@ -10,23 +10,19 @@ import time
 import unicodedata
 from collections.abc import Iterable
 from difflib import SequenceMatcher
+from functools import lru_cache
 from statistics import median
 
 # Only fold confusable Cyrillic inside mixed-script tokens, preserving ordinary words.
 _LOOKALIKES = str.maketrans("авекмнорстух", "abekmhopctyx")
 _WORD = re.compile(r"[\w]+", re.UNICODE)
+_MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[а-я])\w+")
 
 
 def normalize(value: str) -> str:
     text = unicodedata.normalize("NFKC", str(value)).casefold().replace("ё", "е")
 
-    def fold(match):
-        word = match.group()
-        if re.search(r"[a-z]", word) and re.search(r"[а-я]", word):
-            return word.translate(_LOOKALIKES)
-        return word
-
-    return _WORD.sub(fold, text)
+    return _MIXED.sub(lambda m: m.group().translate(_LOOKALIKES), text)
 
 
 def _near(a: str, b: str) -> bool:
@@ -113,7 +109,7 @@ def _kind(text: str) -> str | None:
     return None
 
 
-def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object, str]]:
+def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
     out: list[tuple[str, object, str]] = []
 
     def add(key, value, quote):
@@ -122,7 +118,11 @@ def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object,
     for m in re.finditer(r"\b(?:ddr|ддр)-(?:200|266|333|400)\b", text):
         add("ddr", "DDR1", m.group())
     for m in re.finditer(r"\b(?:ddr|ддр)[\s-]*(3l|[12345])\b", text):
-        add("ddr", "DDR" + m[1].upper(), m.group())
+        prefix = text[max(0, m.start() - 50) : m.start()]
+        upgrade = re.search(
+            r"\b(?:переш(?:ел|ла|ли)|обновил(?:ся|ась|ись))\s+на\s+$", prefix
+        )
+        add("upgrade_to" if upgrade else "ddr", "DDR" + m[1].upper(), m.group())
     for m in re.finditer(
         r"\b(?:so[\s-]*dimm|so[\s-]*димм|содимм|димм|rdimm|udimm|lrdimm|dimm)\b", text
     ):
@@ -145,15 +145,18 @@ def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object,
     )
     dimensions.extend(
         re.finditer(
-            r"\b(2|4|8)\s+(?:планк\w*|плашк\w*|модул\w*)\s+по\s+(\d{1,3})\s*(?:гб|gb)\b",
+            r"\b(2|4|8|две|два|четыре|восемь)\s+(?:планк\w*|плашк\w*|модул\w*)\s+по\s+(\d{1,3})\s*(?:гб|gb)\b",
             text,
         )
     )
     reverse = list(
         re.finditer(r"\b(\d{1,4})\s*(?:гб|gb)\s*[xх×*]\s*([1-9]\d?)\b", text)
     )
+    words = {"две": 2, "два": 2, "четыре": 4, "восемь": 8}
     for m in dimensions + reverse:
-        n, size = (int(m[2]), int(m[1])) if m in reverse else (int(m[1]), int(m[2]))
+        n, size = words.get(m[1]) or int(m[1]), int(m[2])
+        if m in reverse:
+            n, size = size, n
         # Bare "16x2" may mean either orientation. Keep the total only.
         if (
             n >= 8
@@ -222,6 +225,10 @@ def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object,
         "JBL": r"\b(?:jbl|джейбиэль)\b",
         "Yamaha": r"\b(?:yamaha|ямаха)\b",
         "Logitech": r"\b(?:logitech|лоджитек)\b",
+        "KingBank": r"\bkingbank\b",
+        "GeIL": r"\bgeil\b",
+        "G.Skill": r"\bg[. -]?skill\b",
+        "ADATA": r"\badata\b",
         "Kingston": r"\b(?:kingston|кингстон)\b",
         "Crucial": r"\b(?:crucial|крушиал)\b",
         "Samsung": r"\b(?:samsung|самсунг)\b",
@@ -230,6 +237,20 @@ def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object,
     }.items():
         for m in re.finditer(pattern, text):
             add("brand", brand, m.group())
+    # Alphanumeric model identifiers are compared exactly.
+    for m in re.finditer(
+        r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
+        text,
+    ):
+        if kind == "ram" and m.group() in ("tm5", "anta777"):
+            continue
+        if not re.fullmatch(
+            r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v)",
+            m.group(),
+        ):
+            add("model", m.group().upper(), m.group())
+    if kind not in ("shirt", "camera", "speakers"):
+        return out
     for m in re.finditer(
         r"\b(?:размер\w*|өлшем\w*|size)\s*[: ]*\s*(xxl|xl|xs|s|m|l|\d{2})\b", text
     ):
@@ -266,17 +287,11 @@ def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object,
     }.items():
         for m in re.finditer(pattern, text):
             add("speaker_count", count, m.group())
-    # Alphanumeric model identifiers are compared exactly.
-    for m in re.finditer(
-        r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
-        text,
-    ):
-        if not re.fullmatch(
-            r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v)",
-            m.group(),
-        ):
-            add("model", m.group().upper(), m.group())
     return out
+
+
+# Structured OLX attributes and short titles recur between pages and plans.
+_short_fields = lru_cache(maxsize=2048)(_fields)
 
 
 def _extract(
@@ -284,12 +299,14 @@ def _extract(
 ) -> tuple[dict, dict, bool]:
     evidence: dict[str, list] = {}
     for source, text in sources:
-        for key, value, quote in _fields(source, text, kind):
+        fields = _short_fields if len(text) <= 160 else _fields
+        for key, value, quote in fields(text, kind):
             # Restrict specialized fields to relevant item types.
             if (
                 key
                 in (
                     "ddr",
+                    "upgrade_to",
                     "speed",
                     "form_factor",
                     "ecc",
@@ -449,21 +466,127 @@ def _goal(plan: dict) -> str:
     return normalize(goal)
 
 
-def requested_facts(plan: dict) -> dict:
-    goal = _goal(plan)
+@lru_cache(maxsize=32)
+def _target(goal: str) -> tuple[str | None, dict]:
     wanted = _kind(goal)
-    return _extract([("plan", goal)], wanted)[0]
+    return wanted, _extract([("plan", goal)], wanted)[0]
+
+
+def requested_facts(plan: dict) -> dict:
+    return _target(_goal(plan))[1].copy()
+
+
+_LABELS = {
+    "ddr": "поколение памяти",
+    "upgrade_to": "поколение памяти после замены",
+    "speed": "частота памяти",
+    "form_factor": "форм-фактор",
+    "ecc": "наличие ECC",
+    "modules": "количество планок",
+    "module_gb": "объём каждой планки",
+    "total_gb": "общий объём",
+    "price_unit": "за что указана цена",
+    "brand": "марка",
+    "model": "модель",
+    "condition": "состояние",
+    "size": "размер",
+    "camera_type": "тип камеры",
+    "lens": "наличие объектива",
+    "lens_range": "фокусное расстояние",
+    "speaker_type": "тип колонок",
+    "speaker_count": "количество колонок",
+}
+
+
+def _question(keys):
+    fields = list(keys)
+    if len(fields) == 1:
+        direct = {
+            "ddr": "Какое поколение DDR указано на наклейке?",
+            "form_factor": "Какой форм-фактор указан на модулях — DIMM, SO-DIMM или другой?",
+            "price_unit": "Цена указана за одну планку или за весь комплект?",
+            "condition": "Товар исправен? Можно проверить при встрече?",
+            "speed": "Какая штатная частота указана на модулях?",
+            "modules": "Сколько планок входит в комплект?",
+            "module_gb": "Какой объём у каждой планки?",
+            "ecc": "Поддерживают ли модули ECC?",
+        }
+        if fields[0] in direct:
+            return direct[fields[0]]
+    names = ", ".join(_LABELS.get(k, k) for k in fields)
+    return f"Уточните, пожалуйста, характеристики товара ({names})."
+
+
+_PRICE_MENTION = re.compile(
+    r"(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b)",
+    re.I,
+)
+
+
+def price_mentions(offer):
+    """Literal clues only. No inferred unit, currency conversion or price changes."""
+    for source in ("title", "description"):
+        for match in _PRICE_MENTION.finditer(offer.get(source) or ""):
+            yield dict(source=source, quote=match.group())
+
+
+def _compatible(key, value, actual):
+    # A desktop UDIMM satisfies a broad DIMM request. Keep the exact
+    # type for price comparisons and more specific requests.
+    return value == actual or (
+        key == "form_factor" and value == "DIMM" and actual == "UDIMM"
+    )
+
+
+def result_order(card, target):
+    # Compare complete units first. Separate alternatives in a
+    # description never establish that the full spec is available.
+    facts = card["facts"]
+    variants = card["variants"]
+    exact = possible = 0
+    incompatible = False
+    if card["group"] == "check":
+        for key, value in target.items():
+            if key == "kind" or value in (None, "unknown"):
+                continue
+            actual = facts.get(key)
+            if _compatible(key, value, actual):
+                exact += 1
+            elif value in variants.get(key, ()):
+                possible += 1
+            elif actual not in (None, "unknown"):
+                incompatible = True
+    price = card["price"]
+    comparable_unit = card["unit"] not in ("", "unknown") and not (
+        (target.get("modules") or 0) > 1 and card["unit"] != "kit"
+    )
+    return (
+        ("match", "remote", "unpriced", "check", "exclude").index(card["group"]),
+        -(card["comparison"].get("discount_pct") or 0),
+        incompatible,
+        -(exact + possible),
+        -exact,
+        bool(variants),
+        not comparable_unit,
+        price
+        if comparable_unit
+        and price
+        and card["currency"] == "KZT"
+        and card["price_type"] in (None, "fixed", "price", "arranged")
+        else float("inf"),
+        -card["first_seen"],
+        card["id"],
+    )
 
 
 def assess(offer: dict, plan: dict) -> dict:
     """Return a provisional decision. Missing information is kept for review."""
     goal = _goal(plan)
-    wanted = _kind(goal)
+    wanted, target = _target(goal)
     sources = _sources(offer)
     text = " ".join(t for _, t in sources)
     kind = wanted or _kind(text)
     facts, evidence, conflict = _extract(sources, kind)
-    target, _, _ = _extract([("plan", goal)], wanted)
     decision, reason, question = "match", "Текст соответствует запросу", ""
     if facts.get("condition") == "working" and _contains(
         text,
@@ -496,7 +619,7 @@ def assess(offer: dict, plan: dict) -> dict:
                 "Какое напряжение поддерживает модуль?",
             )
         else:
-            decision, reason = "exclude", "Не совпадает характеристика ddr"
+            decision, reason = "exclude", "Не совпадает поколение памяти"
     elif wanted == "ram" and _contains(
         text,
         r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
@@ -543,9 +666,7 @@ def assess(offer: dict, plan: dict) -> dict:
             "check",
             "Характеристики в объявлении противоречат друг другу",
         )
-        question = "Уточните противоречивые характеристики: " + ", ".join(
-            k for k in evidence if facts.get(k) is None
-        )
+        question = _question(k for k in evidence if facts.get(k) is None)
     elif (
         wanted
         and not _contains(text, _KINDS[wanted])
@@ -577,29 +698,20 @@ def assess(offer: dict, plan: dict) -> dict:
             "speaker_count",
             "model",
         ):
-            # A desktop UDIMM satisfies a broad DIMM request. Keep the
-            # specific value for exact price comparisons and stricter requests.
-            if (
-                key == "form_factor"
-                and target.get(key) == "DIMM"
-                and facts.get(key) == "UDIMM"
-            ):
+            if target.get(key) is None or _compatible(key, target[key], facts.get(key)):
                 continue
-            if (
-                key in target
-                and target[key] is not None
-                and key in facts
-                and facts[key] != target[key]
-            ):
-                decision, reason = "exclude", f"Не совпадает характеристика {key}"
-                break
-            if key in target and target[key] is not None and key not in facts:
-                decision, reason, question = (
-                    "check",
-                    f"Не подтверждена характеристика {key}",
-                    f"Уточните {key}.",
+            if key in facts:
+                decision, reason = (
+                    "exclude",
+                    f"Не совпадает характеристика «{_LABELS[key]}»",
                 )
                 break
+            decision, reason, question = (
+                "check",
+                f"Не подтверждена характеристика «{_LABELS[key]}»",
+                _question([key]),
+            )
+            break
         if (
             decision == "match"
             and kind == "ram"
@@ -688,6 +800,31 @@ def assess(offer: dict, plan: dict) -> dict:
                 )
         if decision == "match" and facts.get("condition") == "working":
             reason += ". Исправность заявлена продавцом"
+    if (
+        decision == "match"
+        and offer.get("price")
+        and offer.get("currency") == "KZT"
+        and facts.get("price_unit") not in (None, "unknown")
+    ):
+        for mention in price_mentions(offer):
+            quote = mention["quote"]
+            amount = int("".join(c for c in quote if c.isdecimal()))
+            if quote.casefold().endswith("тыс"):
+                amount *= 1000
+            if amount != offer["price"]:
+                decision, reason, question = (
+                    "check",
+                    "В тексте есть другая сумма",
+                    "Какая итоговая цена и что в неё входит?",
+                )
+                break
+    if (
+        decision == "check"
+        and wanted == "ram"
+        and (target.get("modules") or 0) > 1
+        and facts.get("price_unit") == "unknown"
+    ):
+        question += " Какая цена за весь комплект?"
     if (
         decision != "exclude"
         and plan.get("mode") == "resale"
@@ -828,6 +965,7 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     result["criteria"] = ", ".join(sorted(comparable))
     if (
         analysis.get("decision") != "match"
+        or target.get("pending_detail")
         or target.get("status") in UNAVAILABLE
         or (
             target.get("last_seen") is not None
@@ -918,6 +1056,7 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
             or offer_id in seen_ids
             or offer.get("duplicate_of") is not None
             or offer.get("review_state") == "stale"
+            or offer.get("pending_detail")
             or not _almaty(offer.get("city"))
         ):
             continue

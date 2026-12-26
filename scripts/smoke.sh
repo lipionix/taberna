@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Clean install with a disposable systemd user unit. No OLX traffic.
 set -euo pipefail
+unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV PYTHONPATH
+export UV_LINK_MODE=copy
 cd "$(dirname "$0")/.."
 root="$(mktemp -d)"
 unit="taberna-test-$$.service"
@@ -9,10 +11,16 @@ cleanup() {
   rm -rf -- "$root"
 }
 trap cleanup EXIT
-cp -r taberna tests pyproject.toml uv.lock scripts "$root/"
+cp -r taberna tests pyproject.toml uv.lock scripts *.md "$root/"
 cd "$root"
 export TABERNA_HOME="$root/store" TABERNA_FIXTURE="$root/offers.json"
-uv sync --locked --no-dev --python 3.13 --offline
+uv sync --locked --no-dev --no-install-project --python 3.13 --offline
+uv build --offline --no-sources
+uv pip install --offline --no-deps dist/*.whl
+uv pip check --offline
+# Force the CLI and the MCP subprocess to use the installed wheel.
+mv taberna source-tree
+.venv/bin/python -c 'import taberna; assert "site-packages" in taberna.__file__'
 bin="$root/.venv/bin"
 "$bin/python" -c 'import json; from tests.sample import sample; print(json.dumps(sample()))' >"$TABERNA_FIXTURE"
 "$bin/python" -m unittest tests.test_search.Search.test_stdio tests.test_acceptance

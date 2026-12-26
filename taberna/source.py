@@ -13,7 +13,9 @@ class Limited(Exception):
 
 def fetch(db, params, detail=None):
     fixture = os.getenv("TABERNA_FIXTURE")
-    if fixture:
+    if fixture is not None:
+        if not fixture.strip():
+            raise ValueError("Empty TABERNA_FIXTURE")
         page = json.loads(Path(fixture).read_text())
         if detail:
             return page.get("details", {}).get(str(detail), {"data": None})

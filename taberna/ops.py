@@ -8,6 +8,7 @@ import sys
 import time
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .crawl import status, sync
 from .db import SCHEMA, connect, emit, home, lock
@@ -116,13 +117,74 @@ def checked(db):
                 tuple(row) for row in db.execute(f"pragma table_info({name})")
             ] != columns:
                 raise ValueError(f"Invalid backup schema: {name}")
-        for (name,) in expected.execute(
-            "select name from sqlite_master where type='index' and sql is not null"
+        for name, sql in expected.execute(
+            "select name,sql from sqlite_master where type='index' and sql is not null"
         ):
-            if not db.execute(
-                "select 1 from sqlite_master where type='index' and name=?", (name,)
+            row = db.execute(
+                "select sql from sqlite_master where type='index' and name=?", (name,)
+            ).fetchone()
+            if not row or row[0] != sql:
+                raise ValueError(f"Invalid index: {name}")
+    for table, fields in {
+        "plans": ("config",),
+        "offers": ("body",),
+        "history": ("body",),
+        "reviews": ("result",),
+        "runs": ("todo", "segments"),
+        "events": ("payload",),
+    }.items():
+        for field in fields:
+            shape = "array" if field == "todo" else "object"
+            if db.execute(
+                f"""select 1 from {table} where
+                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",
+                (shape,),
             ).fetchone():
-                raise ValueError(f"Missing index: {name}")
+                raise ValueError(f"Invalid JSON: {table}.{field}")
+
+
+def _backup(db, path):
+    # Publish a complete, private snapshot. link() never replaces an existing file.
+    with TemporaryDirectory(dir=path.parent) as root:
+        snapshot = Path(root) / "snapshot.sqlite"
+        with closing(sqlite3.connect(snapshot)) as dest:
+            db.backup(dest)
+            checked(dest)
+            dest.execute("pragma journal_mode=delete")
+        snapshot.chmod(0o600)
+        os.link(snapshot, path)
+
+
+def _restore(path):
+    target = home() / "data.sqlite"
+    with lock("daemon.lock"), lock("database.lock"):
+        if target.exists() and path.samefile(target):
+            raise ValueError("Same database")
+        with (
+            TemporaryDirectory(dir=home()) as root,
+            closing(sqlite3.connect(Path(root) / "restore.sqlite")) as staged,
+            closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as src,
+        ):
+            src.backup(staged)
+            checked(staged)
+            existing = target.exists() and target.stat().st_size > 0
+            with closing(sqlite3.connect(target)) as db:
+                if existing:
+                    checked(db)
+                    _backup(db, home() / f"before-restore-{time.time_ns()}.sqlite")
+                    # Restoring old data cannot shorten an active access restriction.
+                    for key, value in db.execute(
+                        "select key,value from settings where key in ('last','blocked','retry')"
+                    ):
+                        staged.execute(
+                            """insert into settings values(?,?) on conflict(key)
+                            do update set value=max(value, excluded.value)""",
+                            (key, value),
+                        )
+                staged.execute("delete from views")
+                staged.commit()
+                staged.backup(db)
+                checked(db)
 
 
 def command(action, arg):
@@ -134,33 +196,12 @@ def command(action, arg):
     if action in ("restore", "backup"):
         if not arg:
             raise ValueError("Specify backup path")
-        path = Path(arg).resolve()
+        path = Path(arg).absolute()
         if action == "backup":
-            with (
-                connect() as db,
-                path.open("xb"),
-                closing(sqlite3.connect(path)) as dest,
-            ):
-                db.backup(dest)
-                checked(dest)
+            with connect() as db:
+                _backup(db, path)
         else:
-            if path == home().resolve() / "data.sqlite":
-                raise ValueError("Same database")
-            with (
-                lock("daemon.lock"),
-                lock("database.lock"),
-                closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as src,
-            ):
-                checked(src)
-                target = home() / "data.sqlite"
-                with closing(sqlite3.connect(target)) as db:
-                    if db.execute("pragma user_version").fetchone()[0]:
-                        checked(db)
-                        copy = home() / f"before-restore-{time.time_ns()}.sqlite"
-                        with closing(sqlite3.connect(copy)) as previous:
-                            db.backup(previous)
-                    src.backup(db)
-                    checked(db)
+            _restore(path)
         return {"ok": True, "path": str(path)}
     with connect() as db:
         checked(db)
@@ -170,7 +211,7 @@ def command(action, arg):
                 bytes=sum(p.stat().st_size for p in home().glob("data.sqlite*")),
                 journal=db.execute("pragma journal_mode").fetchone()[0],
                 integrity="ok",
-                fixture=bool(os.getenv("TABERNA_FIXTURE")),
+                fixture="TABERNA_FIXTURE" in os.environ,
                 curl=shutil.which("curl"),
                 access=dict(db.execute("select * from settings")),
                 counts={

@@ -75,6 +75,8 @@ def status(db, p, run=None):
         (p, run, plan["revision"], run),
     ).fetchone()
     if not row:
+        if run is not None:
+            raise ValueError("Run not found for this plan")
         return dict(
             plan=plan, run=None, access=dict(db.execute("select * from settings"))
         )
@@ -137,12 +139,19 @@ def advance(db, p, r, t, page, seg, now):
         "select count(*) from hits where run=? and segment=?", (r["id"], key)
     ).fetchone()[0]
     meta = page.get("metadata") or {}
-    total = meta.get("visible_total_count") or meta.get("total_elements") or 0
-    if type(total) is not int or total < 0:
+    totals = [
+        meta.get(k)
+        for k in ("visible_total_count", "total_elements")
+        if meta.get(k) is not None
+    ]
+    if any(type(n) is not int or n < 0 for n in totals):
         raise ValueError("Invalid count")
+    total = max(totals, default=0)
     link = ((page.get("links") or {}).get("next") or {}).get("href")
     offset = t["offset"]
     organic = (meta.get("source") or {}).get("organic")
+    if organic is not None and not isinstance(organic, list):
+        raise ValueError("Invalid organic positions")
     step = min(50, len(organic) if organic else len(rows)) or 50
     next_offset = (
         int(parse_qs(urlsplit(link).query)["offset"][0]) if link else offset + step
@@ -152,6 +161,10 @@ def advance(db, p, r, t, page, seg, now):
     seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
     if not rows and not link and count >= seg["reported"]:
         seg["state"] = "observed"
+    elif r["mode"] == "fresh" and (
+        t["pages"] >= 2 or next_offset <= offset or next_offset > 1000
+    ):
+        seg.update(state="fresh only", offset=next_offset)
     elif next_offset <= offset or t["stalled"] >= 2 or next_offset > 1000:
         children = split(f)
         seg.update(
@@ -164,8 +177,6 @@ def advance(db, p, r, t, page, seg, now):
                 state="unresolved", reason="exchange or missing prices outside ranges"
             )
         r["todo"].extend(map(task, children))
-    elif r["mode"] == "fresh" and t["pages"] >= 2:
-        seg.update(state="fresh only", offset=next_offset)
     else:
         t["offset"] = next_offset
         r["todo"].append(t)
@@ -293,6 +304,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                             "update items set missing=? where plan=? and id=?",
                             ((now, p, job["detail"]) for job in r["todo"]),
                         )
+                seg.pop("failures", None)
                 db.execute("update plans set checked=? where id=?", (now, p))
             except (
                 Limited,
@@ -303,19 +315,27 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                 IndexError,
                 AttributeError,
                 OverflowError,
+                RecursionError,
             ) as e:
                 db.rollback()
-                # A single broken segment must not starve every other query.
-                if isinstance(e, Limited):
-                    r["todo"].insert(0, t)
-                else:
-                    r["todo"].append(t)
                 r["error"] = (
                     str(e)
                     if isinstance(e, (Limited, OSError))
                     else "Invalid OLX response: " + type(e).__name__
                 )
                 seg.update(state="error", last=time.time(), reason=r["error"])
+                if isinstance(e, Limited):
+                    r["todo"].insert(0, t)
+                else:
+                    # Do not let one bad page prevent a watch from ever starting.
+                    # During a complete outage keep the baseline pending.
+                    seg["failures"] = seg.get("failures", 0) + 1
+                    if seg["failures"] >= 3 and any(
+                        s.get("reported") is not None for s in r["segments"].values()
+                    ):
+                        seg.update(state="unresolved", offset=t.get("offset"))
+                    else:
+                        r["todo"].append(t)
             if r["todo"] and not r["error"] and attempt == budget - 1:
                 r["error"] = "request budget"
             db.execute(
@@ -334,13 +354,15 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                 current = plan_row(db, p)
                 if r["mode"] == "full" and current["revision"] == plan["revision"]:
                     if current["baseline"] and current["state"] == "active":
+                        completed = status(db, p, rid)["run"]
                         emit(
                             db,
                             p,
                             "summary",
                             dict(
                                 run=rid,
-                                unique=status(db, p, rid)["run"]["unique"],
+                                unique=completed["coverage"]["search_ids"],
+                                gaps=completed["gaps"],
                                 open="results",
                             ),
                         )

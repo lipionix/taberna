@@ -37,9 +37,12 @@ def dump(value):
 
 
 def home():
-    return Path(
-        os.environ.get("TABERNA_HOME", Path.home() / ".local/share/taberna")
-    ).expanduser()
+    root = os.environ.get("TABERNA_HOME")
+    if root is None:
+        return Path.home() / ".local/share/taberna"
+    if not root.strip():
+        raise ValueError("Empty TABERNA_HOME")
+    return Path(root).expanduser()
 
 
 @contextmanager
@@ -63,8 +66,15 @@ def connect():
         closing(sqlite3.connect(home() / "data.sqlite", timeout=10)) as db,
     ):
         db.row_factory = sqlite3.Row
-        db.execute("pragma journal_mode=wal")
         version = db.execute("pragma user_version").fetchone()[0]
+        if version not in (0, 1, 2):
+            raise ValueError("Unsupported database version")
+        if not version and db.execute("select 1 from sqlite_master limit 1").fetchone():
+            # Another process may have just finished initialization.
+            version = db.execute("pragma user_version").fetchone()[0]
+            if version != 2:
+                raise ValueError("Unrecognized database")
+        db.execute("pragma journal_mode=wal")
         if not version:
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
         elif version == 1:
@@ -76,8 +86,6 @@ def connect():
                         select max(r.revision) from hits h join runs r on r.id=h.run
                         where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
                     db.execute("pragma user_version=2")
-        elif version != 2:
-            raise ValueError("Unsupported database version")
         with db:
             yield db
 
@@ -106,6 +114,8 @@ def normalize(raw):
     i = raw["id"]
     if type(i) is not int or not 0 < i < 2**63:
         raise ValueError("Invalid ID")
+    if not raw.get("status") or not isinstance(raw.get("title"), str):
+        raise ValueError("Missing listing fields")
     fields = "id title description url status category created_time offer_type"
     obj = {k: raw.get(k) for k in fields.split()}
     obj.update(title=raw.get("title") or "", description=raw.get("description") or "")
@@ -135,10 +145,18 @@ def normalize(raw):
     if obj["city_id"] is not None and type(obj["city_id"]) is not int:
         raise ValueError("Invalid city")
     params = sorted(raw.get("params") or [], key=lambda x: x["key"])
-    price = next((a["value"] for a in params if a["key"] == "price"), None) or {}
+    prices = [a["value"] for a in params if a["key"] == "price"]
+    if len(prices) > 1:
+        raise ValueError("Multiple price fields")
+    price = prices[0] if prices and prices[0] is not None else {}
+    if not isinstance(price, dict) or any(
+        price.get(k) is not None and not isinstance(price[k], str)
+        for k in ("currency", "type")
+    ):
+        raise ValueError("Invalid price fields")
     amount = price.get("value")
     if amount is not None and (
-        type(amount) not in (float, int) or not 0 <= amount < float("inf")
+        type(amount) not in (float, int) or not 0 <= amount < 2**63
     ):
         raise ValueError("Invalid price")
     obj.update(
@@ -224,6 +242,14 @@ def save(db, p, raw, run, source, seen):
             and market_price(obj) is not None
             and obj["price"] < previous
         )
+        if drop and not first:
+            old = assess(before, config)
+            drop = (
+                not old["conflict"]
+                and not a["conflict"]
+                and old["unit"] == a["unit"]
+                and old["facts"] == a["facts"]
+            )
         kind = "new" if first else "drop" if drop else "edit"
         if kind not in config["alerts"] or a["decision"] == "exclude":
             continue
@@ -238,6 +264,8 @@ def save(db, p, raw, run, source, seen):
                 old_price=None if first else previous,
                 price=obj["price"],
                 currency=obj["currency"],
+                old_currency=None if first else before.get("currency"),
+                unit=a["unit"],
                 decision=a["decision"],
                 reason=a["reason"],
                 question=a["question"],
