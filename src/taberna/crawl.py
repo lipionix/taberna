@@ -1,11 +1,18 @@
 import json
+import sqlite3
 import time
 from collections import Counter
+from collections.abc import Callable, Mapping
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .db import dump, emit, lock, one, plan_row
 from .ingest import save
-from .source import Limited, fetch
+from .source import Limited, MalformedResponse, fetch
+
+PAGE_LIMIT = 50
+MAX_OFFSET = 1000
+MAX_SEGMENT_FAILURES = 3
 
 
 def _scopes(config):
@@ -94,7 +101,7 @@ def categories_seen(db, plan_id: int, revision: int, limit: int = 5) -> list[dic
     return [{"category_id": r[0], "count": r[1]} for r in rows]
 
 
-def status(db, p, run=None):
+def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, Any]:
     plan = plan_row(db, p)
     cats = categories_seen(db, p, plan["revision"])
     row = db.execute(
@@ -194,32 +201,38 @@ def task_from_segment(key: str, seg: dict) -> dict | None:
 def advance(db, p, r, t, page, seg, now):
     f = t["filters"]
     key = urlencode(f)
-    rows = page["data"]
+    rows = page.get("data")
     if not isinstance(rows, list):
-        raise ValueError("Malformed results")
+        raise MalformedResponse("Malformed results")
     for raw in rows:
         save(db, p, raw, r["id"], key, now)
     count = db.execute(
         "select count(*) from hits where run=? and segment=?", (r["id"], key)
     ).fetchone()[0]
     meta = page.get("metadata") or {}
+    if not isinstance(meta, dict):
+        raise MalformedResponse("Invalid metadata")
     total = 0
     for field in ("visible_total_count", "total_elements"):
         reported = meta.get(field)
         if reported is None:
             continue
         if type(reported) is not int or reported < 0:
-            raise ValueError("Invalid count")
+            raise MalformedResponse("Invalid count")
         total = max(total, reported)
     link = ((page.get("links") or {}).get("next") or {}).get("href")
     offset = t["offset"]
     organic = (meta.get("source") or {}).get("organic")
     if organic is not None and not isinstance(organic, list):
-        raise ValueError("Invalid organic positions")
-    step = min(50, len(organic) if organic else len(rows)) or 50
-    next_offset = (
-        int(parse_qs(urlsplit(link).query)["offset"][0]) if link else offset + step
-    )
+        raise MalformedResponse("Invalid organic positions")
+    step = min(PAGE_LIMIT, len(organic) if organic else len(rows)) or PAGE_LIMIT
+    if link:
+        try:
+            next_offset = int(parse_qs(urlsplit(link).query)["offset"][0])
+        except (KeyError, IndexError, ValueError, TypeError) as exc:
+            raise MalformedResponse("Invalid next link") from exc
+    else:
+        next_offset = offset + step
     t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
     t["pages"] += 1
     seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
@@ -229,15 +242,15 @@ def advance(db, p, r, t, page, seg, now):
     ):
         seg["state"] = "observed"
     elif r["mode"] == "fresh" and (
-        t["pages"] >= 2 or next_offset <= offset or next_offset > 1000
+        t["pages"] >= 2 or next_offset <= offset or next_offset > MAX_OFFSET
     ):
         seg.update(state="fresh only", offset=next_offset)
-    elif next_offset <= offset or t["stalled"] >= 2 or next_offset > 1000:
-        children = split(f, allow_bisect=next_offset > 1000)
+    elif next_offset <= offset or t["stalled"] >= 2 or next_offset > MAX_OFFSET:
+        children = split(f, allow_bisect=next_offset > MAX_OFFSET)
         seg.update(
             state="split" if children else "unresolved",
             offset=offset,
-            reason="offset limit" if next_offset > 1000 else "no progress",
+            reason="offset limit" if next_offset > MAX_OFFSET else "no progress",
         )
         if children and "filter_float_price:from" in children[0]:
             seg.update(
@@ -262,13 +275,15 @@ def check_detail(db, p, r, i, page, now):
             raw.update(last_refresh_time=times[0], pushup_time=times[1])
     else:
         raw = page["data"]
-    if raw["id"] != i:
-        raise ValueError("Unexpected offer ID")
+    if not isinstance(raw, dict) or raw.get("id") != i:
+        raise MalformedResponse("Unexpected offer ID")
     save(db, p, raw, r["id"], "detail", now)
     db.execute("update items set missing=? where plan=? and id=?", (now, p, i))
 
 
-def _select_run(db, p: int, plan: dict, mode: str, worker: bool) -> dict:
+def _select_run(
+    db: sqlite3.Connection, p: int, plan: Mapping[str, Any], mode: str, worker: bool
+) -> dict[str, Any]:
     previous = status(db, p)["run"]
     if mode == "retry":
         if not previous or previous["revision"] != plan["revision"]:
@@ -317,7 +332,12 @@ def _select_run(db, p: int, plan: dict, mode: str, worker: bool) -> dict:
 
 
 def _queue_missing_details(
-    db, p: int, plan: dict, r: dict, rid: int, now: float
+    db: sqlite3.Connection,
+    p: int,
+    plan: Mapping[str, Any],
+    r: dict[str, Any],
+    rid: int,
+    now: float,
 ) -> None:
     if (
         not r["todo"]
@@ -352,7 +372,7 @@ def _handle_step_error(r: dict, seg: dict, t: dict, e: Exception) -> str:
     # Do not let one bad page prevent a watch from ever starting.
     # During a complete outage keep the baseline pending.
     seg["failures"] = seg.get("failures", 0) + 1
-    if seg["failures"] >= 3 and any(
+    if seg["failures"] >= MAX_SEGMENT_FAILURES and any(
         s.get("reported") is not None for s in r["segments"].values()
     ):
         seg.update(state="unresolved", offset=t.get("offset"))
@@ -361,7 +381,13 @@ def _handle_step_error(r: dict, seg: dict, t: dict, e: Exception) -> str:
     return error
 
 
-def _finish_run_if_done(db, p: int, plan: dict, r: dict, rid: int) -> None:
+def _finish_run_if_done(
+    db: sqlite3.Connection,
+    p: int,
+    plan: Mapping[str, Any],
+    r: dict[str, Any],
+    rid: int,
+) -> None:
     if r["todo"]:
         return
     # Commit the final page, baseline transition and summary together.
@@ -388,13 +414,13 @@ def _finish_run_if_done(db, p: int, plan: dict, r: dict, rid: int) -> None:
 
 
 def sync(
-    db,
+    db: sqlite3.Connection,
     p: int,
     budget: int = 8,
     mode: str = "resume",
     worker: bool = False,
-    progress=None,
-) -> dict:
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
     with lock("collector.lock"):
         plan = plan_row(db, p)
         if worker and plan["state"] != "active":
@@ -421,7 +447,7 @@ def sync(
                     if detail
                     else dict(
                         t["filters"],
-                        limit=50,
+                        limit=PAGE_LIMIT,
                         offset=t["offset"],
                         sort_by=t["filters"].get("sort_by", "created_at:desc"),
                     )
@@ -448,17 +474,7 @@ def sync(
                     _queue_missing_details(db, p, plan, r, rid, now)
                 seg.pop("failures", None)
                 db.execute("update plans set checked=? where id=?", (now, p))
-            except (
-                Limited,
-                OSError,
-                ValueError,
-                KeyError,
-                TypeError,
-                IndexError,
-                AttributeError,
-                OverflowError,
-                RecursionError,
-            ) as e:
+            except (Limited, OSError, MalformedResponse) as e:
                 db.rollback()
                 r["error"] = _handle_step_error(r, seg, t, e)
             if r["todo"] and not r["error"] and attempt == budget - 1:

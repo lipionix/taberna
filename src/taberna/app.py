@@ -5,12 +5,13 @@ import sqlite3
 import sys
 from importlib.metadata import version as pkg_version
 from importlib.resources import files
-from typing import Annotated, Literal, cast
+from typing import cast
 
-from pydantic import Field, PositiveInt, validate_call
+from pydantic import validate_call
 
 from .api import TOOLS, StatusOut
 from .db import connect, dump
+from .schemas import PlanId, SyncBudget, SyncMode
 
 INSTRUCTIONS = (
     files("taberna").joinpath("instructions.md").read_text(encoding="utf-8").strip()
@@ -67,18 +68,10 @@ def _register_sync(server, annotation, doc: str) -> None:
     from . import crawl
 
     async def sync_tool(
-        plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
+        plan_id: PlanId,
         ctx: Context,
-        budget: Annotated[
-            int,
-            Field(ge=1, le=100, description="Max HTTP requests in this call."),
-        ] = 8,
-        mode: Annotated[
-            Literal["resume", "full", "fresh", "retry"],
-            Field(
-                description="resume unfinished; full restart; fresh overlapping first pages; retry unresolved segments."
-            ),
-        ] = "resume",
+        budget: SyncBudget = 8,
+        mode: SyncMode = "resume",
     ) -> StatusOut:
         def report(done: int, total: int, message: str) -> None:
             anyio.from_thread.run(ctx.report_progress, done, total, message)

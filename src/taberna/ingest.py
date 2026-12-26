@@ -6,14 +6,20 @@ from sqlite3 import Connection
 from .db import dump, emit
 from .market import UNAVAILABLE, apply_location, assess, market_price
 from .market.evidence import listing_sources
+from .source import MalformedResponse
 
 
 def normalize(raw: dict) -> dict:
-    i = raw["id"]
+    if not isinstance(raw, dict):
+        raise MalformedResponse("Listing must be an object")
+    try:
+        i = raw["id"]
+    except KeyError as exc:
+        raise MalformedResponse("Missing listing ID") from exc
     if type(i) is not int or not 0 < i < 2**63:
-        raise ValueError("Invalid ID")
+        raise MalformedResponse("Invalid ID")
     if not raw.get("status") or not isinstance(raw.get("title"), str):
-        raise ValueError("Missing listing fields")
+        raise MalformedResponse("Missing listing fields")
     fields = "id title description url status category created_time offer_type"
     obj: dict = {k: raw.get(k) for k in fields.split()}
     obj.update(title=raw.get("title") or "", description=raw.get("description") or "")
@@ -34,29 +40,32 @@ def normalize(raw: dict) -> dict:
     )
     for key in ("title", "description", "city", "url", "status", "created_time"):
         if obj[key] is not None and not isinstance(obj[key], str):
-            raise ValueError("Invalid listing field")
+            raise MalformedResponse("Invalid listing field")
     if obj["seller_id"] is not None and type(obj["seller_id"]) not in (int, str):
-        raise ValueError("Invalid seller")
+        raise MalformedResponse("Invalid seller")
     for key in ("last_refresh_time", "pushup_time"):
         if raw.get(key) is not None and not isinstance(raw[key], str):
-            raise ValueError("Invalid listing timestamp")
+            raise MalformedResponse("Invalid listing timestamp")
     if obj["city_id"] is not None and type(obj["city_id"]) is not int:
-        raise ValueError("Invalid city")
-    params = sorted(raw.get("params") or [], key=lambda x: x["key"])
+        raise MalformedResponse("Invalid city")
+    try:
+        params = sorted(raw.get("params") or [], key=lambda x: x["key"])
+    except (KeyError, TypeError) as exc:
+        raise MalformedResponse("Invalid params") from exc
     prices = [a["value"] for a in params if a["key"] == "price"]
     if len(prices) > 1:
-        raise ValueError("Multiple price fields")
+        raise MalformedResponse("Multiple price fields")
     price = prices[0] if prices and prices[0] is not None else {}
     if not isinstance(price, dict) or any(
         price.get(k) is not None and not isinstance(price[k], str)
         for k in ("currency", "type")
     ):
-        raise ValueError("Invalid price fields")
+        raise MalformedResponse("Invalid price fields")
     amount = price.get("value")
     if amount is not None and (
         type(amount) not in (float, int) or not 0 <= amount < 2**63
     ):
-        raise ValueError("Invalid price")
+        raise MalformedResponse("Invalid price")
     obj.update(
         params=params,
         price=amount,

@@ -94,6 +94,7 @@ class ContractTest(unittest.TestCase):
 
         tools = asyncio.run(server.list_tools())
         by_name = {t.name: t for t in tools}
+        by_name_api = {fn.__name__: fn for fn in TOOLS}
         self.assertEqual(set(by_name), set(EXPECTED_TOOLS))
         for name, tool in by_name.items():
             with self.subTest(tool=name):
@@ -112,11 +113,17 @@ class ContractTest(unittest.TestCase):
             self.assertTrue(by_name[dest].annotations.destructive_hint)
         for idem in ("mark", "review", "review_batch"):
             self.assertTrue(by_name[idem].annotations.idempotent_hint)
-        # Ensure MCP progress Context injection does not leak into sync input_schema.
-        self.assertEqual(
-            set(by_name["sync"].input_schema["properties"]),
-            {"plan_id", "budget", "mode"},
-        )
+        # Ensure MCP progress Context injection does not leak into sync input_schema
+        # and parameter schemas match api.sync exactly (defaults, enums, bounds).
+        api_sync_props = {
+            k: {pk: pv for pk, pv in v.items() if pk != "title"}
+            for k, v in TypeAdapter(cast("Any", by_name_api["sync"]))
+            .json_schema()["properties"]
+            .items()
+        }
+        mcp_sync_props = by_name["sync"].input_schema["properties"]
+        self.assertEqual(set(mcp_sync_props), {"plan_id", "budget", "mode"})
+        self.assertEqual(mcp_sync_props, api_sync_props)
         ev_schema = by_name["review"].input_schema["properties"]["evidence"]
         self.assertIsInstance(ev_schema.get("additionalProperties"), dict)
 

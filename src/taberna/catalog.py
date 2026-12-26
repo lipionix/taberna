@@ -1,14 +1,26 @@
 """Assemble a consistent local view. Filters never shrink the pool of price peers."""
 
 import json
+import secrets
+import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from itertools import islice
 from sqlite3 import Connection
+from typing import Any, cast
 
 from . import crawl, market
 from .db import dump, plan_row
+from .schemas import (
+    OFFER_LIST_LIMIT,
+    OFFER_REVIEWS_LIMIT,
+    VIEW_TTL_SECONDS,
+    OfferOut,
+    OffersOut,
+    ResaleScenario,
+    ResultsOut,
+)
 
 
 @lru_cache(maxsize=2048)
@@ -18,7 +30,9 @@ def _assessment(body: str, config: str) -> str:
     return dump(market.assess(json.loads(body), json.loads(config)))
 
 
-def pool(db: Connection, plan: dict, offer_id: int | None = None) -> Iterator[dict]:
+def pool(
+    db: Connection, plan: Mapping[str, Any], offer_id: int | None = None
+) -> Iterator[dict]:
     cfg = plan["config"]
     config = dump(cfg)
     predicate = "scope=?" if offer_id is None else "items.id=?"
@@ -118,7 +132,7 @@ def _classify(item: dict, comparison: dict, config: dict) -> tuple[str, dict]:
     if analysis["decision"] != "match":
         return analysis["decision"], analysis
     discount = comparison["discount_pct"]
-    if item["city_id"] == 1:
+    if item["city_id"] == market.ALMATY_CITY_ID:
         return ("unpriced" if discount is None else "match"), analysis
     costs = (config["shipping"] or 0) + config["costs"]
     if discount and discount > 0 and comparison["median"] - item["price"] > costs:
@@ -248,8 +262,7 @@ def _cards(
     exclude_arranged: bool = False,
     sort: str = "default",
 ) -> tuple[list[dict], dict[str, int], int]:
-    rules_keys = tuple((config.get("rules") or {}).get("compare_keys") or ())
-    compare_keys = rules_keys if rules_keys else ("model",)
+    compare_keys = market.compare_keys(config)
     peers: dict[tuple, list[dict]] = {}
     for item in rows:
         analysis = item["analysis"]
@@ -374,3 +387,283 @@ def snapshot(
         total=len(cards),
         items=cards,
     )
+
+
+def offer_detail(
+    db: Connection,
+    plan_id: int,
+    offer_id: int,
+    scenario: ResaleScenario | None = None,
+    include_history: bool = False,
+) -> OfferOut:
+    db.execute("begin")
+    plan = plan_row(db, plan_id)
+    config = plan["config"]
+    if scenario is not None:
+        if config["mode"] != "resale":
+            raise ValueError("Scenario requires a resale plan")
+        config = {**config, **scenario.model_dump()}
+    x = next(pool(db, plan, offer_id), None)
+    if not x:
+        raise ValueError("Not found")
+
+    def read(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in db.execute(sql, args)]
+
+    history = read("select * from history where id=? order by version", offer_id)
+    for h in history:
+        h["body"] = json.loads(h["body"])
+
+    seller_total = db.execute(
+        "select count(*) from offers where json_extract(body,'$.seller_id')=? and id!=?",
+        (x["seller_id"], offer_id),
+    ).fetchone()[0]
+    seller = read(
+        """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
+        where json_extract(body,'$.seller_id')=? and id!=?
+        order by last_seen desc, id desc limit ?""",
+        x["seller_id"],
+        offer_id,
+        OFFER_LIST_LIMIT,
+    )
+    repost_total = db.execute(
+        """select count(*) from offers
+        where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?""",
+        (x["seller_id"], offer_id, x["title"]),
+    ).fetchone()[0]
+    reposts = [
+        dict(r, basis="same seller and title")
+        for r in read(
+            """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
+            where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?
+            order by last_seen desc, id desc limit ?""",
+            x["seller_id"],
+            offer_id,
+            x["title"],
+            OFFER_LIST_LIMIT,
+        )
+    ]
+
+    reviews_total = db.execute(
+        "select count(*) from reviews where id=? and plan=?",
+        (offer_id, plan_id),
+    ).fetchone()[0]
+    reviews = read(
+        "select * from reviews where id=? and plan=? order by at desc limit ?",
+        offer_id,
+        plan_id,
+        OFFER_REVIEWS_LIMIT,
+    )
+    for r in reviews:
+        r["result"] = json.loads(r["result"])
+
+    updates_total = db.execute(
+        "select count(*) from updates where id=?", (offer_id,)
+    ).fetchone()[0]
+    updates = read(
+        "select * from updates where id=? order by rowid desc limit ?",
+        offer_id,
+        OFFER_LIST_LIMIT,
+    )
+    updates.reverse()
+
+    photos = x.get("photos") or []
+    photos_total = len(photos)
+    if photos_total > OFFER_LIST_LIMIT:
+        x = {**x, "photos": photos[:OFFER_LIST_LIMIT]}
+
+    end = next(
+        (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
+        None,
+    )
+    payload: dict[str, Any] = dict(
+        offer=x,
+        revision=plan["revision"],
+        history_count=len(history),
+        reviews=reviews,
+        reviews_total=reviews_total,
+        comparison=market.quote(
+            x,
+            (
+                item
+                for item in pool(db, plan)
+                if item["analysis"]["decision"] == "match"
+            ),
+            config,
+        ),
+        same_seller=seller,
+        same_seller_total=seller_total,
+        possible_reposts=reposts,
+        possible_reposts_total=repost_total,
+        sources=read(
+            "select segment,min(seen) first_seen from hits join runs on hits.run=runs.id where hits.id=? and plan=? group by segment",
+            offer_id,
+            plan_id,
+        ),
+        updates=updates,
+        updates_total=updates_total,
+        photos_total=photos_total,
+        unavailable_after_seconds=end - x["first_seen"] if end else None,
+        gaps=read(
+            "select payload from events where plan=? and kind='gap' and at>=?",
+            plan_id,
+            x["first_seen"],
+        ),
+    )
+    if include_history:
+        payload["history"] = history
+    return cast("OfferOut", payload)
+
+
+def offers_batch(
+    db: Connection,
+    plan_id: int,
+    offer_ids: list[int],
+    include_details: bool = True,
+) -> OffersOut:
+    unique_ids = list(dict.fromkeys(offer_ids))
+    found: list[dict[str, Any]] = []
+    missing: list[int] = []
+    db.execute("begin")
+    plan = plan_row(db, plan_id)
+    config = plan["config"]
+    matches = [
+        item for item in pool(db, plan) if item["analysis"]["decision"] == "match"
+    ]
+    for oid in unique_ids:
+        x = next(pool(db, plan, oid), None)
+        if not x:
+            missing.append(oid)
+            continue
+        category = x.get("category")
+        entry: dict[str, Any] = {
+            "id": x["id"],
+            "version": x["version"],
+            "revision": plan["revision"],
+            "title": x["title"],
+            "price": x["price"],
+            "currency": x["currency"],
+            "price_type": x.get("price_type"),
+            "city": x["city"],
+            "url": x["url"],
+            "category_id": category.get("id") if isinstance(category, dict) else None,
+            "photos_total": len(x.get("photos") or []),
+            "review_state": x["review_state"],
+            "in_scope": x["in_scope"],
+            "pending_detail": x["pending_detail"],
+            "missing": x["missing"],
+            "analysis": x["analysis"],
+            "comparison": market.quote(x, matches, config),
+        }
+        if include_details:
+            entry["description"] = x["description"]
+            entry["params"] = x["params"]
+        found.append(entry)
+    return {"revision": plan["revision"], "offers": found, "missing": missing}
+
+
+def results_page(
+    db: Connection,
+    plan_id: int,
+    group: str = "all",
+    text: str = "",
+    limit: int | None = None,
+    cursor: str | None = None,
+    new_to_plan: int | None = None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    category_id: int | None = None,
+    exclude_arranged: bool = False,
+    sort: str = "default",
+    compact: bool = True,
+) -> ResultsOut:
+    request_filters = dict(
+        group=group,
+        text=text,
+        new_to_plan=new_to_plan,
+        min_price=min_price,
+        max_price=max_price,
+        category_id=category_id,
+        exclude_arranged=exclude_arranged,
+        sort=sort,
+    )
+    has_filters = (
+        group != "all"
+        or text != ""
+        or new_to_plan is not None
+        or min_price is not None
+        or max_price is not None
+        or category_id is not None
+        or exclude_arranged
+        or sort != "default"
+    )
+    now = time.time()
+    if cursor:
+        token, _, offset = cursor.partition(":")
+        if not offset.isdecimal() or len(offset) > 10:
+            raise ValueError("Expired or invalid view. Refresh results.")
+        start = int(offset)
+        row = db.execute(
+            "select body from views where token=? and plan=? and expires>?",
+            (token, plan_id, now),
+        ).fetchone()
+        if not row:
+            raise ValueError("Expired or invalid view. Refresh results.")
+        data = json.loads(row[0])
+        saved_filters = data.pop("filters", None)
+        if has_filters and request_filters != saved_filters:
+            raise ValueError(
+                "Cursor filters do not match the saved view. Omit filters or call results without cursor."
+            )
+        if start >= data["total"]:
+            raise ValueError("Expired or invalid view. Refresh results.")
+        page_size = limit if limit is not None else data.get("page_size", 10)
+    else:
+        token = secrets.token_hex(12)
+        start = 0
+        page_size = limit or 10
+        data = snapshot(
+            db,
+            plan_id,
+            group,
+            text,
+            new_to_plan,
+            now,
+            min_price=min_price,
+            max_price=max_price,
+            category_id=category_id,
+            exclude_arranged=exclude_arranged,
+            sort=sort,
+        )
+        data["page_size"] = page_size
+        data["filters"] = request_filters
+        db.execute("delete from views where expires<?", (now,))
+        if data["total"] > page_size:
+            db.execute(
+                "insert into views values(?,?,?,?)",
+                (token, plan_id, now + VIEW_TTL_SECONDS, dump(data)),
+            )
+        data.pop("filters", None)
+    items = data["items"][start : start + page_size]
+    end = start + len(items)
+    remaining_items = max(0, data["total"] - end)
+    data["items"] = items
+    data["offset"] = start
+    data["page_size"] = page_size
+    data["remaining_items"] = remaining_items
+    data["truncated"] = remaining_items > 0
+    data["cursor"] = f"{token}:{end}" if remaining_items > 0 else None
+    if compact:
+        coverage = data.pop("coverage", None)
+        gaps = data.pop("gaps", [])
+        data["coverage_summary"] = (
+            {
+                "run_id": coverage.get("run_id"),
+                "search_ids": coverage.get("search_ids"),
+                "gaps_count": len(gaps),
+                "remaining": data.get("remaining", 0),
+            }
+            if isinstance(coverage, dict)
+            else None
+        )
+    return cast("ResultsOut", data)

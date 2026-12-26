@@ -38,6 +38,7 @@ class RunState(TypedDict, total=False):
     segments: dict[str, SegmentState]
     error: str | None
     unfinished_full: int | None
+    unique: int
     gaps: list[str]
     coverage: dict[str, Any]
 

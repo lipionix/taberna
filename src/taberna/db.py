@@ -5,12 +5,23 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-SCHEMA = """
+from .types import PlanRow
+
+SCHEMA_VERSION = 3
+SUPPORTED_VERSIONS = (1, 2, 3)
+V3_INDEXES = (
+    "offers_seller",
+    "items_plan_scope",
+    "runs_plan_rev_mode",
+    "events_plan_seq",
+)
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
  state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
 CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
@@ -34,8 +45,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
 CREATE INDEX IF NOT EXISTS events_plan_seq ON events(plan,seq);
 CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
-PRAGMA user_version=3;
+PRAGMA user_version={SCHEMA_VERSION};
 """
+
+
+def normalize_sql(sql: str) -> str:
+    return " ".join(sql.split()).casefold()
+
+
+def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
+    db.execute("alter table items add column scope integer")
+    db.execute("""update items set scope=(
+        select max(r.revision) from hits h join runs r on r.id=h.run
+        where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
+
+
+def _migrate_v2_to_v3(db: sqlite3.Connection) -> None:
+    db.execute(
+        "create index if not exists offers_seller on offers(json_extract(body,'$.seller_id'))"
+    )
+    db.execute("create index if not exists items_plan_scope on items(plan,scope)")
+    db.execute(
+        "create index if not exists runs_plan_rev_mode on runs(plan,revision,mode,id)"
+    )
+    db.execute("create index if not exists events_plan_seq on events(plan,seq)")
+
+
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    1: _migrate_v1_to_v2,
+    2: _migrate_v2_to_v3,
+}
 
 
 def dump(value: Any) -> str:
@@ -76,40 +115,24 @@ def connect() -> Generator[sqlite3.Connection]:
             os.chmod(db_path, 0o600)
         db.row_factory = sqlite3.Row
         version = db.execute("pragma user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3):
+        if version not in (0, *SUPPORTED_VERSIONS):
             raise ValueError("Unsupported database version")
         if not version and db.execute("select 1 from sqlite_master limit 1").fetchone():
             # Another process may have just finished initialization.
             version = db.execute("pragma user_version").fetchone()[0]
-            if version != 3:
+            if version != SCHEMA_VERSION:
                 raise ValueError("Unrecognized database")
         db.execute("pragma journal_mode=wal")
         if not version:
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
-        elif version in (1, 2):
+        elif version < SCHEMA_VERSION:
             with db:
                 db.execute("begin immediate")
                 cur = db.execute("pragma user_version").fetchone()[0]
-                if cur == 1:
-                    db.execute("alter table items add column scope integer")
-                    db.execute("""update items set scope=(
-                        select max(r.revision) from hits h join runs r on r.id=h.run
-                        where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
-                    cur = 2
-                if cur == 2:
-                    db.execute(
-                        "create index if not exists offers_seller on offers(json_extract(body,'$.seller_id'))"
-                    )
-                    db.execute(
-                        "create index if not exists items_plan_scope on items(plan,scope)"
-                    )
-                    db.execute(
-                        "create index if not exists runs_plan_rev_mode on runs(plan,revision,mode,id)"
-                    )
-                    db.execute(
-                        "create index if not exists events_plan_seq on events(plan,seq)"
-                    )
-                    db.execute("pragma user_version=3")
+                while cur < SCHEMA_VERSION:
+                    MIGRATIONS[cur](db)
+                    cur += 1
+                db.execute(f"pragma user_version={SCHEMA_VERSION}")
         with db:
             yield db
 
@@ -121,10 +144,10 @@ def one(db: sqlite3.Connection, sql: str, *args: Any) -> dict[str, Any]:
     return dict(row)
 
 
-def plan_row(db: sqlite3.Connection, p: int) -> dict[str, Any]:
+def plan_row(db: sqlite3.Connection, p: int) -> PlanRow:
     row = one(db, "select * from plans where id=?", p)
     row["config"] = json.loads(row["config"])
-    return row
+    return cast("PlanRow", row)
 
 
 def emit(

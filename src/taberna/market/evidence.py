@@ -253,6 +253,9 @@ def price_mentions(offer: dict):
             yield dict(source=source, quote=match.group())
 
 
+ALMATY_CITY_ID = 1
+
+
 def is_almaty(city: object) -> bool:
     return isinstance(city, str) and normalize(city).strip() in {
         "алматы",
@@ -266,5 +269,5 @@ def is_almaty(city: object) -> bool:
 def is_almaty_offer(offer: dict) -> bool:
     city_id = offer.get("city_id")
     if city_id is not None:
-        return city_id == 1
+        return city_id == ALMATY_CITY_ID
     return is_almaty(offer.get("city"))

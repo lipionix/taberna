@@ -1,6 +1,3 @@
-from contextlib import redirect_stderr
-from io import StringIO
-
 from taberna import api, ops
 
 from .sample import Case, lot, sample
@@ -48,9 +45,11 @@ class Monitor(Case):
 
     def test_restart(self):
         self.feed({"*": {"0": "offline"}})
-        with redirect_stderr(StringIO()) as stderr:
+        with self.assertLogs("taberna.ops", level="WARNING") as logs:
             ops.tick(True)
-        self.assertIn("plan 1: incomplete; inspect status", stderr.getvalue())
+        self.assertTrue(
+            any("plan 1: incomplete; inspect status" in msg for msg in logs.output)
+        )
         self.assertEqual(api.status(1)["run"]["error"], "offline")
         self.feed(sample())
         ops.tick(True)

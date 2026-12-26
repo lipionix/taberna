@@ -3,6 +3,7 @@
 import re
 
 from .evidence import (
+    ALMATY_CITY_ID,
     NEGATIVE,
     RENTAL,
     SALE,
@@ -280,5 +281,5 @@ def apply_location(analysis: dict, offer: dict, plan: dict) -> None:
                 reason="Город не указан",
                 question="Где находится товар?",
             )
-    elif city != 1 and not plan["other_cities"]:
+    elif city != ALMATY_CITY_ID and not plan["other_cities"]:
         analysis.update(decision="exclude", reason="Алматы не подтверждён", question="")

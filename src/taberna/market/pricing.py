@@ -17,6 +17,12 @@ class _Example(TypedDict):
 
 
 UNAVAILABLE = {"removed", "inactive", "unavailable", "deleted", "disabled", "expired"}
+PEER_WINDOW_SECONDS = 90 * 86400
+
+
+def compare_keys(plan: dict) -> tuple[str, ...]:
+    rules_keys = tuple((plan.get("rules") or {}).get("compare_keys") or ())
+    return rules_keys if rules_keys else ("model",)
 
 
 def market_price(offer: dict) -> float | None:
@@ -132,7 +138,10 @@ def _collect_examples(
         if offer.get("status") in UNAVAILABLE:
             continue
         last_seen = offer.get("last_seen")
-        if isinstance(last_seen, (int, float)) and now - last_seen > 90 * 86400:
+        if (
+            isinstance(last_seen, (int, float))
+            and now - last_seen > PEER_WINDOW_SECONDS
+        ):
             continue
         price = market_price(offer)
         if price is None:
@@ -179,7 +188,7 @@ def _target_rejection(
         or target.get("status") in UNAVAILABLE
         or (
             target.get("last_seen") is not None
-            and now - target["last_seen"] > 90 * 86400
+            and now - target["last_seen"] > PEER_WINDOW_SECONDS
         )
         or target.get("review_state") == "stale"
         or target.get("duplicate_of") is not None
@@ -224,8 +233,7 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     analysis = _analysis(target, plan)
     facts = analysis["facts"]
     kind = facts.get("kind", "generic")
-    rules_keys = tuple((plan.get("rules") or {}).get("compare_keys") or ())
-    required = rules_keys if rules_keys else ("model",)
+    required = compare_keys(plan)
     # Compare all known material characteristics, including condition and price_unit.
     comparable = set(required) | {"condition", "price_unit"}
     result["criteria"] = ", ".join(sorted(comparable))

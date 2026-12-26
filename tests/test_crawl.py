@@ -222,3 +222,24 @@ class Collection(Case):
             req.return_value.stderr = b"fatal error"
             with self.assertRaisesRegex(OSError, "fatal error"):
                 source.fetch(db, {})
+
+    def test_sync_reports_progress_and_does_not_mask_internal_bugs(self):
+        from taberna import crawl
+
+        events = []
+        with connect() as db:
+            crawl.sync(
+                db,
+                1,
+                budget=2,
+                progress=lambda done, total, msg: events.append((done, total, msg)),
+            )
+        self.assertTrue(events)
+        self.assertEqual(events[0][0], 1)
+        self.assertEqual(events[0][1], 2)
+        with (
+            connect() as db,
+            patch("taberna.crawl.advance", side_effect=KeyError("internal_bug")),
+            self.assertRaises(KeyError),
+        ):
+            crawl.sync(db, 1, budget=1, mode="full")

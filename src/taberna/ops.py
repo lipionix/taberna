@@ -1,48 +1,97 @@
 """Local administration. No file management or daemon control via MCP."""
 
 import json
+import logging
 import os
 import shutil
 import signal
 import sqlite3
-import sys
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from .crawl import status, sync
-from .db import SCHEMA, connect, emit, home, lock
+from .db import (
+    SCHEMA,
+    SUPPORTED_VERSIONS,
+    V3_INDEXES,
+    connect,
+    emit,
+    home,
+    lock,
+    normalize_sql,
+)
+
+logger = logging.getLogger(__name__)
 
 
-def tick(restart=False):
+def _decide_tick(
+    row: dict[str, Any],
+    run: dict[str, Any],
+    access: dict[str, Any],
+    now: float,
+    restart: bool,
+    latest_run_started: float | None = None,
+) -> tuple[str | None, bool, str]:
+    """Pure scheduler decision: (mode_or_None, should_emit_gap, gap_cause)."""
+    if row["state"] != "active":
+        return None, False, ""
+    if access.get("blocked") or access.get("retry", 0) > now:
+        return None, False, ""
+    cfg = row["config"]
+    last = row["checked"]
+    elapsed = now - (run.get("ended") or 0)
+    interrupted = run.get("error") not in (None, "request budget")
+    gap = bool(last and (restart or now - last > cfg["interval"] + 60 or interrupted))
+    incomplete = bool(run.get("todo") and run.get("revision") == row["revision"])
+    if not restart and elapsed < (
+        cfg["interval"] if interrupted else 10 if incomplete else 0
+    ):
+        return None, False, ""
+    cause = "restart" if restart else str(run.get("error") or "sleep")
+    if run.get("unfinished_full") and not row["baseline"]:
+        # Interleave fresh polls with long reconciliations, always giving
+        # the full pass at least one batch between fresh runs.
+        latest = latest_run_started or 0
+        if run["mode"] == "full" and (gap or now - latest >= cfg["interval"]):
+            return "fresh", gap, cause
+        return "resume", gap, cause
+    if incomplete:
+        return "resume", gap, cause
+    if gap or not row["full"] or now - row["full"] >= cfg["full_interval"]:
+        return "full", gap, cause
+    if not last or now - last >= cfg["interval"]:
+        return "fresh", gap, cause
+    return None, False, ""
+
+
+def tick(restart: bool = False) -> None:
     with connect() as db:
         ids = [r[0] for r in db.execute("select id from plans where state='active'")]
     for p in ids:
         with connect() as db:
             info = status(db, p)
             row = info["plan"]
-            if row["state"] != "active":
-                continue
             run = info["run"] or {}
             if run.get("revision") != row["revision"]:
                 run = {}
-            cfg = row["config"]
-            last = row["checked"]
             now = time.time()
-            elapsed = now - (run.get("ended") or 0)
-            interrupted = run.get("error") not in (None, "request budget")
-            gap = last and (restart or now - last > cfg["interval"] + 60 or interrupted)
-            incomplete = run.get("todo") and run["revision"] == row["revision"]
-            access = info.get("access", {})
-            if access.get("blocked") or access.get("retry", 0) > now:
+            latest_started: float | None = None
+            if run.get("unfinished_full") and not row["baseline"]:
+                latest_started = db.execute(
+                    "select max(started) from runs where plan=? and revision=?",
+                    (p, row["revision"]),
+                ).fetchone()[0]
+            mode, should_gap, cause = _decide_tick(
+                row, run, info.get("access", {}), now, restart, latest_started
+            )
+            if mode is None:
                 continue
-            if not restart and elapsed < (
-                cfg["interval"] if interrupted else 10 if incomplete else 0
-            ):
-                continue
-            if gap:
+            last = row["checked"]
+            if should_gap and last:
                 latest = db.execute(
                     "select kind,at from events where plan=? order by seq desc limit 1",
                     (p,),
@@ -52,48 +101,25 @@ def tick(restart=False):
                         db,
                         p,
                         "gap",
-                        {
-                            "from": last,
-                            "until": now,
-                            "cause": "restart"
-                            if restart
-                            else run.get("error") or "sleep",
-                        },
+                        {"from": last, "until": now, "cause": cause},
                     )
                     db.commit()
-            if run.get("unfinished_full") and not row["baseline"]:
-                # Interleave fresh polls with long reconciliations, always giving
-                # the full pass at least one batch between fresh runs.
-                latest = db.execute(
-                    """select max(started) from runs where plan=? and revision=?""",
-                    (p, row["revision"]),
-                ).fetchone()[0]
-                if run["mode"] == "full" and (gap or now - latest >= cfg["interval"]):
-                    mode = "fresh"
-                else:
-                    mode = "resume"
-            elif incomplete:
-                mode = "resume"
-            elif gap or not row["full"] or now - row["full"] >= cfg["full_interval"]:
-                mode = "full"
-            elif not last or now - last >= cfg["interval"]:
-                mode = "fresh"
-            else:
-                continue
             try:
                 state = sync(db, p, 8, mode, worker=True)
                 err = state["run"]["error"] if state["run"] else None
                 if err not in ("request budget", None):
-                    print(
-                        f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} plan {p}: incomplete; inspect status ({err})",
-                        file=sys.stderr,
+                    logger.warning(
+                        "%s plan %d: incomplete; inspect status (%s)",
+                        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        p,
+                        err,
                     )
             except ValueError as e:
                 if not str(e).startswith("Busy:"):
                     raise
 
 
-def worker(once=False):
+def worker(once: bool = False) -> None:
     stop = threading.Event()
 
     def _stop(_signum, _frame):
@@ -124,20 +150,13 @@ TABLES = [
 ]
 
 
-def checked(db):
+def checked(db: sqlite3.Connection) -> None:
     version = db.execute("pragma user_version").fetchone()[0]
-    if db.execute("pragma quick_check").fetchone()[0] != "ok" or version not in (
-        1,
-        2,
-        3,
+    if (
+        db.execute("pragma quick_check").fetchone()[0] != "ok"
+        or version not in SUPPORTED_VERSIONS
     ):
         raise ValueError("Invalid backup")
-    v3_indexes = {
-        "offers_seller",
-        "items_plan_scope",
-        "runs_plan_rev_mode",
-        "events_plan_seq",
-    }
     with closing(sqlite3.connect(":memory:")) as expected:
         expected.executescript(SCHEMA)
         for name in [*TABLES, "search", "views", "settings"]:
@@ -151,12 +170,12 @@ def checked(db):
         for name, sql in expected.execute(
             "select name,sql from sqlite_master where type='index' and sql is not null"
         ):
-            if version < 3 and name in v3_indexes:
+            if version < 3 and name in V3_INDEXES:
                 continue
             row = db.execute(
                 "select sql from sqlite_master where type='index' and name=?", (name,)
             ).fetchone()
-            if not row or row[0] != sql:
+            if not row or normalize_sql(row[0]) != normalize_sql(sql):
                 raise ValueError(f"Invalid index: {name}")
     for table, fields in {
         "plans": ("config",),
@@ -176,7 +195,7 @@ def checked(db):
                 raise ValueError(f"Invalid JSON: {table}.{field}")
 
 
-def _backup(db, path):
+def _backup(db: sqlite3.Connection, path: Path) -> None:
     if not path.parent.exists():
         raise ValueError(f"Backup directory does not exist: {path.parent}")
     # Publish a complete, private snapshot. link() never replaces an existing file.
@@ -190,7 +209,7 @@ def _backup(db, path):
         os.link(snapshot, path)
 
 
-def _restore(path):
+def _restore(path: Path) -> None:
     target = home() / "data.sqlite"
     with lock("daemon.lock"), lock("database.lock"):
         if target.exists() and path.samefile(target):
@@ -209,7 +228,7 @@ def _restore(path):
                         checked(db)
                     except sqlite3.DatabaseError as exc:
                         raise ValueError(
-                            "Текущая база повреждена и не перезаписана автоматически; сохраните или переместите её перед restore."
+                            "Current database is corrupted and was not overwritten automatically; back up or move it before restore."
                         ) from exc
                     _backup(db, home() / f"before-restore-{time.time_ns()}.sqlite")
                     # Restoring old data cannot shorten an active access restriction.
@@ -227,7 +246,7 @@ def _restore(path):
                 checked(db)
 
 
-def command(action, arg):
+def command(action: str, arg: str | Path | None) -> dict[str, Any]:
     if action == "worker":
         if arg not in (None, "once"):
             raise ValueError("worker [once]")

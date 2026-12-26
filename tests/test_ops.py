@@ -33,7 +33,7 @@ class Admin(Case):
         saved = target.read_bytes()
         target.write_bytes(b"corrupt")
         try:
-            with self.assertRaisesRegex(ValueError, "повреждена"):
+            with self.assertRaisesRegex(ValueError, "corrupted"):
                 ops.command("restore", backup)
         finally:
             target.write_bytes(saved)
@@ -72,6 +72,64 @@ class Admin(Case):
             db.execute("delete from settings where key='retry'")
         with patch("taberna.ops.sync", side_effect=ValueError("Busy: collector.lock")):
             ops.tick(True)
+
+    def test_decide_tick_pure_scheduler(self):
+        base_row = {
+            "state": "active",
+            "baseline": 0,
+            "checked": 1000.0,
+            "full": 1000.0,
+            "revision": 1,
+            "config": {"interval": 300, "full_interval": 86400},
+        }
+        self.assertEqual(
+            ops._decide_tick(
+                {**base_row, "state": "paused"}, {}, {}, 1500.0, restart=False
+            ),
+            (None, False, ""),
+        )
+        self.assertEqual(
+            ops._decide_tick(base_row, {}, {"blocked": 1}, 1500.0, restart=False),
+            (None, False, ""),
+        )
+        self.assertEqual(
+            ops._decide_tick(base_row, {}, {"retry": 2000.0}, 1500.0, restart=False),
+            (None, False, ""),
+        )
+        self.assertEqual(
+            ops._decide_tick(base_row, {}, {}, 1100.0, restart=False),
+            (None, False, ""),
+        )
+        self.assertEqual(
+            ops._decide_tick(base_row, {}, {}, 1300.0, restart=False),
+            ("fresh", False, "sleep"),
+        )
+        self.assertEqual(
+            ops._decide_tick(base_row, {}, {}, 1400.0, restart=False),
+            ("full", True, "sleep"),
+        )
+        self.assertEqual(
+            ops._decide_tick(
+                base_row,
+                {"revision": 1, "mode": "full", "unfinished_full": 1, "ended": 1000.0},
+                {},
+                1350.0,
+                restart=False,
+                latest_run_started=1000.0,
+            ),
+            ("fresh", False, "sleep"),
+        )
+        self.assertEqual(
+            ops._decide_tick(
+                base_row,
+                {"revision": 1, "mode": "full", "unfinished_full": 1, "ended": 1000.0},
+                {},
+                1100.0,
+                restart=False,
+                latest_run_started=1000.0,
+            ),
+            ("resume", False, "sleep"),
+        )
 
     def test_api_validation_guards(self):
         with self.assertRaisesRegex(ValueError, "Resale only in Almaty"):
@@ -113,7 +171,7 @@ class Admin(Case):
                 unit="kit",
                 conflict=True,
             )
-        with self.assertRaisesRegex(ValueError, "Reason must not be empty"):
+        with self.assertRaisesRegex(ValueError, "at least 1 character"):
             api.review(
                 p,
                 1,

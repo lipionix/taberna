@@ -3,14 +3,17 @@
 All evidence comes from the offer. Seller claims are never independently verified.
 """
 
-from .evidence import is_almaty_offer, price_mentions, requested_facts
-from .pricing import UNAVAILABLE, market_price, quote
+from .evidence import ALMATY_CITY_ID, is_almaty_offer, price_mentions, requested_facts
+from .pricing import PEER_WINDOW_SECONDS, UNAVAILABLE, compare_keys, market_price, quote
 from .selection import apply_location, assess, result_order
 
 __all__ = [
+    "ALMATY_CITY_ID",
+    "PEER_WINDOW_SECONDS",
     "UNAVAILABLE",
     "apply_location",
     "assess",
+    "compare_keys",
     "is_almaty_offer",
     "market_price",
     "price_mentions",

@@ -10,9 +10,17 @@ from urllib.parse import urlencode
 
 from . import __version__
 
+REQUEST_INTERVAL_SECONDS = 3
+RETRY_MIN_SECONDS = 60
+RETRY_DEFAULT_SECONDS = 300
+
 
 class Limited(Exception):
     pass
+
+
+class MalformedResponse(ValueError):
+    """Raised when an external OLX response does not match the expected shape."""
 
 
 def _curl(url: str) -> tuple[int, bytes, int, bytes, bytes]:
@@ -54,6 +62,18 @@ def _curl(url: str) -> tuple[int, bytes, int, bytes, bytes]:
     return response.returncode, body, code, content_type, retry_bytes
 
 
+def _decode_page(body: bytes, detail: int | None) -> dict[str, Any]:
+    try:
+        page = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise MalformedResponse(f"Invalid JSON: {exc}") from exc
+    if not isinstance(page, dict):
+        raise MalformedResponse("Response root must be an object")
+    if detail and not isinstance(page.get("data"), dict):
+        raise MalformedResponse("Invalid offer detail")
+    return page
+
+
 def fetch(
     db: sqlite3.Connection, params: dict[str, Any], detail: int | None = None
 ) -> dict[str, Any]:
@@ -76,7 +96,7 @@ def fetch(
         raise Limited("Access denied. Check OLX terms before resetting.")
     if time.time() < wait.get("retry", 0):
         raise Limited(f"Retry after {wait['retry']}")
-    time.sleep(max(0, wait.get("last", 0) + 3 - time.time()))
+    time.sleep(max(0, wait.get("last", 0) + REQUEST_INTERVAL_SECONDS - time.time()))
     db.execute("insert or replace into settings values('last',?)", (time.time(),))
     db.commit()
     url = "https://www.olx.kz/api/v1/offers/" + (
@@ -102,8 +122,8 @@ def fetch(
             try:
                 deadline = parsedate_to_datetime(retry).timestamp()
             except (TypeError, ValueError, OverflowError, OSError):
-                deadline = time.time() + 300
-        deadline = max(time.time() + 60, deadline)
+                deadline = time.time() + RETRY_DEFAULT_SECONDS
+        deadline = max(time.time() + RETRY_MIN_SECONDS, deadline)
         db.execute("insert or replace into settings values('retry',?)", (deadline,))
         db.commit()
         raise Limited(f"429 retry after {deadline}") from None
@@ -113,7 +133,4 @@ def fetch(
         return {"data": None}
     if code != 200:
         raise OSError(f"HTTP {code}")
-    page = json.loads(body)
-    if detail and not isinstance(page.get("data"), dict):
-        raise ValueError("Invalid offer detail")
-    return page
+    return _decode_page(body, detail)

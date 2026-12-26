@@ -20,13 +20,16 @@
 | Модуль | Ответственность |
 |---|---|
 | `app.py` | Точка входа CLI и MCP stdio; загружает инструкции из `instructions.md`. |
-| `api.py` | Общий интерфейс (`TOOLS`), Pydantic-валидация планов, сценариев и ответов. |
-| `catalog.py` | Сборка локальной выдачи, карточек, фильтров, курсоров и сравнений. |
+| `api.py` | Тонкий фасад общего интерфейса (`TOOLS`) для CLI и MCP. |
+| `schemas.py` | Общие Pydantic-схемы, алиасы параметров и `TypedDict`-контракты ответов. |
+| `reviews.py` | Валидация и сохранение версионированных разборов (`review`, `review_batch`). |
+| `catalog.py` | Сборка локальной выдачи, карточек (`offer`, `offers`), фильтров, курсоров (`views`) и сравнений. |
 | `ingest.py` | Нормализация объявлений, версий, FTS5-индекса и событий. |
 | `crawl.py` | Сегменты поиска, пагинация, бюджет запросов и покрытие проходов. |
-| `db.py` | Схема SQLite WAL (v3), `fcntl`-блокировки, миграции и транзакции. |
-| `ops.py` | `worker`, `doctor`, `export`, `backup` и `restore`. |
-| `source.py` | Чтение фикстуры или публичного API через системный `curl`. |
+| `db.py` | Схема SQLite WAL (v3), декларативные миграции, `fcntl`-блокировки и транзакции. |
+| `ops.py` | `worker` (`_decide_tick`), `doctor`, `export`, `backup` и `restore`. |
+| `source.py` | Чтение фикстуры или публичного API через системный `curl`; исключения `Limited`, `MalformedResponse`. |
+| `types.py` | Общие `TypedDict` внутренних записей (`PlanRow`, `RunState`, `AccessState`). |
 | `market/` | Чистая доменная логика без I/O: `evidence.py`, `selection.py`, `pricing.py`. |
 
 ## Ключевые инварианты
