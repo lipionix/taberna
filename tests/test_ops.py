@@ -29,6 +29,14 @@ class Admin(Case):
         with self.assertRaises(sqlite3.DatabaseError):
             ops.command("restore", self.path)
         self.assertEqual(len(api.results(1)["items"]), 9)
+        target = self.path.parent / "data.sqlite"
+        saved = target.read_bytes()
+        target.write_bytes(b"corrupt")
+        try:
+            with self.assertRaisesRegex(ValueError, "повреждена"):
+                ops.command("restore", backup)
+        finally:
+            target.write_bytes(saved)
 
     def test_command_validation(self):
         with self.assertRaisesRegex(ValueError, "worker"):

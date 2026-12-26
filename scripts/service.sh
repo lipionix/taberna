@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary="$PWD/.venv/bin/taberna"
 [[ -x "$binary" ]] || { echo 'Run uv sync --locked first.' >&2; exit 1; }
-[[ "$binary" != *['%"$\\']* && "$binary" != *$'\n'* ]] || exit 2
+case "$binary" in
+  *'%'* | *'"'* | *'$'* | *$'\\'* | *$'\n'*) exit 2 ;;
+esac
 cat <<EOF
 [Unit]
 Description=Taberna local OLX monitor

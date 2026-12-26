@@ -179,6 +179,16 @@ def _visible(item: dict, group: str) -> bool:
     return True
 
 
+_EMPTY_COMPARISON: dict[str, object] = {
+    "count": 0,
+    "median": None,
+    "range": None,
+    "discount_pct": None,
+    "reason": "",
+    "warnings": [],
+}
+
+
 def _cards(
     rows: list[dict], config: dict, group: str, allowed: set[int] | None
 ) -> tuple[list[dict], dict[str, int], int]:
@@ -203,11 +213,11 @@ def _cards(
             pending += item["review_state"] != "current"
         if not _visible(item, group):
             continue
-        comparison = {}
-        if decision == "match":
-            comparison = market.quote(
-                item, peers.get(_comparable_key(analysis), []), config
-            )
+        comparison: dict = (
+            market.quote(item, peers.get(_comparable_key(analysis), []), config)
+            if decision == "match"
+            else dict(_EMPTY_COMPARISON)
+        )
         label, analysis = _classify(item, comparison, config)
         if group in ("match", "unpriced", "remote", "check") and group != label:
             continue

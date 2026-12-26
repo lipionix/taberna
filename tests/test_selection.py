@@ -138,3 +138,5 @@ class Selection(Case):
         self.assertEqual(
             (updated["review_state"], updated["facts"]["modules"]), ("stale", 1)
         )
+        self.assertEqual(updated["comparison"]["count"], 0)
+        self.assertIsNone(updated["comparison"]["median"])

@@ -69,7 +69,7 @@ KINDS = {
 _ACCESSORY = {
     "ram": r"\b(?:материнк\w*|материнск\w*\s+плат\w*|motherboard\w*|плат[аы]\s+системн\w*|аналық\s+плата\w*)\b",
     "shirt": r"\b(?:пуговиц\w*|вешалк\w*|ткань|fabric|shirt\s+buttons?|түйме\w*|мата)\b",
-    "camera": r"\b(?:чехол\w*|сумк\w*|объектив\w*|крышк\w*|зарядк\w*|lens|case|battery)\s+(?:для|к|for|на)\b|\b(?:объектив|чехол|сумка|lens|camera case|қап|объективтер)\b",
+    "camera": r"\b(?:чехол\w*|сумк\w*|об[ъь]ектив\w*|крышк\w*|зарядк\w*|адаптер\w*|переходник\w*|клетк\w*|кулер\w*|риг|rig|cage|cooler|adapter|lens|case|battery)\s+(?:для|к|for|на)\b|\b(?:об[ъь]ектив\w*|чехол|сумка|клетк\w*|кулер\w*|адаптер\w*|lens|camera case|қап|объективтер|playstation|ps[45]|плейстейшн|телевизор\w*|блок\w*\s+питания|зарядк\w*)\b",
     "speakers": r"\b(?:стойк\w*|кронштейн\w*|кабел\w*|провод\w*|усилител\w*|speaker stands?|amplifier|cables?|күшейткіш\w*|сым\w*)\b",
 }
 NEGATIVE = r"\b(?:куплю|покупаю|ищу|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
@@ -101,6 +101,95 @@ def infer_kind(text: str) -> str | None:
     return None
 
 
+def _extract_ram_capacity(text: str, add) -> None:
+    # Resolve explicit "32 GB (16 x 2)" before generic dimension extraction.
+    bracket_kits = list(
+        re.finditer(
+            r"\b(\d{1,3})\s*(?:гб|gb|гбайт)\s*\(\s*(\d{1,3})\s*[xх×*]\s*([1-8])\s*\)",
+            text,
+        )
+    )
+    bracket_spans = [m.span() for m in bracket_kits]
+    for m in bracket_kits:
+        total, size, n = int(m[1]), int(m[2]), int(m[3])
+        if size in (2, 4, 8, 16, 32, 64) and n * size == total:
+            add("modules", n, m.group())
+            add("module_gb", size, m.group())
+            add("total_gb", total, m.group())
+    dimensions = [
+        m
+        for m in re.finditer(
+            r"\b([1-9]\d?)\s*[xх×*]\s*(\d{1,4})\s*(?:гб|gb|гбайт)?\b", text
+        )
+        if not any(s <= m.start() and m.end() <= e for s, e in bracket_spans)
+    ]
+    dimensions.extend(
+        re.finditer(
+            r"\b(2|4|8|две|два|четыре|восемь)\s+(?:планк\w*|плашк\w*|модул\w*)\s+по\s+(\d{1,3})\s*(?:гб|gb)\b",
+            text,
+        )
+    )
+    reverse = list(
+        re.finditer(r"\b(\d{1,4})\s*(?:гб|gb)\s*[xх×*]\s*([1-9]\d?)\b", text)
+    )
+    if not dimensions and not reverse and not bracket_kits:
+        for m in re.finditer(
+            r"\b(\d{1,3})\s*(?:гб|gb|гбайт)\b(?=.{0,24}\b[xх×*]\s*([1-8])\b)",
+            text,
+        ):
+            size, n = int(m[1]), int(m[2])
+            if size in (2, 4, 8, 16, 32, 64):
+                add("modules", n, m.group())
+                add("module_gb", size, m.group())
+                add("total_gb", n * size, m.group())
+                reverse.append(m)
+    words = {"две": 2, "два": 2, "четыре": 4, "восемь": 8}
+    for m in dimensions + reverse:
+        if m in reverse and m.group(0)[-1].isalpha():
+            continue
+        n, size = words.get(m[1]) or int(m[1]), int(m[2])
+        if m in reverse:
+            n, size = size, n
+        # Bare "16x2" may mean either orientation. Keep the total only.
+        if (
+            n >= 8
+            and size < n
+            and m.group().rstrip()[-1].isdigit()
+            and m not in reverse
+        ):
+            add("total_gb", n * size, m.group())
+            add("layout", "ambiguous", m.group())
+            continue
+        add("modules", n, m.group())
+        add("module_gb", size, m.group())
+        add("total_gb", n * size, m.group())
+    for m in re.finditer(
+        r"\b(?:две|два|екі|two|2)\s+(?:планк\w*|модул\w*|модуль\w*|sticks?|modules?|дана)\b",
+        text,
+    ):
+        add("modules", 2, m.group())
+    for m in re.finditer(r"\b(?:одна\s+планка|одной\s+планкой|1\s*планка)\b", text):
+        add("modules", 1, m.group())
+    if not dimensions and not reverse and not bracket_kits:
+        for m in re.finditer(r"\b(\d{1,4})\s*(?:гб|gb|гбайт)\b", text):
+            ctx_before = text[max(0, m.start() - 16) : m.start()]
+            ctx_after = text[m.end() : m.end() + 16]
+            if re.search(
+                r"\b(?:ssd|hdd|nvme|msata|m\.?2|sata|emmc|диск|накопитель)\s*$",
+                ctx_before,
+            ) or re.match(
+                r"\s*(?:ssd|hdd|nvme|msata|m\.?2|sata|emmc|диск|накопитель)\b",
+                ctx_after,
+            ):
+                continue
+            field = (
+                "module_gb"
+                if re.match(r"\s*(?:за\s+)?(?:планк[ау]|модуль)\b", text[m.end() :])
+                else "total_gb"
+            )
+            add(field, int(m[1]), m.group())
+
+
 def _extract_ram_fields(text: str, add) -> None:
     for m in re.finditer(r"\b(?:ddr|ддр)-(?:200|266|333|400)\b", text):
         add("ddr", "DDR1", m.group())
@@ -127,51 +216,7 @@ def _extract_ram_fields(text: str, add) -> None:
         r"\b(?:non[\s-]+ecc|non[\s-]+еcc|без\s+ecc|не\s*ecc|ecc|еcc)\b", text
     ):
         add("ecc", m.group() in ("ecc", "еcc"), m.group())
-    dimensions = list(
-        re.finditer(r"\b([1-9]\d?)\s*[xх×*]\s*(\d{1,4})\s*(?:гб|gb|гбайт)?\b", text)
-    )
-    dimensions.extend(
-        re.finditer(
-            r"\b(2|4|8|две|два|четыре|восемь)\s+(?:планк\w*|плашк\w*|модул\w*)\s+по\s+(\d{1,3})\s*(?:гб|gb)\b",
-            text,
-        )
-    )
-    reverse = list(
-        re.finditer(r"\b(\d{1,4})\s*(?:гб|gb)\s*[xх×*]\s*([1-9]\d?)\b", text)
-    )
-    words = {"две": 2, "два": 2, "четыре": 4, "восемь": 8}
-    for m in dimensions + reverse:
-        n, size = words.get(m[1]) or int(m[1]), int(m[2])
-        if m in reverse:
-            n, size = size, n
-        # Bare "16x2" may mean either orientation. Keep the total only.
-        if (
-            n >= 8
-            and size < n
-            and m.group().rstrip()[-1].isdigit()
-            and m not in reverse
-        ):
-            add("total_gb", n * size, m.group())
-            add("layout", "ambiguous", m.group())
-            continue
-        add("modules", n, m.group())
-        add("module_gb", size, m.group())
-        add("total_gb", n * size, m.group())
-    for m in re.finditer(
-        r"\b(?:две|два|екі|two|2)\s+(?:планк\w*|модул\w*|модуль\w*|sticks?|modules?|дана)\b",
-        text,
-    ):
-        add("modules", 2, m.group())
-    for m in re.finditer(r"\b(?:одна\s+планка|одной\s+планкой|1\s*планка)\b", text):
-        add("modules", 1, m.group())
-    if not dimensions and not reverse:
-        for m in re.finditer(r"\b(\d{1,4})\s*(?:гб|gb|гбайт)\b", text):
-            field = (
-                "module_gb"
-                if re.match(r"\s*(?:за\s+)?(?:планк[ау]|модуль)\b", text[m.end() :])
-                else "total_gb"
-            )
-            add(field, int(m[1]), m.group())
+    _extract_ram_capacity(text, add)
 
 
 _BRAND_PATTERNS = {
@@ -221,17 +266,48 @@ def _extract_condition_and_identity(text: str, kind: str | None, add) -> str:
         for m in re.finditer(pattern, text):
             add("brand", brand, m.group())
     # Alphanumeric model identifiers are compared exactly.
+    sony_spans: list[tuple[int, int]] = []
+    if kind == "camera":
+        for canonical, pat in (
+            (
+                "A7 IV",
+                r"\b(?:[aа]\s*7\s*(?:m\s*4|mark\s*(?:iv|4)|марк\s*(?:iv|4)|iv|4)|ilce[\s-]*7m4)\b",
+            ),
+            (
+                "A7 III",
+                r"\b(?:[aа]\s*7\s*(?:m\s*3|mark\s*(?:iii|3)|марк\s*(?:iii|3)|iii|3)|ilce[\s-]*7m3)\b",
+            ),
+            (
+                "A7 II",
+                r"\b(?:[aа]\s*7\s*(?:m\s*2|mark\s*(?:ii|2)|марк\s*(?:ii|2)|ii|2)|ilce[\s-]*7m2)\b",
+            ),
+            (
+                "A7 V",
+                r"\b(?:[aа]\s*7\s*(?:m\s*5|mark\s*(?:v|5)|марк\s*(?:v|5)|v|5)|ilce[\s-]*7m5)\b",
+            ),
+        ):
+            for m in re.finditer(pat, text):
+                sony_spans.append(m.span())
+                add("model", canonical, m.group())
     for m in re.finditer(
         r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
         text,
     ):
-        if kind == "ram" and m.group() in ("tm5", "anta777"):
+        if any(s <= m.start() and m.end() <= e for s, e in sony_spans):
+            continue
+        token = m.group()
+        if kind == "ram" and token in ("tm5", "anta777"):
+            continue
+        if kind == "camera" and re.fullmatch(
+            r"f\d{1,2}|\d{2,3}p|s?log\d*|hlg\d*|fz\d{2,3}|fw\d{2}|nd\d{1,4}|p\d{2}|m[1-5]|\d{1,2}k|ilce|dg|dn",
+            token,
+        ):
             continue
         if not re.fullmatch(
             r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v)",
-            m.group(),
+            token,
         ):
-            add("model", m.group().upper(), m.group())
+            add("model", token.upper(), token)
     return text
 
 
@@ -248,16 +324,20 @@ def _extract_category_fields(text: str, add) -> None:
         for m in re.finditer(pattern, text):
             add("camera_type", value, m.group())
     for value, pattern in {
-        True: r"\b(?:с\s+объектив\w*|объектив\s+в\s+комплект\w*|with\s+(?:a\s+)?lens|kit\s+lens|объективпен)\b",
-        False: r"\b(?:без\s+объектив\w*|только\s+корпус|body\s+only|without\s+(?:a\s+)?lens|объективсіз)\b",
+        True: r"\b(?:с\s+об[ъь]ектив\w*|об[ъь]ектив\s+в\s+комплект\w*|with\s+(?:a\s+)?lens|kit\s+lens|объективпен)\b|\+\s*(?:sigma|tamron|sony\s+fe|fe\s+\d|gm\b|samyang|viltrox|zeiss|об[ъь]ектив\w*|lens|\d{2}\s*-\s*\d{2})",
+        False: r"\b(?:без\s+об[ъь]ектив\w*|только\s+корпус|body\s+only|without\s+(?:a\s+)?lens|объективсіз|тушк[ау]|боди|body)(?!\s*(?:\+|с\s+об[ъь]ектив|with\s+lens))\b",
     }.items():
         for m in re.finditer(pattern, text):
             add("lens", value, m.group())
     for m in re.finditer(
-        r"(?<![\w.–—-])(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?:\s*(mm|мм))?\b", text
+        r"(?<![\w.–—×xх-])(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?:\s*(mm|мм))?\b", text
     ):
+        lo = int(m[1])
+        hi = int(m[2]) if m[2] else None
+        if not (10 <= lo <= 800 and (hi is None or lo < hi <= 800)):
+            continue
         if m[3] or (
-            m[2] and re.search(r"(?:объектив\w*|lens|kit)\s*$", text[: m.start()])
+            m[2] and re.search(r"(?:об[ъь]ектив\w*|lens|kit)\s*$", text[: m.start()])
         ):
             add("lens_range", f"{m[1]}-{m[2]}" if m[2] else m[1], m.group())
     for value, pattern in {
@@ -300,6 +380,39 @@ def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
 _short_fields = lru_cache(maxsize=2048)(_fields)
 
 
+def _finalize_facts(kind: str | None, evidence: dict[str, list]) -> tuple[dict, bool]:
+    # Suppress bare "A7" when a specific Sony A7 generation is also extracted.
+    if kind == "camera" and "model" in evidence:
+        vals = {e["value"] for e in evidence["model"]}
+        if "A7" in vals and any(
+            isinstance(v, str) and v.startswith("A7 ") for v in vals
+        ):
+            evidence["model"] = [e for e in evidence["model"] if e["value"] != "A7"]
+    facts: dict = {"kind": kind or "generic"}
+    conflict = False
+    for key, entries in evidence.items():
+        values = list(dict.fromkeys(e["value"] for e in entries))
+        facts[key] = values[0] if len(values) == 1 else None
+        if len(values) > 1:
+            conflict = True
+    if kind == "ram":
+        if facts.get("modules") == 1:
+            facts.setdefault("price_unit", "piece")
+        facts.setdefault("price_unit", "unknown")
+        facts.setdefault("condition", "unknown")
+    elif kind == "camera":
+        facts["price_unit"] = {True: "kit", False: "body"}.get(
+            facts.get("lens"), "unknown"
+        )
+    elif kind == "speakers":
+        facts["price_unit"] = {1: "piece", 2: "pair"}.get(
+            facts.get("speaker_count"), "unknown"
+        )
+    elif kind == "shirt":
+        facts["price_unit"] = "piece"
+    return facts, conflict
+
+
 def extract(
     sources: list[tuple[str, str]], kind: str | None
 ) -> tuple[dict, dict, bool]:
@@ -334,28 +447,7 @@ def extract(
             item = {"source": source, "value": value, "quote": quote}
             if item not in evidence.setdefault(key, []):
                 evidence[key].append(item)
-    facts = {"kind": kind or "generic"}
-    conflict = False
-    for key, entries in evidence.items():
-        values = list(dict.fromkeys(e["value"] for e in entries))
-        facts[key] = values[0] if len(values) == 1 else None
-        if len(values) > 1:
-            conflict = True
-    if kind == "ram":
-        if facts.get("modules") == 1:
-            facts.setdefault("price_unit", "piece")
-        facts.setdefault("price_unit", "unknown")
-        facts.setdefault("condition", "unknown")
-    elif kind == "camera":
-        facts["price_unit"] = {True: "kit", False: "body"}.get(
-            facts.get("lens"), "unknown"
-        )
-    elif kind == "speakers":
-        facts["price_unit"] = {1: "piece", 2: "pair"}.get(
-            facts.get("speaker_count"), "unknown"
-        )
-    elif kind == "shirt":
-        facts["price_unit"] = "piece"
+    facts, conflict = _finalize_facts(kind, evidence)
     return facts, evidence, conflict
 
 
@@ -376,11 +468,13 @@ _DEVICE = (
     r"\b(?:ноутбук\w*|ультрабук\w*|моноблок\w*|неттоп\w*|сервер|системн\w*\s+блок|"
     r"пк|компь?ютер\w*|сборка|мфу|принтер\w*|автосканер\w*|телефон\w*|смартфон\w*|планшет\w*|телевизор\w*|"
     r"macbook\w*|imac|mac\s+mini|iphone|redmi|poco|поко|realme|ideapad|thinkpad|"
+    r"matepad\w*|tab\s+s\d+|gpd\s+win|fortigate|"
     r"laptop|desktop|gaming\s+pc|жүйелік\s+блок)\b"
 )
 _COMPONENT = (
     r"\b(?:видеокарт\w*|процессор\w*|блок\w*\s+питания|адаптер\w*|кабел\w*|"
     r"кулер\w*|корпус\w*|вентилятор\w*|клавиатур\w*|зарядк\w*|радиатор\w*|"
+    r"райзер\w*|сетев\w*\s+карт\w*|tp-link|fortigate|msata|nvme|m\.?2|xeon|x99|"
     r"sas|ssd|hdd|бесперебойн\w*|ups|охлаждение|rtx\s*\d+\w*|жестк\w*\s+диск\w*|geforce|ryzen|core\s+i[3579]|i[3579]-\d+\w*)\b"
 )
 _MODULE = r"\b(?:планк\w*|модул\w*\s+памят\w*|(?:so[\s-]*|lr|r|u)?dimm|pc[345]-\d+)\b"
@@ -398,7 +492,7 @@ def other_product(title: str, text: str) -> str | None:
     prefix = title[: memory.start()] if memory else title
     system = contains(
         prefix,
-        r"\b(?:i[3579][ -]?\d{4,5}\w*|core\s+i\d|ryzen|xeon|rtx\s*\d*|gtx\s*\d*|экран|комп|intel|samsung\s+(?:tab|galaxy|a\s?\d+)|самсунг\s+а\s?\d+|honor|iqoo|zte)\b",
+        r"\b(?:i[3579][ -]?\d{4,5}\w*|1[0-4]\d{3}[kf]{1,2}|z[4567]90|b[4567]60|x[79]9|core\s+i\d|ryzen|xeon|rtx\s*\d*|gtx\s*\d*|экран|комп|intel|samsung\s+(?:tab|galaxy|a\s?\d+)|самсунг\s+а\s?\d+|honor|iqoo|zte|matepad\w*|gpd\s+win)\b",
     )
     if (
         memory
@@ -421,7 +515,7 @@ def other_product(title: str, text: str) -> str | None:
         bool(re.search(p, text))
         for p in (
             r"\b(?:процессор|cpu|intel|ryzen|xeon|core\s+i\d|i[3579](?:[ -]?\d{4,5}\w*)?)\b",
-            r"\b(?:ssd\w*|hdd\w*|накопитель|nvme)\b",
+            r"\b(?:ssd\w*|hdd\w*|накопитель|nvme|m\.?2|msata)\b",
             r"\b(?:gtx\s*\d+|rtx\s*\d+|видеокарта|geforce|видеокартасы|radeon)\b",
             r"\b(?:экран\w*|дисплей\w*|диагональ|аккумулятор\w*|камера|батарея|android|sim)\b",
         )

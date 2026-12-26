@@ -180,7 +180,12 @@ def _restore(path):
             existing = target.exists() and target.stat().st_size > 0
             with closing(sqlite3.connect(target)) as db:
                 if existing:
-                    checked(db)
+                    try:
+                        checked(db)
+                    except sqlite3.DatabaseError as exc:
+                        raise ValueError(
+                            "Текущая база повреждена и не перезаписана автоматически; сохраните или переместите её перед restore."
+                        ) from exc
                     _backup(db, home() / f"before-restore-{time.time_ns()}.sqlite")
                     # Restoring old data cannot shorten an active access restriction.
                     for key, value in db.execute(

@@ -390,3 +390,92 @@ class FieldLanguageTests(unittest.TestCase):
         ]:
             result = assess({"title": "ОЗУ DDR4 2x16", "description": fragment}, RAM)
             self.assertEqual(result["decision"], "check")
+
+    def test_live_audit_camera_models_and_accessories(self):
+        cam_plan = {"goal": "Камера Sony A7 IV", "mode": "personal"}
+        for title, model, lens in [
+            ("Камера Sony a7 iv + обьектив sigma 24-70 f 2.8 DG DN ii", "A7 IV", True),
+            (
+                "Полнокадровый Sony a7 IV 33 Мп 4K body 60p 50p LOG3 FZ100",
+                "A7 IV",
+                False,
+            ),
+            ("Sony a7 IV (Ilce-7M4) (p25)", "A7 IV", None),
+            ("Гибридная камера Sony A7 M4", "A7 IV", None),
+            ("Видео фото камера Sony A7 IV Body", "A7 IV", False),
+            ("Камера и два объектива Sony А7 Марк 4", "A7 IV", None),
+            ("Продам Sony a 7 4 sony A 7IV", "A7 IV", None),
+            (
+                "Фотоаппарат Sony A7 IV+Sigma 85 1.4 art+Sigma 28-70 2.8",
+                "A7 IV",
+                True,
+            ),
+        ]:
+            with self.subTest(title=title):
+                r = assess(offer(1, title=title, description=""), cam_plan)
+                self.assertEqual(r["facts"].get("model"), model, r)
+                self.assertFalse(r["conflict"], r)
+                if lens is not None:
+                    self.assertEqual(r["facts"].get("lens"), lens, r)
+                else:
+                    self.assertEqual(r["decision"], "check", r)
+        for excluded_title in [
+            "Аренда фотоаппарата дронов, объективов, прокат Sony A7 IV",
+            "Клетка Tilta / Rig для Sony A7 IV",
+            "Кулер SmallRig для Sony A7 IV",
+            "Адаптеры Canon EF на Sony E",
+            "Обьектив Sony FE 50mm f1/8",
+            "Игра для PlayStation 5",
+            "Блок питания для телевизора Sony",
+            "Body Sony a7II",
+            "Sony A7 V body",
+        ]:
+            with self.subTest(excluded=excluded_title):
+                r = assess(offer(1, title=excluded_title, description=""), cam_plan)
+                self.assertEqual(r["decision"], "exclude", r)
+
+    def test_live_audit_ram_kits_and_exclusions(self):
+        ram_plan = {"goal": "ОЗУ DDR4", "mode": "resale"}
+        for title, total, modules, module_gb in [
+            (
+                "G.SKILL Trident Z RGB Series DDR4 RAM 3200 32 GB (16 x 2)",
+                32,
+                2,
+                16,
+            ),
+            ("SK hynix 4GB DDR4 SODIMM х 2", 8, 2, 4),
+            ("Hyper X PREDATOR DDR4 3200 4x8-32GB", 32, 4, 8),
+        ]:
+            with self.subTest(title=title):
+                r = assess(offer(1, title=title, description="Рабочая"), ram_plan)
+                self.assertEqual(r["facts"].get("total_gb"), total, r)
+                self.assertEqual(r["facts"].get("modules"), modules, r)
+                self.assertEqual(r["facts"].get("module_gb"), module_gb, r)
+                self.assertFalse(r["conflict"], r)
+        for excluded_title in [
+            "Райзера продам в количестве",
+            "Сетевая карта TP-Link TL-WN851ND (RU)",
+            "Samsung 980 PRO SSD 1TB m.2 NVME/PCi-e Gen4",
+            "SSD Apacer AST220 120GB mSATA + переходник",
+            "Двухпроцессорный комплект 2× Intel Xeon E5-2696 v3 + Huananzhi X99-F8D",
+            "14600kf, z790, 16gb ddr4, 500gb m2, 650w bronze",
+            "Huawei MatePad12X",
+            "FortiGate 60F — Новый",
+            "Оперативная память Kingston Fury SO-DIMM 32GB (2*16GB) 6000MT/s CL38",
+        ]:
+            with self.subTest(excluded=excluded_title):
+                r = assess(offer(1, title=excluded_title, description=""), ram_plan)
+                self.assertEqual(r["decision"], "exclude", r)
+
+    def test_lens_range_ignores_small_numbers(self):
+        cam_plan = {"goal": "Камера Sony A7 IV", "mode": "personal"}
+        r = assess(
+            offer(
+                1,
+                title="Sony A7 IV body",
+                description="Толщина 9 мм, вес 5 мм, фокусное 24-70mm",
+            ),
+            cam_plan,
+        )
+        self.assertEqual(r["facts"].get("lens_range"), "24-70", r)
+        self.assertFalse(r["conflict"], r)

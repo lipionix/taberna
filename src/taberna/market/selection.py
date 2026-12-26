@@ -147,6 +147,58 @@ _GENERIC_STOP = {
 }
 
 
+def _ram_early_rule(
+    offer: dict, title: str, text: str, target: dict, facts: dict
+) -> tuple[str, str, str] | None:
+    if target.get("ddr") and facts.get("ddr") and facts["ddr"] != target["ddr"]:
+        if {target["ddr"], facts["ddr"]} == {"DDR3", "DDR3L"}:
+            return (
+                "check",
+                "DDR3 и DDR3L требуют проверки совместимости",
+                "Какое напряжение поддерживает модуль?",
+            )
+        return ("exclude", "Не совпадает поколение памяти", "")
+    if (
+        target.get("ddr") == "DDR4"
+        and not facts.get("ddr")
+        and isinstance(facts.get("speed"), int)
+        and facts["speed"] >= 4800
+    ):
+        return ("exclude", "Частота характерна для DDR5 (≥4800 MT/s)", "")
+    if contains(
+        text,
+        r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
+    ):
+        return (
+            "check",
+            "Продажа по частям исключена",
+            "Что входит в указанную цену?",
+        )
+    if contains(
+        text,
+        r"\b(?:озу|оперативк\w*|(?:оперативн\w*\s+)?память|планк\w*|жедел\s+жад\w*)\s+(?:прода\w*\s+)?(?:отдельно|бөлек)\b|\bотдельно\s+(?:продам\s+)?(?:озу|оперативк\w*|память)\b",
+    ):
+        return (
+            "check",
+            "Память предлагается отдельно от комплекта",
+            "Какая полная цена за память и можно ли её проверить?",
+        )
+    if contains(text, NO_RAM):
+        return ("exclude", "Память не входит в комплект", "")
+    if other := other_product(normalize(offer.get("title") or ""), text):
+        return ("exclude", other, "")
+    if contains(
+        title,
+        r"^(?:продам\s+)?(?:игровой\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
+    ):
+        return (
+            "check",
+            "Возможно, память продаётся в составе устройства",
+            "Память продаётся отдельно и по какой цене?",
+        )
+    return None
+
+
 def _check_early_rules(
     offer: dict,
     sources: list[tuple[str, str]],
@@ -159,61 +211,24 @@ def _check_early_rules(
 ) -> tuple[str, str, str] | None:
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
+    title = sources[0][1]
     if (
         contains(text, NEGATIVE)
-        or contains(sources[0][1], r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
+        or contains(title, r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
     ) and not contains(text, SALE):
         return ("exclude", "Объявление о покупке", "")
+    if contains(
+        title, r"\b(?:аренд\w*|прокат\w*|напрокат|в\s+аренду|сутки|посуточно)\b"
+    ) and not contains(title, SALE):
+        return ("exclude", "Аренда или прокат товара", "")
     if facts.get("condition") == "faulty":
         return ("exclude", "Продавец указывает неисправность", "")
-    if (
-        wanted == "ram"
-        and target.get("ddr")
-        and facts.get("ddr")
-        and facts["ddr"] != target["ddr"]
-    ):
-        if {target["ddr"], facts["ddr"]} == {"DDR3", "DDR3L"}:
-            return (
-                "check",
-                "DDR3 и DDR3L требуют проверки совместимости",
-                "Какое напряжение поддерживает модуль?",
-            )
-        return ("exclude", "Не совпадает поколение памяти", "")
-    if wanted == "ram" and contains(
-        text,
-        r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
-    ):
-        return (
-            "check",
-            "Продажа по частям исключена",
-            "Что входит в указанную цену?",
-        )
-    if wanted == "ram" and contains(
-        text,
-        r"\b(?:озу|оперативк\w*|(?:оперативн\w*\s+)?память|планк\w*|жедел\s+жад\w*)\s+(?:прода\w*\s+)?(?:отдельно|бөлек)\b|\bотдельно\s+(?:продам\s+)?(?:озу|оперативк\w*|память)\b",
-    ):
-        return (
-            "check",
-            "Память предлагается отдельно от комплекта",
-            "Какая полная цена за память и можно ли её проверить?",
-        )
-    if wanted and accessory(sources[0][1], wanted):
+    if wanted and accessory(title, wanted):
         return ("exclude", "Продаётся другой товар или аксессуар", "")
-    if wanted == "ram" and contains(text, NO_RAM):
-        return ("exclude", "Память не входит в комплект", "")
     if wanted == "ram" and (
-        other := other_product(normalize(offer.get("title") or ""), text)
+        ram_rule := _ram_early_rule(offer, title, text, target, facts)
     ):
-        return ("exclude", other, "")
-    if wanted == "ram" and contains(
-        sources[0][1],
-        r"^(?:продам\s+)?(?:игровой\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
-    ):
-        return (
-            "check",
-            "Возможно, память продаётся в составе устройства",
-            "Память продаётся отдельно и по какой цене?",
-        )
+        return ram_rule
     if facts.get("layout") == "ambiguous":
         return (
             "check",

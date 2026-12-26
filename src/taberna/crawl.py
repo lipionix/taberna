@@ -160,7 +160,10 @@ def advance(db, p, r, t, page, seg, now):
     t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
     t["pages"] += 1
     seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
-    if not rows and not link and count >= seg["reported"]:
+    if not link and (
+        (not rows and count >= seg["reported"])
+        or (seg["reported"] > 0 and count >= seg["reported"] and len(rows) < 50)
+    ):
         seg["state"] = "observed"
     elif r["mode"] == "fresh" and (
         t["pages"] >= 2 or next_offset <= offset or next_offset > 1000

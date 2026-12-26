@@ -100,7 +100,15 @@ def watch(
             row["state"] == "deleted"
             or expected.get(action, row["state"]) != row["state"]
         ):
-            raise ValueError("Invalid transition")
+            allowed = [k for k, v in expected.items() if v == row["state"]] + (
+                ["delete"] if row["state"] != "deleted" else []
+            )
+            hint = (
+                f"; allowed for state '{row['state']}': {', '.join(allowed)}"
+                if allowed
+                else ""
+            )
+            raise ValueError(f"Invalid transition '{action}'{hint}")
         state = dict(start="active", pause="paused", resume="active", delete="deleted")[
             action
         ]
@@ -359,7 +367,7 @@ def results(
     cursor: str | None = None,
     new_to_plan: PositiveInt | None = None,
 ) -> dict:
-    """Stable local snapshot. Use new_to_plan on a control search to see only IDs absent from the specified main plan. Prices and reviews still use the control plan. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
+    """Stable local snapshot. Each item has group (match, unpriced, remote, check, exclude) and a normalized comparison dict. Use new_to_plan on a control search to see only IDs absent from the specified main plan. Prices and reviews still use the control plan. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
     with connect() as db:
         now = time.time()
         if cursor:
