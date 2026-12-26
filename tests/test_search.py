@@ -9,7 +9,7 @@ from scripts.client import response_text, server_parameters
 from taberna import api
 from taberna.db import connect
 
-from .sample import Case, lot, sample
+from .sample import RAM_RULES, Case, lot, sample
 
 
 class Search(Case):
@@ -95,11 +95,12 @@ class Search(Case):
 class Delivery(Case):
     def test_remote_costs(self):
         cfg = api.Config(
-            goal="ОЗУ 2х16",
+            goal="ОЗУ DDR4 2х16",
             queries=["жедел жад"],
             categories=[458],
             other_cities=True,
             costs=1000,
+            rules=RAM_RULES,
         )
         api.plan(cfg)
         api.sync(1)

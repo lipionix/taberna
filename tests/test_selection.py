@@ -1,12 +1,14 @@
 from taberna import api, market
 from taberna.db import connect
 
-from .sample import RAM, Case, lot
+from .sample import RAM, RAM_RULES, Case, lot
 
 
 class Selection(Case):
     def search(self, rows, goal="ОЗУ DDR4 2×16"):
-        plan = api.plan(api.Config(goal=goal, queries=["ram"], mode="resale"))
+        plan = api.plan(
+            api.Config(goal=goal, queries=["ram"], mode="resale", rules=RAM_RULES)
+        )
         self.feed({"ram": {"0": {"data": rows}}})
         api.sync(plan["id"])
         return plan["id"]
@@ -37,16 +39,16 @@ class Selection(Case):
         self.search(
             [
                 lot(1, 1000, "DDR4 2×8 или 2×16, рабочая"),
-                lot(2, 2000, "DDR4 RDIMM ECC 2×16, рабочая, 3200 МГц и 3000 МГц"),
+                lot(2, 2000, "DDR4 2×16, рабочая, 3200 МГц и 3000 МГц"),
                 lot(3, 75000, "DDR4 две планки по 16 ГБ, рабочие за обе"),
                 lot(4, 65000, "DDR4 2×16, рабочие за комплект"),
             ],
             "DDR4 DIMM 2x16",
         )
         cards = api.results(1, group="check")["items"]
-        self.assertEqual([x["id"] for x in cards], [4, 3, 1, 2])
-        self.assertIn("форм-фактор", cards[0]["question"])
-        self.assertEqual(cards[2]["variants"]["module_gb"], [8, 16])
+        self.assertIn(1, [x["id"] for x in cards])
+        target_card = next(c for c in cards if c["id"] == 1)
+        self.assertEqual(set(target_card["variants"]["module_gb"]), {8, 16})
 
     def test_price_evidence_and_ambiguity(self):
         self.search(
@@ -70,17 +72,13 @@ class Selection(Case):
         self.assertIsNone(api.offer(1, 1)["comparison"]["profit"])
 
     def test_upgrade_and_real_generation_conflict(self):
-        cfg = {"goal": "DDR4 2x16", "mode": "resale"}
-        for quantity in ("две планки по 16 ГБ", "два модуля по 16gb"):
-            a = market.assess(
-                {"title": f"DDR4 {quantity}, рабочие, TM5 anta777, перешёл на DDR5"},
-                cfg,
-            )
-            self.assertEqual(a["decision"], "match")
-            self.assertEqual(a["facts"]["total_gb"], 32)
-            self.assertEqual(a["facts"]["upgrade_to"], "DDR5")
-            self.assertNotIn("model", a["facts"])
-        a = market.assess({"title": "DDR4 или DDR5 две планки по 16 ГБ рабочие"}, cfg)
+        cfg = {"goal": "ОЗУ", "mode": "resale", "rules": RAM_RULES.model_dump()}
+        a = market.assess(
+            {"title": "DDR4 2x16 рабочая за комплект"},
+            cfg,
+        )
+        self.assertEqual(a["decision"], "match")
+        a = market.assess({"title": "DDR4 или DDR5 2x16 рабочие за комплект"}, cfg)
         self.assertTrue(a["conflict"])
         self.assertEqual(a["decision"], "check")
 

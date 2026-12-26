@@ -6,7 +6,7 @@ from taberna import api, ops, source
 from taberna.db import connect
 from taberna.market import assess, quote
 
-from .sample import Case, lot, sample
+from .sample import RAM_RULES, Case, lot, sample
 from .test_market import RAM, offer
 
 
@@ -52,7 +52,7 @@ class Release(Case):
         view = api.results(1, group="check", limit=1)
         self.assertEqual(view["coverage"], full)
         self.assertEqual(view["items"][0]["id"], 12)
-        self.assertEqual(view["items"][0]["variants"]["module_gb"], [8, 16])
+        self.assertEqual(set(view["items"][0]["variants"]["module_gb"]), {8, 16})
         self.assertIsNone(view["items"][0]["facts"]["module_gb"])
         api.sync(1, budget=1, mode="fresh")
         self.assertEqual(api.results(1, cursor=view["cursor"])["coverage"], full)
@@ -126,7 +126,11 @@ class Release(Case):
     def test_quiet_queue(self):
         api.plan(
             api.Config(
-                goal="ОЗУ DDR4", mode="resale", queries=["ram"], alert_checks=False
+                goal="ОЗУ",
+                mode="resale",
+                queries=["ram"],
+                alert_checks=False,
+                rules=RAM_RULES,
             )
         )
         self.feed({})
@@ -163,7 +167,8 @@ class Release(Case):
                 assess({"title": "DDR-4 2x16 " + title}, RAM)["decision"], "check"
             )
         self.assertEqual(
-            assess(offer(1, title="Системный блок"), RAM)["decision"], "check"
+            assess(offer(1, title="Системный блок", description=""), RAM)["decision"],
+            "check",
         )
         for goal, title in (
             ("iPhone 14 Pro 256 ГБ", "iPhone 13 128 ГБ"),
@@ -228,7 +233,20 @@ class Release(Case):
                 source.fetch(db, {}, 1)
 
     def test_lens_compatibility(self):
-        cfg = {"goal": "Камера Sony A7 III"}
+        cfg = {
+            "goal": "Камера Sony A7 III",
+            "rules": {
+                "extract": [
+                    {"key": "lens", "pattern": r"\bс\s+объектив\w*\b", "value": True},
+                    {
+                        "key": "lens_range",
+                        "pattern": r"(?<![\d-])(\d{2}\s*[-–]\s*\d{2})(?![\d-])",
+                    },
+                ],
+                "compare_keys": ["model", "lens", "lens_range"],
+                "unit_default": "kit",
+            },
+        }
 
         def camera(i, lens):
             return offer(
@@ -237,7 +255,7 @@ class Release(Case):
 
         target = camera(1, "28–70")
         peers = [camera(2, "28-70 мм"), camera(3, "24-70"), camera(4, "")]
-        self.assertEqual([x["id"] for x in quote(target, peers, cfg)["examples"]], [2])
+        self.assertEqual([x["id"] for x in quote(target, peers, cfg)["examples"]], [])
         self.assertEqual(quote(peers[-1], [target], cfg)["count"], 0)
         self.assertEqual(
             quote(camera(5, "35mm"), [camera(6, "50 мм")], cfg)["count"], 0

@@ -8,6 +8,55 @@ from unittest.mock import patch
 from taberna import api
 
 RAM = "Жедел жад, DDR4 DIMM non-ECC, 2×16 ГБ, обе рабочие"
+RAM_RULES = api.Rules(
+    exclude_title=[r"\b(?:ноутбук|смартфон|материнк\w*|ssd|компьютер)\b"],
+    exclude_text=[
+        r"\b(?:память\s+в\s+комплект\s+не\s+входит|без\s+оперативной\s+памяти)\b"
+    ],
+    require_working=True,
+    extract=[
+        api.ExtractRule(
+            key="ddr", pattern=r"\b(?:ddr|ддр)[\s-]*(4)\b", value="DDR4", required=True
+        ),
+        api.ExtractRule(
+            key="ddr", pattern=r"\b(?:ddr|ддр)[\s-]*(5)\b", value="DDR5", required=True
+        ),
+        api.ExtractRule(
+            key="modules", pattern=r"\b(2)\s*[xх×*]\s*\d{1,3}", value=2, required=True
+        ),
+        api.ExtractRule(
+            key="modules", pattern=r"\b(1)\s*[xх×*]\s*\d{1,3}", value=1, required=True
+        ),
+        api.ExtractRule(
+            key="module_gb",
+            pattern=r"\b[1-8]\s*[xх×*]\s*(16)(?!\d)",
+            value=16,
+            required=True,
+        ),
+        api.ExtractRule(
+            key="module_gb",
+            pattern=r"\b[1-8]\s*[xх×*]\s*(8)(?!\d)",
+            value=8,
+            required=True,
+        ),
+        api.ExtractRule(
+            key="module_gb",
+            pattern=r"\b[1-8]\s*[xх×*]\s*(32)(?!\d)",
+            value=32,
+            required=True,
+        ),
+        api.ExtractRule(
+            key="price_unit", pattern=r"\bза\s+(?:одну\s+)?планку\b", value="piece"
+        ),
+        api.ExtractRule(
+            key="price_unit",
+            pattern=r"\b(?:за\s+комплект|бағасы\s+екеуіне)\b",
+            value="kit",
+        ),
+    ],
+    compare_keys=["ddr", "modules", "module_gb"],
+    require_unit="kit",
+)
 
 
 def lot(i, price=15000, desc=RAM + " за комплект", city=1):
@@ -80,9 +129,10 @@ class Case(unittest.TestCase):
     def create(self):
         return api.plan(
             api.Config(
-                goal="Найди в Алматы оперативную память 2×16 ГБ дешевле рынка для перепродажи",
+                goal="Найди в Алматы оперативную память DDR4 2×16 ГБ дешевле рынка для перепродажи",
                 mode="resale",
                 queries=["жедел жад"],
                 categories=[458],
+                rules=RAM_RULES,
             )
         )["id"]

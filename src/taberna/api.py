@@ -1,6 +1,7 @@
 """Shared actions for CLI and MCP."""
 
 import json
+import re
 import secrets
 import time
 from typing import Annotated, Literal
@@ -11,6 +12,7 @@ from pydantic import (
     Field,
     NonNegativeFloat,
     PositiveInt,
+    field_validator,
     model_validator,
 )
 
@@ -26,6 +28,45 @@ class RankedQuery(BaseModel):
     category_id: PositiveInt | None = None
 
 
+class ExtractRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    key: Text
+    pattern: Text
+    value: str | int | float | bool | None = None
+    required: bool = False
+
+    @field_validator("pattern")
+    @classmethod
+    def valid_regex(cls, v: str) -> str:
+        try:
+            re.compile(v, re.I)
+        except re.error as exc:
+            raise ValueError(f"Invalid regex: {exc}") from exc
+        return v
+
+
+class Rules(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    exclude_title: list[Text] = Field(default_factory=list, max_length=50)
+    exclude_text: list[Text] = Field(default_factory=list, max_length=50)
+    require_text: list[Text] = Field(default_factory=list, max_length=30)
+    require_working: bool = False
+    extract: list[ExtractRule] = Field(default_factory=list, max_length=30)
+    compare_keys: list[Text] = Field(default_factory=list, max_length=20)
+    unit_default: Literal["unknown", "piece", "kit", "pair", "body"] = "unknown"
+    require_unit: Literal["piece", "kit", "pair", "body"] | None = None
+
+    @field_validator("exclude_title", "exclude_text", "require_text")
+    @classmethod
+    def valid_regex_list(cls, items: list[str]) -> list[str]:
+        for pat in items:
+            try:
+                re.compile(pat, re.I)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex '{pat}': {exc}") from exc
+        return items
+
+
 class Config(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
@@ -36,6 +77,7 @@ class Config(BaseModel):
     categories: list[PositiveInt] = Field(default_factory=list, max_length=20)
     mode: Literal["personal", "resale"] = "personal"
     criteria: str = ""
+    rules: Rules | None = None
     other_cities: bool = False
     shipping: NonNegativeFloat | None = None
     costs: NonNegativeFloat = 0

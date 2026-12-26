@@ -169,7 +169,6 @@ def _target_rejection(
     target: dict,
     analysis: dict,
     facts: dict,
-    kind: str,
     required: tuple[str, ...],
     plan: dict,
     now: int,
@@ -186,12 +185,6 @@ def _target_rejection(
         or target.get("duplicate_of") is not None
     ):
         return "Исключено, дубликат или требуется повторный разбор"
-    if (
-        kind == "ram"
-        and facts.get("modules") not in (None, 1)
-        and facts.get("price_unit") == "piece"
-    ):
-        return "Цена за одну планку, нужна стоимость комплекта"
     if analysis.get("unit") in (None, "unknown", ""):
         return "Нужно уточнить единицу продажи"
     if analysis.get("conflict") or any(
@@ -231,20 +224,12 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     analysis = _analysis(target, plan)
     facts = analysis["facts"]
     kind = facts.get("kind", "generic")
-    required = {
-        "ram": ("ddr", "modules", "module_gb", "price_unit"),
-        "camera": ("brand", "model", "lens"),
-        "speakers": ("brand", "model", "speaker_type", "speaker_count"),
-        "shirt": ("brand", "size"),
-    }.get(kind, ("model",))
-    # Compare all known material characteristics, including condition and ECC.
-    comparable = set(required) | {"condition", "brand", "model"}
-    if kind == "ram":
-        comparable.update(("form_factor", "ecc", "total_gb", "speed"))
-    elif kind == "camera":
-        comparable.update(("camera_type", "lens_range"))
+    rules_keys = tuple((plan.get("rules") or {}).get("compare_keys") or ())
+    required = rules_keys if rules_keys else ("model",)
+    # Compare all known material characteristics, including condition and price_unit.
+    comparable = set(required) | {"condition", "price_unit"}
     result["criteria"] = ", ".join(sorted(comparable))
-    rejection = _target_rejection(target, analysis, facts, kind, required, plan, now)
+    rejection = _target_rejection(target, analysis, facts, required, plan, now)
     if rejection:
         result["reason"] = rejection
         return result
@@ -255,8 +240,6 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
 
     if plan.get("mode") == "resale":
         _resale_metrics(result, target_price, plan)
-    if kind == "camera" and facts.get("lens"):
-        result["warnings"].append("Проверьте одинаковую модель и состояние объективов")
     if facts.get("condition") in (None, "unknown", ""):
         result["warnings"].append(
             "Состояние не подтверждено, сопоставимость ограничена"

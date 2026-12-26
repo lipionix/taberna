@@ -10,7 +10,7 @@ from mcp import Client
 
 from scripts.client import response_text, server_parameters
 
-from .sample import Case
+from .sample import RAM_RULES, Case
 
 
 class Acceptance(Case):
@@ -47,10 +47,11 @@ class Acceptance(Case):
             plan = await call(
                 "plan",
                 config=dict(
-                    goal="ОЗУ 2×16 ГБ",
+                    goal="ОЗУ DDR4 2×16 ГБ",
                     mode="resale",
                     queries=["жедел жад"],
                     categories=[458],
+                    rules=RAM_RULES.model_dump(),
                 ),
             )
             self.assertEqual(plan["state"], "once")
@@ -135,17 +136,59 @@ class Acceptance(Case):
             self.assertEqual([h["body"]["price"] for h in history[:2]], [16000, 12000])
 
             self.stage("general")
-            for goal, oid, key, expected in [
-                ("Рубашка Levis", 200, "size", "L"),
-                ("Камера Sony A7 IV", 206, "lens", True),
-                ("Колонки", 203, "speaker_count", 2),
-                ("Кофемолка Bosch T14", 205, "model", "T14"),
+            for goal, oid, key, expected, rules in [
+                (
+                    "Рубашка Levis",
+                    200,
+                    "brand",
+                    "Levi's",
+                    dict(
+                        extract=[
+                            dict(
+                                key="brand",
+                                pattern=r"\b(?:levis|ливайс\w*)\b",
+                                value="Levi's",
+                            )
+                        ],
+                        unit_default="piece",
+                    ),
+                ),
+                (
+                    "Камера Sony A7 IV",
+                    206,
+                    "lens",
+                    True,
+                    dict(
+                        extract=[
+                            dict(
+                                key="lens", pattern=r"\bс\s+объектив\w*\b", value=True
+                            ),
+                            dict(key="lens_range", pattern=r"\b(\d{2}[-–]\d{2})\b"),
+                        ],
+                        compare_keys=["model", "lens"],
+                        unit_default="kit",
+                    ),
+                ),
+                (
+                    "Колонки",
+                    203,
+                    "speaker_count",
+                    2,
+                    dict(
+                        extract=[
+                            dict(key="speaker_count", pattern=r"\bпара\b", value=2)
+                        ],
+                        unit_default="pair",
+                    ),
+                ),
+                ("Кофемолка Bosch T14", 205, "model", "T14", None),
             ]:
-                plan = await call(
-                    "plan",
-                    replace=1,
-                    config=dict(goal=goal, queries=[goal], other_cities=oid == 206),
+                cfg: dict[str, object] = dict(
+                    goal=goal, queries=[goal], other_cities=oid == 206
                 )
+                if rules is not None:
+                    cfg["rules"] = rules
+                plan = await call("plan", replace=1, config=cfg)
                 self.assertEqual(plan["config"]["mode"], "personal")
                 self.assertEqual((await call("results"))["total"], 0)
                 await call("sync")
