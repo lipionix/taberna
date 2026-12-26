@@ -26,8 +26,19 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 - Do not put bare accessory/packaging words (e.g. `коробка`, `чехол`, `зарядка`, `кабель`, `камера`) into `exclude_title`/`exclude_text` — use contextual phrases (`только ...`, `... для ...`) or `flag_text`. For short alphanumeric tokens in `extract`, set `scope: "title_first"` (or `"title"`) with negative context.
 - Use `exclude_text` for title and description only. Use `exclude_params` for structured fields.
 - Quick signatures (unknown top-level arguments are rejected):
-  - `plan(config={goal, mode, criteria: str, queries: [str], ranked: [{query, category_id?}], categories: [int], rules?: {extract: [ExtractRule], ...}}, replace?)`
-  - `sync(plan_id, budget=8, mode=...)` sets the HTTP request limit; `results(plan_id, group=..., min_price?, max_price?, cursor?, ...)` filters price and paginates via `cursor` (there is no `offset` parameter).
+  - `plans() -> {plans}`
+  - `plan(config={goal, mode, criteria: str, queries: [str], ranked: [{query, category_id?}], categories: [int], rules?: {extract: [ExtractRule], ...}}, replace?) -> {id, revision, state}`
+  - `sync(plan_id, budget=8 [1..100], mode="resume"|"full"|"fresh"|"retry") -> {plan, run, items_in_scope, pending_reviews, ...}`
+  - `status(plan_id, run_id?) -> {plan, run, items_in_scope, pending_reviews, categories_seen, access}`
+  - `results(plan_id, group=..., limit<=50 [def 15 pending / 10 other], min_price?, max_price?, text?, category_id?, new_to_plan?, cursor?, compact=true) -> {items, total, remaining_items, truncated, cursor, overlap}` (no `offset`)
+  - `offers(plan_id, offer_ids [1..25], include_details=true) -> {revision, offers, missing}`
+  - `offer(plan_id, offer_id, scenario?, include_history=false) -> {offer, comparison, revision, photos_total, ...}`
+  - `offer_photos(plan_id, offer_id, indices?, limit=3 [1..4], max_dim=1024 [320..1600]) -> {loaded, errors, ...} + ImageContent`
+  - `review_batch(plan_id, items [1..25]) -> {saved, errors, saved_count, error_count}` (or single `review(...)`)
+  - `mark(plan_id, offer_id, note?, favorite?, hidden?)`, `events(plan_id, after=0, limit=30 [1..100])`, `watch(plan_id, action)`
+- When the user specifies an explicit budget, filter `results` with `max_price` immediately and separately inspect `group="unpriced"` (which holds both `price=null` offers and `match` offers with `<3` peers, since `max_price` excludes `price=null`).
+- When running multiple plans for the same topic, deduplicate additional plans via `results(plan_id=<extra>, new_to_plan=<main>)` instead of re-scanning overlapping IDs.
+- Never stop scanning silently while `remaining_items > 0` or present a shortlist as complete without explicitly disclosing the uninspected tail (`remaining_items`) and any unfinished `sync` (`unfinished_full`, `run.error`, `run.gaps`).
 - For personal searches with `other_cities=true`, disclose national median warnings when fewer than three comparable offers are available in Almaty.
 - Expand `goal` into separate RU/KK queries, brands, transliterations, typos and broad categories.
 - Prioritize broad `ranked` queries alongside recent searches to find older offers.

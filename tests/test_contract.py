@@ -733,3 +733,31 @@ class ContractTest(unittest.TestCase):
             guides.prompt_triage_queue("1"),
         ):
             self.assertIn("priority='sparse'", text)
+
+    def test_tool_docstrings_are_self_contained_in_first_120_chars(self) -> None:
+        limits = {
+            "results": "50",
+            "offers": "25",
+            "review_batch": "25",
+            "offer_photos": "4",
+            "sync": "100",
+            "events": "100",
+        }
+        by_name = {fn.__name__: fn for fn in TOOLS}
+        for name, (required, _optional) in EXPECTED_TOOLS.items():
+            doc = (by_name[name].__doc__ or "").strip()
+            prefix = doc[:120]
+            with self.subTest(tool=name):
+                self.assertNotIn("|", doc, f"Unescaped pipe in {name} docstring")
+                for param in required:
+                    self.assertIn(
+                        param,
+                        prefix,
+                        f"Required param {param!r} missing from first 120 chars of {name}: {prefix!r}",
+                    )
+                if name in limits:
+                    self.assertIn(
+                        limits[name],
+                        prefix,
+                        f"Limit {limits[name]!r} missing from first 120 chars of {name}: {prefix!r}",
+                    )

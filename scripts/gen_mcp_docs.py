@@ -128,7 +128,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         "|---|---|---|",
     ]
     for tool in snapshot["tools"]:
-        desc = tool["description"].replace("\n", " ")
+        desc = tool["description"].replace("\n", " ").replace("|", "\\|")
         lines.append(
             f"| `{tool['name']}` | {_annotation_label(tool['annotations'])} | {desc} |"
         )

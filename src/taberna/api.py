@@ -86,7 +86,7 @@ def plan(
         ),
     ] = None,
 ) -> PlanOut:
-    """Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+    """Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
     values = config.model_dump()
@@ -125,7 +125,7 @@ def watch(
         ),
     ],
 ) -> PlanOut:
-    """Explicitly enable, pause, resume or remove monitoring. History survives deletion."""
+    """Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete). Returns {id, state, revision}. History survives deletion."""
     with connect() as db:
         db.execute("begin immediate")
         row = plan_row(db, plan_id)
@@ -175,7 +175,7 @@ def watch(
 
 
 def plans() -> PlansOut:
-    """List saved plans including paused and archived searches."""
+    """Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}."""
     with connect() as db:
         return {
             "plans": [plan_row(db, x[0]) for x in db.execute("select id from plans")]
@@ -187,7 +187,7 @@ def sync(
     budget: SyncBudget = 8,
     mode: SyncMode = "resume",
 ) -> StatusOut:
-    """Fetch public OLX offers. Inspect todo and gaps in the returned run."""
+    """Network HTTP. Fetch OLX offers; req: plan_id (budget 1..100 def 8, mode resume/full/fresh/retry). Returns {plan, run}. Inspect run.todo, run.gaps, items_in_scope, pending_reviews, and access."""
     with connect() as db:
         return cast("StatusOut", crawl.sync(db, plan_id, budget, mode))
 
@@ -199,7 +199,7 @@ def status(
         Field(description="Optional historical run ID belonging to this plan."),
     ] = None,
 ) -> StatusOut:
-    """Last observation, request counts, scope, failures and remaining work."""
+    """Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run)."""
     with connect() as db:
         return cast("StatusOut", crawl.status(db, plan_id, run_id))
 
@@ -213,7 +213,7 @@ def events(
         int, Field(ge=1, le=100, description="Maximum events to return.")
     ] = 30,
 ) -> EventsOut:
-    """Local notification queue. Pass last seq as after. Use offer for history."""
+    """Local read (0 HTTP). Notification queue; req: plan_id (opt after def 0, limit 1..100 def 30). Returns {events, more}. Pass last seq as after. Use offer for full history."""
     with connect() as db:
         plan_row(db, plan_id)
         rows = [
@@ -239,7 +239,7 @@ def mark(
         bool | None, Field(description="Hidden flag (leave null to keep).")
     ] = None,
 ) -> MarkOut:
-    """Change only specified personal fields for this search."""
+    """Local write. Personal flags; req: plan_id, offer_id (opt note, favorite, hidden). Returns updated item row. Changes only specified personal fields for this search."""
     with connect() as db:
         db.execute(
             "update items set note=coalesce(?,note),favorite=coalesce(?,favorite),hidden=coalesce(?,hidden) where plan=? and id=?",
@@ -266,7 +266,7 @@ def review(
     photo_checked: ReviewPhotoChecked = False,
     duplicate_of: ReviewDuplicateOf = None,
 ) -> ReviewOut:
-    """Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews."""
+    """Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items."""
     item = ReviewBatchItem(
         offer_id=offer_id,
         version=version,
@@ -297,7 +297,7 @@ def review_batch(
         ),
     ],
 ) -> ReviewBatchOut:
-    """Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos."""
+    """Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos."""
     with connect() as db:
         db.execute("begin immediate")
         return save_review_batch(db, plan_id, items)
@@ -323,7 +323,7 @@ def offer(
         ),
     ] = False,
 ) -> OfferOut:
-    """Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
+    """Local read (0 HTTP). Full listing; req: plan_id, offer_id (opt scenario, include_history). Returns {offer, comparison}. Also returns revision, photos_total, same_seller, reviews (capped with *_total). Use offer_photos for images; offers for batch triage."""
     with connect() as db:
         return catalog.offer_detail(db, plan_id, offer_id, scenario, include_history)
 
@@ -335,7 +335,7 @@ def offer_photos(
     limit: PhotoLimit = None,
     max_dim: PhotoMaxDim = PHOTO_DEFAULT_MAX_DIM,
 ) -> OfferPhotosOut:
-    """Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64."""
+    """Network HTTP. Fetch images; req: plan_id, offer_id (limit 1..4, indices, max_dim 320..1600). Returns {loaded, errors}. Default limit 3. Call selectively on finalists/uncertain lots, not the whole pending queue. MCP returns metadata + ImageContent blocks; CLI prints metadata only."""
     meta, _images = photos.load_offer_photos(
         plan_id,
         offer_id,
@@ -357,7 +357,7 @@ def offers(
         Field(description="Include description and params (true by default)."),
     ] = True,
 ) -> OffersOut:
-    """Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists)."""
+    """Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists)."""
     with connect() as db:
         return catalog.offers_batch(db, plan_id, offer_ids, include_details)
 
@@ -433,7 +433,7 @@ def results(
         ),
     ] = True,
 ) -> ResultsOut:
-    """Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price."""
+    """Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text."""
     with connect() as db:
         return catalog.results_page(
             db,

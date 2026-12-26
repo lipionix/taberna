@@ -9,23 +9,23 @@ Taberna `0.2.0` · инструменты, ресурсы и промпты MCP.
 
 | Инструмент | Режим | Назначение |
 |---|---|---|
-| `events` | read-only | Local notification queue. Pass last seq as after. Use offer for history. |
-| `mark` | idempotent write | Change only specified personal fields for this search. |
-| `offer` | read-only | Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
-| `offer_photos` | read-only (external) | Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64. |
-| `offers` | read-only | Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists). |
-| `plan` | state change | Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
-| `plans` | read-only | List saved plans including paused and archived searches. |
-| `results` | read-only | Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price. |
-| `review` | idempotent write | Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews. |
-| `review_batch` | idempotent write | Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos. |
-| `status` | read-only | Last observation, request counts, scope, failures and remaining work. |
-| `sync` | external sync | Fetch public OLX offers. Inspect todo and gaps in the returned run. |
-| `watch` | state change | Explicitly enable, pause, resume or remove monitoring. History survives deletion. |
+| `events` | read-only | Local read (0 HTTP). Notification queue; req: plan_id (opt after def 0, limit 1..100 def 30). Returns {events, more}. Pass last seq as after. Use offer for full history. |
+| `mark` | idempotent write | Local write. Personal flags; req: plan_id, offer_id (opt note, favorite, hidden). Returns updated item row. Changes only specified personal fields for this search. |
+| `offer` | read-only | Local read (0 HTTP). Full listing; req: plan_id, offer_id (opt scenario, include_history). Returns {offer, comparison}. Also returns revision, photos_total, same_seller, reviews (capped with *_total). Use offer_photos for images; offers for batch triage. |
+| `offer_photos` | read-only (external) | Network HTTP. Fetch images; req: plan_id, offer_id (limit 1..4, indices, max_dim 320..1600). Returns {loaded, errors}. Default limit 3. Call selectively on finalists/uncertain lots, not the whole pending queue. MCP returns metadata + ImageContent blocks; CLI prints metadata only. |
+| `offers` | read-only | Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists). |
+| `plan` | state change | Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
+| `plans` | read-only | Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}. |
+| `results` | read-only | Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text. |
+| `review` | idempotent write | Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items. |
+| `review_batch` | idempotent write | Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos. |
+| `status` | read-only | Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run). |
+| `sync` | external sync | Network HTTP. Fetch OLX offers; req: plan_id (budget 1..100 def 8, mode resume/full/fresh/retry). Returns {plan, run}. Inspect run.todo, run.gaps, items_in_scope, pending_reviews, and access. |
+| `watch` | state change | Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete). Returns {id, state, revision}. History survives deletion. |
 
 ### `events`
 
-Local notification queue. Pass last seq as after. Use offer for history.
+Local read (0 HTTP). Notification queue; req: plan_id (opt after def 0, limit 1..100 def 30). Returns {events, more}. Pass last seq as after. Use offer for full history.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -35,7 +35,7 @@ Local notification queue. Pass last seq as after. Use offer for history.
 
 ### `mark`
 
-Change only specified personal fields for this search.
+Local write. Personal flags; req: plan_id, offer_id (opt note, favorite, hidden). Returns updated item row. Changes only specified personal fields for this search.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ Change only specified personal fields for this search.
 
 ### `offer`
 
-Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
+Local read (0 HTTP). Full listing; req: plan_id, offer_id (opt scenario, include_history). Returns {offer, comparison}. Also returns revision, photos_total, same_seller, reviews (capped with *_total). Use offer_photos for images; offers for batch triage.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -58,7 +58,7 @@ Local read only (0 HTTP requests). Open full source fields, photo metadata/templ
 
 ### `offer_photos`
 
-Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64.
+Network HTTP. Fetch images; req: plan_id, offer_id (limit 1..4, indices, max_dim 320..1600). Returns {loaded, errors}. Default limit 3. Call selectively on finalists/uncertain lots, not the whole pending queue. MCP returns metadata + ImageContent blocks; CLI prints metadata only.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ Fetch validated OLX listing images on demand for visual inspection (call selecti
 
 ### `offers`
 
-Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).
+Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -80,7 +80,7 @@ Local read only (0 HTTP requests). Compact batch view of multiple offers for rev
 
 ### `plan`
 
-Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.
+Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -89,13 +89,13 @@ Create a one-off plan or replace its entire configuration; returns plan id (pass
 
 ### `plans`
 
-List saved plans including paused and archived searches.
+Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}.
 
 Параметры: нет.
 
 ### `results`
 
-Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price.
+Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -114,7 +114,7 @@ Stable local snapshot. Filters and sort apply after peer pricing so comparables 
 
 ### `review`
 
-Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews.
+Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -134,7 +134,7 @@ Save versioned host analysis with quoted evidence. Set photo_checked=true only a
 
 ### `review_batch`
 
-Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos.
+Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -143,7 +143,7 @@ Save multiple versioned host reviews in one call. Set photo_checked=true only af
 
 ### `status`
 
-Last observation, request counts, scope, failures and remaining work.
+Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -152,7 +152,7 @@ Last observation, request counts, scope, failures and remaining work.
 
 ### `sync`
 
-Fetch public OLX offers. Inspect todo and gaps in the returned run.
+Network HTTP. Fetch OLX offers; req: plan_id (budget 1..100 def 8, mode resume/full/fresh/retry). Returns {plan, run}. Inspect run.todo, run.gaps, items_in_scope, pending_reviews, and access.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -162,7 +162,7 @@ Fetch public OLX offers. Inspect todo and gaps in the returned run.
 
 ### `watch`
 
-Explicitly enable, pause, resume or remove monitoring. History survives deletion.
+Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete). Returns {id, state, revision}. History survives deletion.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|

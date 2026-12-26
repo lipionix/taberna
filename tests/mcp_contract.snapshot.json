@@ -104,7 +104,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Local notification queue. Pass last seq as after. Use offer for history.",
+      "description": "Local read (0 HTTP). Notification queue; req: plan_id (opt after def 0, limit 1..100 def 30). Returns {events, more}. Pass last seq as after. Use offer for full history.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -160,7 +160,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Change only specified personal fields for this search.",
+      "description": "Local write. Personal flags; req: plan_id, offer_id (opt note, favorite, hidden). Returns updated item row. Changes only specified personal fields for this search.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -277,7 +277,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
+      "description": "Local read (0 HTTP). Full listing; req: plan_id, offer_id (opt scenario, include_history). Returns {offer, comparison}. Also returns revision, photos_total, same_seller, reviews (capped with *_total). Use offer_photos for images; offers for batch triage.",
       "input_schema": {
         "$defs": {
           "ResaleScenario": {
@@ -982,7 +982,7 @@
         "open_world": true,
         "read_only": true
       },
-      "description": "Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64.",
+      "description": "Network HTTP. Fetch images; req: plan_id, offer_id (limit 1..4, indices, max_dim 320..1600). Returns {loaded, errors}. Default limit 3. Call selectively on finalists/uncertain lots, not the whole pending queue. MCP returns metadata + ImageContent blocks; CLI prints metadata only.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1214,7 +1214,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).",
+      "description": "Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists).",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1281,7 +1281,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.",
+      "description": "Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.",
       "input_schema": {
         "$defs": {
           "Config": {
@@ -1802,7 +1802,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "List saved plans including paused and archived searches.",
+      "description": "Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans}.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},
@@ -1902,7 +1902,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price.",
+      "description": "Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Filters/sort apply after peer pricing; price_mentions are unverified text.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -2320,7 +2320,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Save versioned host analysis with quoted evidence. Set photo_checked=true only after inspecting images via offer_photos. Prefer review_batch when saving multiple reviews.",
+      "description": "Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items.",
       "input_schema": {
         "$defs": {
           "EvidenceItem": {
@@ -2659,7 +2659,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Save multiple versioned host reviews in one call. Set photo_checked=true only after inspecting images via offer_photos.",
+      "description": "Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos.",
       "input_schema": {
         "$defs": {
           "EvidenceItem": {
@@ -2911,7 +2911,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Last observation, request counts, scope, failures and remaining work.",
+      "description": "Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run).",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -3257,7 +3257,7 @@
         "open_world": true,
         "read_only": false
       },
-      "description": "Fetch public OLX offers. Inspect todo and gaps in the returned run.",
+      "description": "Network HTTP. Fetch OLX offers; req: plan_id (budget 1..100 def 8, mode resume/full/fresh/retry). Returns {plan, run}. Inspect run.todo, run.gaps, items_in_scope, pending_reviews, and access.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -3608,7 +3608,7 @@
         "open_world": false,
         "read_only": false
       },
-      "description": "Explicitly enable, pause, resume or remove monitoring. History survives deletion.",
+      "description": "Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete). Returns {id, state, revision}. History survives deletion.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

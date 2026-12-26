@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активный план**: нет (`docs/plans/field-eval-fixes.md` реализован и удалён).
-- **Последний подтверждённый этап**: исправления P0–P2 по итогам полевой оценки `field-eval` (multi-value цели и `target_values`, мягкий `check` при фразах дефекта, строгие верхнеуровневые аргументы MCP и `additionalProperties: false`, `OfferSummary.photos_total`, `StatusOut.items_in_scope`/`pending_reviews`, уточнения `instructions.md`, `guides.py` и `api.py`).
-- **Следующий шаг**: перезапустить MCP-сервер `taberna` в IDE перед ручной проверкой; при необходимости провести независимую пилотную выборку и `make smoke-systemd`.
+- **Активный план**: нет.
+- **Последний подтверждённый этап**: MCP UX hardening для слабых моделей и lazy/codemode-харнессов (самодостаточные префиксы `[:120]` в `api.py`, расширенные `Quick signatures` и правила бюджета/дедупликации/раскрытия хвоста в `instructions.md` и `guides.py`, экранирование `|` в `gen_mcp_docs.py`, регрессионный тест префиксов в `tests/test_contract.py`, синк `MCP_REFERENCE.md` и снапшота; `make check` и `make mcp-smoke` зелёные, независимое ревью пройдено).
+- **Следующий шаг**: по запросу пользователя (например, независимая выборка пилота, `make smoke-systemd` или новый аудит/релиз).
 - **Непроверенный скоуп**: независимая выборка пилота и `make smoke-systemd`.
