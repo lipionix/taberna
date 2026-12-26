@@ -1,0 +1,12 @@
+# Taberna
+- Python 3.13, uv.lock, Pydantic, MCP SDK stdio, SQLite WAL + FTS5, Linux systemd user.
+- Установка через uv sync --locked --python 3.13. Точка входа .venv/bin/taberna из taberna.app.
+- API CLI и MCP общий. Модель клиента отвечает за смысловой разбор. Worker независим от клиента.
+- Быстрая проверка — uv run python -m unittest tests.test_market tests.test_pilot.
+- Полная — uv run python -m unittest discover -q и scripts/smoke.sh (кэш uv и systemd --user).
+- Стиль — uv run ruff check taberna scripts tests и uv run ruff format --check taberna scripts tests.
+- TABERNA_HOME задаёт каталог базы. TABERNA_FIXTURE обязателен для автономных тестов без OLX.
+- Хранить версии и привязку решения к revision/version. События уникальны по плану, ID, версии и типу.
+- Не считать цены сделками, отсутствие в поиске продажей, завершение очереди полным охватом.
+- Пройден локальный пилот Ф1–Ф6. Две попытки первого полевого запроса дали HTTP 403.
+- Длительный доступ не подтверждён. Не обходить ограничения. Следующий этап описан в ACCEPTANCE.md и PILOT.md.
