@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from statistics import median
 from typing import TypedDict, TypeGuard
 
-from .evidence import contains, is_home_city_offer, is_monthly_price
+from .evidence import contains, is_home_city_offer, is_monthly_price, is_unknown_city
 from .profile import OLX_KZ_PROFILE, MarketProfile, category_id
 from .selection import assess
 
@@ -41,6 +41,9 @@ def market_price(
     if contains(text, r"\bтолько обмен\b") or is_monthly_price(offer, price):
         return None
     price_type = str(offer.get("price_type") or "").casefold()
+    # A negotiable 1-unit price is a placeholder (e.g. 1 KZT "договорная"), not a market price.
+    if profile.is_negotiable(price_type) and price <= 1:
+        return None
     if profile.is_exchange(price_type) or any(
         term in price_type
         for term in (
@@ -55,6 +58,30 @@ def market_price(
     ):
         return None
     return price
+
+
+def sortable_price(
+    offer: dict, *, profile: MarketProfile = OLX_KZ_PROFILE
+) -> float | None:
+    """Return a positive asking price suitable for sorting, or None for placeholders."""
+    price = offer.get("price")
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not 0 < price < float("inf")
+        or not profile.is_currency(offer.get("currency"))
+    ):
+        return None
+    raw_type = offer.get("price_type")
+    norm_type = raw_type.casefold() if isinstance(raw_type, str) else None
+    if (
+        norm_type is None
+        or norm_type in profile.fixed_price_types
+        # A negotiable 1-unit price is a placeholder, not a sortable asking price.
+        or (profile.is_negotiable(norm_type) and price > 1)
+    ):
+        return price
+    return None
 
 
 def _amount(value: object) -> TypeGuard[float]:
@@ -139,10 +166,7 @@ def _collect_examples(
             or offer.get("pending_detail")
         ):
             continue
-        unknown_city = (
-            offer.get("city_id") is None and not (offer.get("city") or "").strip()
-        )
-        if unknown_city or (
+        if is_unknown_city(offer) or (
             not include_remote and not is_home_city_offer(offer, profile)
         ):
             continue
@@ -334,7 +358,7 @@ def quote(
         if len(all_cities[0]) >= 3:
             examples, known_sellers, peer_unknown_cond = all_cities
             result["warnings"].append(
-                "Медиана рассчитана по РК из-за нехватки аналогов в Алматы"
+                f"Медиана рассчитана по {profile.all_regions_label} из-за нехватки аналогов в {profile.home_city_label}"
             )
     if facts.get("condition") in (None, "unknown", "") or peer_unknown_cond:
         result["warnings"].append(

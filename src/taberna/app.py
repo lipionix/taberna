@@ -7,13 +7,21 @@ import os
 import sqlite3
 import sys
 from importlib.resources import files
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
 from pydantic import validate_call
 
 from . import __version__, guides
-from .api import TOOLS, StatusOut, plans, status
-from .db import connect, dump, plan_row
+from .api import (
+    TOOLS,
+    StatusOut,
+    load_offer_photos,
+    plans,
+    run_sync,
+    status,
+)
+from .api import read_plan as get_plan
+from .db import dump
 from .schemas import (
     PHOTO_DEFAULT_MAX_DIM,
     OfferPhotosOut,
@@ -100,8 +108,6 @@ def _register_sync(server, annotation, doc: str) -> None:
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver.exceptions import ToolError
 
-    from . import crawl
-
     async def sync_tool(
         plan_id: PlanId,
         ctx: Context,
@@ -113,11 +119,7 @@ def _register_sync(server, annotation, doc: str) -> None:
 
         def run() -> StatusOut:
             try:
-                with connect() as db:
-                    return cast(
-                        "StatusOut",
-                        crawl.sync(db, plan_id, budget, mode, progress=report),
-                    )
+                return run_sync(plan_id, budget, mode, progress=report)
             except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
                 raise ToolError(str(exc)) from exc
 
@@ -136,8 +138,6 @@ def _register_offer_photos(server, annotation, doc: str) -> None:
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent
 
-    from . import photos
-
     async def offer_photos_tool(
         plan_id: TargetPlanId,
         offer_id: TargetOfferId,
@@ -147,7 +147,7 @@ def _register_offer_photos(server, annotation, doc: str) -> None:
     ) -> Annotated[CallToolResult, OfferPhotosOut]:
         def run():
             try:
-                return photos.load_offer_photos(
+                return load_offer_photos(
                     plan_id,
                     offer_id,
                     indices=indices,
@@ -212,8 +212,7 @@ def _register_resources(server) -> None:
         from mcp.server.mcpserver.exceptions import ResourceNotFoundError
 
         try:
-            with connect() as db:
-                return dump(plan_row(db, int(plan_id)))
+            return dump(get_plan(int(plan_id)))
         except ValueError as exc:
             raise ResourceNotFoundError(str(exc)) from exc
 

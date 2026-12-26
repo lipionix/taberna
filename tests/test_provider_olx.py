@@ -333,3 +333,16 @@ class StubProviderIntegrationTests(Case):
                 "select count(*) from history where id=500"
             ).fetchone()[0]
             self.assertEqual(history_count, 2)
+
+            summary = crawl.plan_summary(
+                conn, db.plan_row(conn, plan["id"]), provider=stub
+            )
+            self.assertEqual(summary["gaps_count"], 0)
+            st = crawl.status(conn, plan["id"], provider=stub)
+            self.assertEqual(st["run"]["gaps"], [])
+            self.assertEqual(
+                crawl._gaps(
+                    {}, [{"filters": {"q": "stub item"}, "offset": 0}], provider=stub
+                ),
+                ["q=stub item"],
+            )

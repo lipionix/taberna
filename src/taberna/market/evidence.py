@@ -2,8 +2,10 @@
 
 import re
 import unicodedata
+from collections.abc import Mapping
 from difflib import SequenceMatcher
 from functools import lru_cache
+from typing import Any
 
 from .profile import OLX_KZ_PROFILE, MarketProfile
 
@@ -515,6 +517,17 @@ def has_other_price(offer: dict) -> bool:
         abs(_amount(mention["quote"]) - price) > price * 0.01
         for mention in price_mentions(offer, sale_only=True)
     )
+
+
+def is_unknown_city(offer: Mapping[str, Any]) -> bool:
+    city = offer.get("city")
+    return offer.get("city_id") is None and not (isinstance(city, str) and city.strip())
+
+
+def norm_repost_title(value: str) -> str:
+    text = normalize(value)
+    text = re.sub(r"(\d)\s*гб\b", r"\1gb", text)
+    return " ".join(text.split())
 
 
 def is_home_city(city: object, profile: MarketProfile = OLX_KZ_PROFILE) -> bool:

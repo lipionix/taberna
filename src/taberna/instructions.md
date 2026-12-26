@@ -37,17 +37,14 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
   - `offer_photos(plan_id, offer_id, indices?, limit=3 [1..4], max_dim=1024 [320..1600]) -> {loaded, errors, ...} + ImageContent`
   - `review_batch(plan_id, items [1..25]) -> {saved, errors, saved_count, error_count}` (or single `review(...)`; `conflict` is a `bool`, not a string)
   - `mark(plan_id, offer_id, note?, favorite?, hidden?)`, `events(plan_id, after=0, limit=30 [1..100])`, `watch(plan_id, action)`
-- When the user specifies an explicit budget, filter `results` with `max_price` immediately and check `unpriced_excluded` (missing prices before final group routing). Repeat with `include_unpriced=true` to inspect those listings. Check `group="unpriced"` separately for matches without a discount estimate.
-- When running multiple plans for the same topic, deduplicate additional plans via `results(plan_id=<extra>, new_to_plan=<main>)` instead of re-scanning overlapping IDs.
-- Never stop scanning silently while `remaining_items > 0` or present a shortlist as complete without explicitly disclosing the uninspected tail (`remaining_items`) and any unfinished `sync` (`unfinished_full`, `run.error`, `run.gaps`).
+- When the user specifies an explicit budget, filter `results` with `max_price` and check `unpriced_excluded`; repeat with `include_unpriced=true` to inspect unpriced lots and check `group="unpriced"` for matches without a discount estimate.
+- When running multiple plans for the same topic, deduplicate additional plans via `results(plan_id=<extra>, new_to_plan=<main>)` and inspect `overlap` instead of re-scanning shared IDs.
+- Never stop scanning silently while `remaining_items > 0` or present a shortlist as complete without explicitly disclosing `remaining_items` and any unfinished `sync` (`unfinished_full`, `run.error`, `run.gaps`).
 - For personal searches with `other_cities=true`, disclose national median warnings when fewer than three comparable offers are available in Almaty.
-- Expand `goal` into separate RU/KK queries, brands, transliterations, typos and broad categories.
-- Prioritize broad `ranked` queries alongside recent searches to find older offers.
+- Expand `goal` into separate RU/KK queries, brands, transliterations, typos and broad categories; prioritize broad `ranked` queries alongside recent searches.
 - Inspect `check` variants in `offer`; never combine separate variants into one product.
-- Use `plans` to list saved searches, then `plan` → `sync` (`resume`, `full`, `fresh`, `retry`), inspect `status`, `results` and `offer`. Repeat within budget; disclose gaps, time, scope, remaining pages. Use `sync(mode="retry")` to re-run only `unresolved` segments after partial failures.
-- After an initial broad sync, check `categories_seen` in `status` or `results` and run a control plan with target `categories` plus bare brand/feature queries without narrowing qualifiers.
-- When `remaining_items > 0` (`truncated: true`), do not stop at the first cheap page: slice with `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and FTS `text`. For a tail price check, use `results(group="check", sort="price_asc", min_price=...)` with a sensible `min_price` to skip trinkets.
-- `results` is compact by default (`coverage_summary`); pass `compact=false` for top-level `coverage`/`gaps` (in `status`, they live inside `run`: `run.coverage`, `run.gaps`, `run.todo`). `offer` omits `history` unless `include_history=true`.
+- Workflow: `plans` → `plan` → `sync` (`resume`/`full`/`fresh`/`retry`) → `status`/`results`/`offer`. Repeat within budget; after an initial broad sync check `categories_seen` and run a control plan. See `taberna://guide/workflows` for full step-by-step chains (including tail slicing with `sort="price_asc"` and `compact=false` details).
+- `results` is compact by default (`coverage_summary`); pass `compact=false` for top-level `coverage`/`gaps` (in `status`, they live inside `run`). `offer` omits `history` unless `include_history=true`.
 - Use `offers` and `review_batch` (up to 25 items) when triaging queues instead of many single-item calls. Use `mark` only for personal `note`/`favorite`/`hidden`.
 - Don't `watch` unless asked. For active monitoring, poll `events(after=<last_seq>)`. Resale only in Almaty.
 

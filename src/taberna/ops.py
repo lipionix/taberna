@@ -15,15 +15,14 @@ from typing import Any
 
 from .crawl import status, sync
 from .db import (
-    SCHEMA,
-    SUPPORTED_VERSIONS,
-    V3_INDEXES,
+    TABLES,
     connect,
     emit,
     home,
     lock,
-    normalize_sql,
+    validate_schema,
 )
+from .source import fixture_path
 
 logger = logging.getLogger(__name__)
 
@@ -139,62 +138,8 @@ def worker(once: bool = False) -> None:
             signal.signal(signal.SIGINT, old_int)
 
 
-TABLES = [
-    "plans",
-    "offers",
-    "history",
-    "updates",
-    "items",
-    "reviews",
-    "runs",
-    "hits",
-    "events",
-]
-
-
 def checked(db: sqlite3.Connection) -> None:
-    version = db.execute("pragma user_version").fetchone()[0]
-    if (
-        db.execute("pragma quick_check").fetchone()[0] != "ok"
-        or version not in SUPPORTED_VERSIONS
-    ):
-        raise ValueError("Invalid backup")
-    with closing(sqlite3.connect(":memory:")) as expected:
-        expected.executescript(SCHEMA)
-        for name in [*TABLES, "search", "views", "settings"]:
-            columns = list(expected.execute(f"pragma table_info({name})"))
-            if version == 1 and name == "items":
-                columns = [col for col in columns if col[1] != "scope"]
-            if [
-                tuple(row) for row in db.execute(f"pragma table_info({name})")
-            ] != columns:
-                raise ValueError(f"Invalid backup schema: {name}")
-        for name, sql in expected.execute(
-            "select name,sql from sqlite_master where type='index' and sql is not null"
-        ):
-            if version < 3 and name in V3_INDEXES:
-                continue
-            row = db.execute(
-                "select sql from sqlite_master where type='index' and name=?", (name,)
-            ).fetchone()
-            if not row or normalize_sql(row[0]) != normalize_sql(sql):
-                raise ValueError(f"Invalid index: {name}")
-    for table, fields in {
-        "plans": ("config",),
-        "offers": ("body",),
-        "history": ("body",),
-        "reviews": ("result",),
-        "runs": ("todo", "segments"),
-        "events": ("payload",),
-    }.items():
-        for field in fields:
-            shape = "array" if field == "todo" else "object"
-            if db.execute(
-                f"""select 1 from {table} where
-                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",  # noqa: S608
-                (shape,),
-            ).fetchone():
-                raise ValueError(f"Invalid JSON: {table}.{field}")
+    validate_schema(db)
 
 
 def _backup(db: sqlite3.Connection, path: Path) -> None:
@@ -272,7 +217,7 @@ def command(action: str, arg: str | Path | None) -> dict[str, Any]:
                 bytes=sum(p.stat().st_size for p in home().glob("data.sqlite*")),
                 journal=db.execute("pragma journal_mode").fetchone()[0],
                 integrity="ok",
-                fixture="TABERNA_FIXTURE" in os.environ,
+                fixture=fixture_path() is not None,
                 curl=shutil.which("curl"),
                 access=dict(db.execute("select * from settings")),
                 counts={

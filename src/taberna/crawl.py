@@ -108,10 +108,12 @@ def checked_age_seconds(checked: float | None, now: float | None = None) -> int 
     return max(0, int((time.time() if now is None else now) - checked))
 
 
-def _gaps(segments: dict, todo: list) -> list[str]:
+def _gaps(
+    segments: dict, todo: list, *, provider: MarketplaceProvider = OLX_KZ
+) -> list[str]:
     gaps = [k for k, s in segments.items() if s["state"] not in ("observed", "split")]
     for item in todo:
-        key = task_key(item)
+        key = task_key(item, provider=provider)
         if key not in segments:
             gaps.append(key)
     return gaps
@@ -125,7 +127,12 @@ def _latest_run(db: sqlite3.Connection, plan: PlanRow, run: int | None = None):
     ).fetchone()
 
 
-def plan_summary(db: sqlite3.Connection, plan: PlanRow) -> PlanSummary:
+def plan_summary(
+    db: sqlite3.Connection,
+    plan: PlanRow,
+    *,
+    provider: MarketplaceProvider = OLX_KZ,
+) -> PlanSummary:
     summary = PlanSummary(
         **plan,
         items_in_scope=0,
@@ -146,12 +153,20 @@ def plan_summary(db: sqlite3.Connection, plan: PlanRow) -> PlanSummary:
     summary["unfinished_full"] = unfinished_full(db, plan)
     if row := _latest_run(db, plan):
         summary["gaps_count"] = len(
-            _gaps(json.loads(row["segments"]), json.loads(row["todo"]))
+            _gaps(
+                json.loads(row["segments"]), json.loads(row["todo"]), provider=provider
+            )
         )
     return summary
 
 
-def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, Any]:
+def status(
+    db: sqlite3.Connection,
+    p: int,
+    run: int | None = None,
+    *,
+    provider: MarketplaceProvider = OLX_KZ,
+) -> dict[str, Any]:
     plan = plan_row(db, p)
     cats = categories_seen(db, p, plan["revision"])
     items_in_scope, pending_reviews, _ = _scope_counts(db, p, plan["revision"])
@@ -172,7 +187,7 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
     r["unfinished_full"] = unfinished_full(db, plan)
     for key in ("segments", "todo"):
         r[key] = json.loads(r[key])
-    r["gaps"] = _gaps(r["segments"], r["todo"])
+    r["gaps"] = _gaps(r["segments"], r["todo"], provider=provider)
     # Detail refreshes are history, not independent search discoveries.
     states = {
         key: seg["state"]
@@ -181,7 +196,7 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
     }
     for item in r["todo"]:
         if "detail" not in item:
-            states.setdefault(task_key(item), "untried")
+            states.setdefault(task_key(item, provider=provider), "untried")
     counts = db.execute(
         """with found as (
             select id, count(*) filter(where segment!='detail') n,
@@ -372,7 +387,7 @@ def _select_run(
     *,
     provider: MarketplaceProvider = OLX_KZ,
 ) -> dict[str, Any]:
-    previous = status(db, p)["run"]
+    previous = status(db, p, provider=provider)["run"]
     if mode == "retry":
         if not previous or previous["revision"] != plan["revision"]:
             raise ValueError("No run found for current revision")
@@ -384,7 +399,7 @@ def _select_run(
                 (p, plan["revision"]),
             ).fetchone()
             if base:
-                candidate = status(db, p, base[0])["run"]
+                candidate = status(db, p, base[0], provider=provider)["run"]
                 if candidate["mode"] == "retry" and candidate["todo"]:
                     return candidate
                 if any(
@@ -413,7 +428,7 @@ def _select_run(
             ),
         ).lastrowid
         db.commit()
-        return status(db, p, rid)["run"]
+        return status(db, p, rid, provider=provider)["run"]
     if (
         mode == "resume"
         and previous
@@ -431,7 +446,7 @@ def _select_run(
             )
         )
     ):
-        previous = status(db, p, previous["unfinished_full"])["run"]
+        previous = status(db, p, previous["unfinished_full"], provider=provider)["run"]
     if (
         mode == "resume"
         and previous
@@ -443,7 +458,7 @@ def _select_run(
     mode = "full" if mode == "resume" or plan["baseline"] else mode
     rid = new_run(db, plan, mode, provider=provider)
     db.commit()
-    return status(db, p, rid)["run"]
+    return status(db, p, rid, provider=provider)["run"]
 
 
 def _queue_missing_details(
@@ -510,6 +525,8 @@ def _finish_run_if_done(
     plan: Mapping[str, Any],
     r: dict[str, Any],
     rid: int,
+    *,
+    provider: MarketplaceProvider = OLX_KZ,
 ) -> None:
     if r["todo"]:
         return
@@ -517,7 +534,7 @@ def _finish_run_if_done(
     current = plan_row(db, p)
     if r["mode"] == "full" and current["revision"] == plan["revision"]:
         if current["baseline"] and current["state"] == "active":
-            completed = status(db, p, rid)["run"]
+            completed = status(db, p, rid, provider=provider)["run"]
             emit(
                 db,
                 p,
@@ -549,13 +566,13 @@ def sync(
     with lock("collector.lock"):
         plan = plan_row(db, p)
         if worker and plan["state"] != "active":
-            return status(db, p)
+            return status(db, p, provider=provider)
         if plan["state"] == "deleted":
             raise ValueError("Deleted plan")
         r = _select_run(db, p, plan, mode, worker, provider=provider)
         rid = r["id"]
         if mode == "retry" and r["mode"] != "retry":
-            return status(db, p, rid)
+            return status(db, p, rid, provider=provider)
         r["error"] = None
         for attempt in range(budget):
             if not r["todo"]:
@@ -575,11 +592,7 @@ def sync(
                     if detail
                     else provider.build_search_params(t["filters"], t["offset"])
                 )
-                page = (
-                    fetch(db, params, detail)
-                    if provider is OLX_KZ
-                    else fetch(db, params, detail, provider=provider)
-                )
+                page = fetch(db, params, detail, provider=provider)
                 db.execute("BEGIN IMMEDIATE")
                 live = plan_row(db, p)
                 if (
@@ -617,7 +630,7 @@ def sync(
                     rid,
                 ),
             )
-            _finish_run_if_done(db, p, plan, r, rid)
+            _finish_run_if_done(db, p, plan, r, rid, provider=provider)
             db.commit()
             if progress is not None:
                 label = f"detail/{detail}" if detail else f"page {attempt + 1}/{budget}"
@@ -627,4 +640,4 @@ def sync(
                 progress(attempt + 1, budget, msg)
             if r["error"]:
                 break
-        return status(db, p, rid)
+        return status(db, p, rid, provider=provider)

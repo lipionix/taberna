@@ -518,15 +518,100 @@ class BacklogRegressions(unittest.TestCase):
         self.assertEqual(
             (result["count"], result["median"], result["discount_pct"]), (3, 20000, 25)
         )
-        self.assertTrue(any("по РК" in w for w in result["warnings"]))
+        self.assertTrue(any("нехватки аналогов" in w for w in result["warnings"]))
         for local in (RAM, dict(plan, other_cities=False)):
             self.assertIsNone(quote(offer(1), peers, local)["discount_pct"])
         result = quote(offer(1), peers + [offer(7, 17000)], plan)
         self.assertEqual(result["median"], 18000)
-        self.assertFalse(any("по РК" in w for w in result["warnings"]))
+        self.assertFalse(any("нехватки аналогов" in w for w in result["warnings"]))
 
     def test_quote_reason_states_minimum_peer_threshold(self):
         empty = quote(offer(1), [], RAM)
         self.assertIn("≥3", empty["reason"])
         few = quote(offer(1), [offer(2, 18000), offer(3, 19000)], RAM)
         self.assertIn("3", few["reason"])
+
+    def test_arranged_placeholder_price_consistent_with_sortable_price(self):
+        from taberna.market import market_price, sortable_price
+
+        placeholder = offer(1, 1, price_type="arranged")
+        real_ask = offer(2, 50000, price_type="arranged")
+        self.assertIsNone(market_price(placeholder))
+        self.assertIsNone(sortable_price(placeholder))
+        self.assertEqual(market_price(real_ask), 50000)
+        self.assertEqual(sortable_price(real_ask), 50000)
+
+    def test_is_unknown_city_boundaries(self):
+        from taberna.market import is_unknown_city
+
+        self.assertTrue(is_unknown_city({"city_id": None, "city": ""}))
+        self.assertTrue(is_unknown_city({"city_id": None, "city": "   "}))
+        self.assertTrue(is_unknown_city({}))
+        self.assertFalse(is_unknown_city({"city_id": 1, "city": ""}))
+        self.assertFalse(is_unknown_city({"city_id": None, "city": "Almaty"}))
+
+    def test_alternate_market_profile_has_no_hardcoded_kz_labels(self):
+        from taberna.market import MarketProfile, classify_offer
+
+        alt = MarketProfile(
+            home_city_ids=frozenset({99}),
+            home_city_names=frozenset({"berlin"}),
+            currency_codes=frozenset({"EUR"}),
+            fixed_price_types=frozenset({"fixed"}),
+            negotiable_price_types=frozenset({"obo"}),
+            exchange_price_types=frozenset({"swap"}),
+            stop_words=frozenset({"berlin"}),
+            home_city_label="Berlin",
+            all_regions_label="DE",
+        )
+        import time
+
+        now = int(time.time())
+        item = {
+            "id": 1,
+            "title": "Sample X100 working",
+            "description": "working item",
+            "price": 100,
+            "currency": "EUR",
+            "price_type": "swap",
+            "city_id": 99,
+            "city": "Berlin",
+            "status": "active",
+            "last_seen": now,
+        }
+        plan = dict(
+            RAM,
+            mode="personal",
+            goal="Sample X100",
+            other_cities=True,
+            rules={
+                "unit_default": "piece",
+                "extract": [{"key": "model", "pattern": r"(X100)"}],
+            },
+        )
+        analysis = assess(item, plan, profile=alt)
+        self.assertEqual(analysis["decision"], "check")
+        self.assertNotIn("Алматы", analysis["reason"])
+        item_sale: dict[str, object] = {**item, "price_type": "fixed"}
+        item_sale["analysis"] = assess(item_sale, plan, profile=alt)
+        peers = [
+            dict(
+                item_sale,
+                id=10 + i,
+                city_id=50 + i,
+                city="Munich",
+                seller_id=200 + i,
+                price=120 + i * 10,
+                analysis=assess(
+                    dict(item_sale, id=10 + i, city_id=50 + i, city="Munich"),
+                    plan,
+                    profile=alt,
+                ),
+            )
+            for i in range(3)
+        ]
+        result = quote(item_sale, peers, plan, profile=alt)
+        self.assertTrue(any("Berlin" in w and "DE" in w for w in result["warnings"]))
+        self.assertFalse(any("Алматы" in w or "РК" in w for w in result["warnings"]))
+        group, _ = classify_offer(item_sale, result, plan, profile=alt)
+        self.assertEqual(group, "match")

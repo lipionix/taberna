@@ -116,3 +116,34 @@ class Delivery(Case):
         api.plan(cfg, 1)
         self.assertEqual(api.results(1, "remote")["total"], 0)
         self.assertIn(9, [x["id"] for x in api.results(1, "check")["items"]])
+
+    def test_offers_batch_handles_in_scope_out_of_scope_and_missing(self):
+        from taberna.db import connect
+
+        cfg = api.Config(
+            goal="ОЗУ DDR4 2х16",
+            queries=["жедел жад"],
+            categories=[458],
+            rules=RAM_RULES,
+        )
+        p = api.plan(cfg)["id"]
+        api.sync(p)
+        in_scope_ids = [x["id"] for x in api.results(p, "all")["items"]]
+        self.assertTrue(len(in_scope_ids) >= 2)
+        in_id, out_id = in_scope_ids[0], in_scope_ids[1]
+        with connect() as db:
+            db.execute(
+                "update items set scope=0 where plan=? and id=?",
+                (p, out_id),
+            )
+        batch = api.offers(p, [in_id, out_id, 999999])
+        self.assertEqual(batch["missing"], [999999])
+        by_id = {o["id"]: o for o in batch["offers"]}
+        self.assertEqual(set(by_id), {in_id, out_id})
+        self.assertTrue(by_id[in_id]["in_scope"])
+        self.assertFalse(by_id[out_id]["in_scope"])
+        detail = api.offer(p, in_id)
+        self.assertEqual(detail["same_seller_total"], len(detail["same_seller"]))
+        self.assertLessEqual(
+            len(detail["possible_reposts"]), detail["possible_reposts_total"]
+        )

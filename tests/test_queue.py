@@ -503,3 +503,32 @@ class ReviewQueue(Case):
         )["id"]
         with self.assertRaisesRegex(ValueError, rf"exists in plan\(s\): {p1}"):
             api.offer(p2, 1)
+
+    def test_priority_penalizes_kk_and_en_service_titles(self):
+        from taberna.market.queue import _priority
+
+        base_row = {
+            "id": 1,
+            "description": "",
+            "city_id": 1,
+            "city": "Almaty",
+            "price": 50000,
+            "currency": "KZT",
+            "price_type": "fixed",
+            "pending_detail": 0,
+        }
+
+        def score(title: str) -> float:
+            card = {
+                "title": title,
+                "facts": {},
+                "comparison": {"discount_pct": None},
+                "decision": "check",
+                "review_state": "unreviewed",
+            }
+            return _priority(card, base_row, {"item"}, [{"item"}], {}, set())
+
+        neutral = score("Item good condition")
+        for prefix in ("Ремонт", "Жөндеу", "Repair", "Parts"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(score(f"{prefix} Item good condition"), neutral - 5)

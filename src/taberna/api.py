@@ -2,12 +2,14 @@
 
 import json
 import time
+from collections.abc import Callable
 from typing import Annotated, Literal, cast
 
 from pydantic import Field, NonNegativeFloat, PositiveInt
 
 from . import catalog, crawl, photos
 from .db import connect, dump, emit, one, plan_row
+from .market import OLX_KZ_PROFILE
 from .reviews import save_review, save_review_batch
 from .schemas import (
     PHOTO_DEFAULT_MAX_DIM,
@@ -47,6 +49,7 @@ from .schemas import (
     TargetOfferId,
     TargetPlanId,
 )
+from .types import PlanRow
 
 __all__ = [
     "TOOLS",
@@ -72,6 +75,10 @@ __all__ = [
 ]
 
 
+# Fields whose change invalidates the current plan revision's scope.
+SCOPE_FIELDS = ("goal", "mode", "other_cities", "categories", "queries", "ranked")
+
+
 def plan(
     config: Annotated[
         Config,
@@ -88,7 +95,7 @@ def plan(
 ) -> PlanOut:
     """Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
-        raise ValueError("Resale only in Almaty")
+        raise ValueError(f"Resale only in {OLX_KZ_PROFILE.home_city_label}")
     values = config.model_dump()
     cfg = dump(values)
     with connect() as db:
@@ -97,8 +104,7 @@ def plan(
             old = plan_row(db, replace)
             if old["state"] == "deleted":
                 raise ValueError("Unknown plan")
-            scope = ("goal", "mode", "other_cities", "categories", "queries", "ranked")
-            if all(old["config"].get(k, []) == values[k] for k in scope):
+            if all(old["config"].get(k, []) == values[k] for k in SCOPE_FIELDS):
                 db.execute(
                     "update items set scope=scope+1 where plan=? and scope=?",
                     (replace, old["revision"]),
@@ -186,14 +192,52 @@ def plans() -> PlansOut:
         }
 
 
+def read_plan(plan_id: int) -> PlanRow:
+    """Internal helper for MCP resource templates."""
+    with connect() as db:
+        return plan_row(db, plan_id)
+
+
+def run_sync(
+    plan_id: int,
+    budget: int = 8,
+    mode: str = "resume",
+    *,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> StatusOut:
+    """Internal helper for MCP sync tool with progress reporting."""
+    with connect() as db:
+        return cast(
+            "StatusOut",
+            crawl.sync(db, plan_id, budget, mode, progress=progress),
+        )
+
+
+def load_offer_photos(
+    plan_id: int,
+    offer_id: int,
+    *,
+    indices: list[int] | None = None,
+    limit: int | None = None,
+    max_dim: int = PHOTO_DEFAULT_MAX_DIM,
+) -> tuple[OfferPhotosOut, list[photos.LoadedPhoto]]:
+    """Internal helper for MCP offer_photos tool returning metadata and raw images."""
+    return photos.load_offer_photos(
+        plan_id,
+        offer_id,
+        indices=indices,
+        limit=limit,
+        max_dim=max_dim,
+    )
+
+
 def sync(
     plan_id: PlanId,
     budget: SyncBudget = 8,
     mode: SyncMode = "resume",
 ) -> StatusOut:
     """Network HTTP. Fetch OLX offers; req: plan_id (budget 1..100 def 8, mode resume/full/fresh/retry). Returns {plan, run}. Inspect run.todo, run.gaps, items_in_scope, pending_reviews, and access."""
-    with connect() as db:
-        return cast("StatusOut", crawl.sync(db, plan_id, budget, mode))
+    return run_sync(plan_id, budget, mode)
 
 
 def status(

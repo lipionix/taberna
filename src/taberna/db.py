@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from .types import PlanRow
+from .types import AccessState, PlanRow
 
 SCHEMA_VERSION = 3
 SUPPORTED_VERSIONS = (1, 2, 3)
@@ -20,6 +20,27 @@ V3_INDEXES = (
     "runs_plan_rev_mode",
     "events_plan_seq",
 )
+
+TABLES = [
+    "plans",
+    "offers",
+    "history",
+    "updates",
+    "items",
+    "reviews",
+    "runs",
+    "hits",
+    "events",
+]
+
+JSON_COLUMNS: dict[str, tuple[str, ...]] = {
+    "plans": ("config",),
+    "offers": ("body",),
+    "history": ("body",),
+    "reviews": ("result",),
+    "runs": ("todo", "segments"),
+    "events": ("payload",),
+}
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
@@ -133,8 +154,48 @@ def connect() -> Generator[sqlite3.Connection]:
                     MIGRATIONS[cur](db)
                     cur += 1
                 db.execute(f"pragma user_version={SCHEMA_VERSION}")
+        if db_path.exists():
+            os.chmod(db_path, 0o600)
         with db:
             yield db
+
+
+def validate_schema(db: sqlite3.Connection) -> None:
+    version = db.execute("pragma user_version").fetchone()[0]
+    if (
+        db.execute("pragma quick_check").fetchone()[0] != "ok"
+        or version not in SUPPORTED_VERSIONS
+    ):
+        raise ValueError("Invalid backup")
+    with closing(sqlite3.connect(":memory:")) as expected:
+        expected.executescript(SCHEMA)
+        for name in [*TABLES, "search", "views", "settings"]:
+            columns = list(expected.execute(f"pragma table_info({name})"))
+            if version == 1 and name == "items":
+                columns = [col for col in columns if col[1] != "scope"]
+            if [
+                tuple(row) for row in db.execute(f"pragma table_info({name})")
+            ] != columns:
+                raise ValueError(f"Invalid backup schema: {name}")
+        for name, sql in expected.execute(
+            "select name,sql from sqlite_master where type='index' and sql is not null"
+        ):
+            if version < 3 and name in V3_INDEXES:
+                continue
+            row = db.execute(
+                "select sql from sqlite_master where type='index' and name=?", (name,)
+            ).fetchone()
+            if not row or normalize_sql(row[0]) != normalize_sql(sql):
+                raise ValueError(f"Invalid index: {name}")
+    for table, fields in JSON_COLUMNS.items():
+        for field in fields:
+            shape = "array" if field == "todo" else "object"
+            if db.execute(
+                f"""select 1 from {table} where
+                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",  # noqa: S608
+                (shape,),
+            ).fetchone():
+                raise ValueError(f"Invalid JSON: {table}.{field}")
 
 
 def one(db: sqlite3.Connection, sql: str, *args: Any) -> dict[str, Any]:
@@ -162,3 +223,11 @@ def emit(
         "insert or ignore into events(plan,at,kind,id,version,payload) values(?,?,?,?,?,?)",
         (p, time.time(), kind, i, v, dump(data)),
     )
+
+
+def read_access(db: sqlite3.Connection) -> AccessState:
+    return cast("AccessState", dict(db.execute("select key, value from settings")))
+
+
+def set_access(db: sqlite3.Connection, key: str, value: float) -> None:
+    db.execute("insert or replace into settings(key, value) values(?, ?)", (key, value))

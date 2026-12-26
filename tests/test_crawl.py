@@ -109,7 +109,7 @@ class Collection(Case):
         self.assertEqual(r["unique"], 1)
 
     def test_bounds(self):
-        def page(_db, params, _detail):
+        def page(_db, params, _detail, **_kwargs):
             if "filter_float_price:from" not in params:
                 return {
                     "data": [lot(44, None)],
@@ -350,7 +350,7 @@ class Collection(Case):
     def test_fallback_offset_overlaps_shifted_page(self):
         p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
 
-        def shifted(_db, params, _detail):
+        def shifted(_db, params, _detail, **_kwargs):
             offset = params["offset"]
             start = offset + (2 if offset else 0)
             return {"data": [lot(i) for i in range(start + 1, min(start + 50, 60) + 1)]}

@@ -11,6 +11,7 @@ from .evidence import (
     extract,
     has_other_price,
     is_home_city_offer,
+    is_unknown_city,
     listing_sources,
     near,
     plan_goal,
@@ -78,8 +79,9 @@ def result_order(
                 possible += 1
             elif actual not in (None, "unknown"):
                 incompatible = True
-    price = card["price"]
-    price_type = card["price_type"]
+    from .pricing import sortable_price
+
+    price = sortable_price(card, profile=profile)
     comparable_unit = card["unit"] not in ("", "unknown")
     return (
         ("match", "remote", "unpriced", "check", "exclude").index(card["group"]),
@@ -90,17 +92,7 @@ def result_order(
         -exact,
         bool(variants),
         not comparable_unit,
-        price
-        if comparable_unit
-        and price
-        and profile.is_currency(card["currency"])
-        and (
-            price_type is None
-            or price_type in profile.fixed_price_types
-            # A negotiable 1-unit price is a placeholder, not a sortable asking price.
-            or (profile.is_negotiable(price_type) and price > 1)
-        )
-        else float("inf"),
+        price if comparable_unit and price is not None else float("inf"),
         -card["first_seen"],
         card["id"],
     )
@@ -172,9 +164,15 @@ def _check_require_rules(
     return None
 
 
-def _intent(offer: dict, title: str, text: str) -> tuple[str, str, str] | None:
+def _intent(
+    offer: dict,
+    title: str,
+    text: str,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+) -> tuple[str, str, str] | None:
     sale = contains(text, SALE)
-    exchange = offer.get("price_type") == "exchange"
+    exchange = profile.is_exchange(offer.get("price_type"))
     if exchange or (
         not offer.get("price") and contains(text, r"\bтолько\s+обмен\b") and not sale
     ):
@@ -234,11 +232,13 @@ def _check_rules(
     evidence: dict,
     conflict: bool,
     conflict_keys: list[str],
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> tuple[str, str, str] | None:
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
     title = sources[0][1] if sources and sources[0][0] == "title" else ""
-    intent = _intent(offer, title, text)
+    intent = _intent(offer, title, text, profile=profile)
     if intent and intent[0] == "exclude":
         return intent
     if facts.get("condition") == "faulty":
@@ -463,7 +463,15 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
     ):
         facts["condition"] = "unknown"
     early = _check_rules(
-        offer, sources, text, rules, facts, evidence, conflict, conflict_keys
+        offer,
+        sources,
+        text,
+        rules,
+        facts,
+        evidence,
+        conflict,
+        conflict_keys,
+        profile=profile,
     )
     decision, reason, question = (
         early
@@ -531,7 +539,7 @@ def apply_location(
     """Apply the same location policy to reviewed results and worker events."""
     if is_home_city_offer(offer, profile):
         return
-    unknown = offer.get("city_id") is None and not (offer.get("city") or "").strip()
+    unknown = is_unknown_city(offer)
     if unknown and offer.get("review_state") == "current":
         return
     if unknown and plan["mode"] == "personal":
@@ -547,3 +555,30 @@ def apply_location(
             reason=f"{profile.home_city_label} не подтверждён",
             question="",
         )
+
+
+def classify_offer(
+    item: dict,
+    comparison: dict,
+    config: dict,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+) -> tuple[str, dict]:
+    """Map an assessed offer and its price comparison to a result group."""
+    analysis = item["analysis"]
+    if analysis["decision"] != "match":
+        return analysis["decision"], analysis
+    discount = comparison["discount_pct"]
+    if is_home_city_offer(item, profile):
+        return ("unpriced" if discount is None else "match"), analysis
+    if is_unknown_city(item):
+        # A manual match is not proof of local or remote delivery costs.
+        return "check", analysis
+    costs = (config["shipping"] or 0) + config["costs"]
+    if discount and discount > 0 and comparison["median"] - item["price"] > costs:
+        return "remote", analysis
+    return "check", dict(
+        analysis,
+        reason="Экономия с доставкой не подтверждена",
+        question="Возможна ли доставка и сколько она стоит?",
+    )

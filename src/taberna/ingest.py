@@ -4,7 +4,14 @@ import json
 from sqlite3 import Connection
 
 from .db import dump, emit, one
-from .market import UNAVAILABLE, apply_location, assess, market_price
+from .market import (
+    OLX_KZ_PROFILE,
+    UNAVAILABLE,
+    MarketProfile,
+    apply_location,
+    assess,
+    market_price,
+)
 from .market.evidence import listing_sources
 from .providers import MalformedListing, NormalizedListing
 
@@ -104,6 +111,8 @@ def _alerts(
     version: int,
     seen: float,
     new_plan: int | None,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> None:
     """One changed listing can affect several active searches."""
     i = obj["id"]
@@ -119,22 +128,26 @@ def _alerts(
         if not first and not changed:
             continue
         config = json.loads(row["config"])
-        a = assess(dict(obj, first_seen=seen, last_seen=seen, version=version), config)
+        a = assess(
+            dict(obj, first_seen=seen, last_seen=seen, version=version),
+            config,
+            profile=profile,
+        )
         if row["reviewed"] and changed:
             a.update(
                 decision="check",
                 reason="Карточка изменилась",
                 question="Повторно проверить характеристики",
             )
-        apply_location(a, obj, config)
+        apply_location(a, obj, config, profile=profile)
         previous = before.get("price")
         drop = (
-            market_price(before) is not None
-            and market_price(obj) is not None
+            market_price(before, profile=profile) is not None
+            and market_price(obj, profile=profile) is not None
             and obj["price"] < previous
         )
         if drop and not first:
-            old = assess(before, config)
+            old = assess(before, config, profile=profile)
             drop = (
                 not old["conflict"]
                 and not a["conflict"]

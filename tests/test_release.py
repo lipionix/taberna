@@ -430,7 +430,7 @@ class Release(Case):
         api.plan(cfg, 1)
         self.assertIsNone(api.status(1)["run"])
 
-        def split_page(_db, params, detail):
+        def split_page(_db, params, detail, **_kwargs):
             if detail:
                 self.assertEqual(detail, 1)
                 return {"data": None}

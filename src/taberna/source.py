@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .db import read_access, set_access
 from .providers import OLX_KZ, MalformedResponse, MarketplaceProvider
 from .schemas import PHOTO_MAX_BYTES
 
@@ -23,7 +24,9 @@ PHOTO_REQUEST_INTERVAL_SECONDS = 0.5
 
 
 class Limited(Exception):
-    pass
+    def __init__(self, message: str = "", *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 __all__ = [
@@ -38,7 +41,28 @@ __all__ = [
     "detect_image_mime",
     "fetch",
     "fetch_photo",
+    "fixture_path",
 ]
+
+
+def fixture_path() -> str | None:
+    fixture = os.getenv("TABERNA_FIXTURE")
+    if fixture is not None and not fixture.strip():
+        raise ValueError("Empty TABERNA_FIXTURE")
+    return fixture
+
+
+def _parse_retry_after(retry_bytes: bytes, now: float | None = None) -> float:
+    base = time.time() if now is None else now
+    retry = retry_bytes.decode("ascii", "replace")
+    try:
+        deadline = base + int(retry)
+    except (ValueError, OverflowError):
+        try:
+            deadline = parsedate_to_datetime(retry).timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            deadline = base + RETRY_DEFAULT_SECONDS
+    return max(base + RETRY_MIN_SECONDS, deadline)
 
 
 def _curl(
@@ -123,10 +147,8 @@ def fetch_photo(
     provider: MarketplaceProvider = OLX_KZ,
 ) -> tuple[bytes, str]:
     provider.validate_photo_url(url)
-    fixture = os.getenv("TABERNA_FIXTURE")
+    fixture = fixture_path()
     if fixture is not None:
-        if not fixture.strip():
-            raise ValueError("Empty TABERNA_FIXTURE")
         page = json.loads(Path(fixture).read_text())
         photos_map = page.get("photos", {})
         entry = photos_map.get(url, photos_map.get("*"))
@@ -148,7 +170,7 @@ def fetch_photo(
         raise Limited(
             f"Access denied. Check {provider.display_name} terms before resetting."
         )
-    returncode, body, code, content_type, _retry_bytes = _curl(
+    returncode, body, code, content_type, retry_bytes = _curl(
         url,
         accept=PHOTO_ACCEPT,
         max_filesize=max_bytes,
@@ -156,7 +178,11 @@ def fetch_photo(
         timeout=20,
     )
     if code == 429:
-        raise Limited("Photo CDN rate limited (HTTP 429)")
+        deadline = _parse_retry_after(retry_bytes)
+        raise Limited(
+            f"Photo CDN rate limited (HTTP 429; retry after {deadline})",
+            retry_after=deadline,
+        )
     if 300 <= code < 400:
         raise OSError(f"Photo redirect blocked (HTTP {code})")
     if returncode == 63:
@@ -190,10 +216,8 @@ def fetch(
     *,
     provider: MarketplaceProvider = OLX_KZ,
 ) -> dict[str, Any]:
-    fixture = os.getenv("TABERNA_FIXTURE")
+    fixture = fixture_path()
     if fixture is not None:
-        if not fixture.strip():
-            raise ValueError("Empty TABERNA_FIXTURE")
         page = json.loads(Path(fixture).read_text())
         if detail:
             return page.get("details", {}).get(str(detail), {"data": None})
@@ -204,7 +228,7 @@ def fetch(
         if isinstance(entry, str):
             raise OSError(entry)
         return entry
-    wait = dict(db.execute("select * from settings"))
+    wait = read_access(db)
     if wait.get("blocked"):
         raise Limited(
             f"Access denied. Check {provider.display_name} terms before resetting."
@@ -212,8 +236,10 @@ def fetch(
     if time.time() < wait.get("retry", 0):
         raise Limited(f"Retry after {wait['retry']}")
     time.sleep(max(0, wait.get("last", 0) + REQUEST_INTERVAL_SECONDS - time.time()))
-    db.execute("insert or replace into settings values('last',?)", (time.time(),))
-    db.commit()
+    in_tx = db.in_transaction
+    set_access(db, "last", time.time())
+    if not in_tx:
+        db.commit()
     url = provider.build_url(params, detail)
     returncode, body, code, content_type, retry_bytes = _curl(url)
     unexpected = (
@@ -222,24 +248,20 @@ def fetch(
         and content_type.split(b";")[0].strip().lower() != b"application/json"
     )
     if code in (401, 403, 451) or 300 <= code < 400 or unexpected:
-        db.execute("insert or replace into settings values('blocked',1)")
-        db.commit()
+        in_tx = db.in_transaction
+        set_access(db, "blocked", 1)
+        if not in_tx:
+            db.commit()
         if unexpected:
             raise Limited("Unexpected response; verify access")
         raise Limited(f"Access stopped: HTTP {code}")
     if code == 429:
-        retry = retry_bytes.decode("ascii", "replace")
-        try:
-            deadline = time.time() + int(retry)
-        except (ValueError, OverflowError):
-            try:
-                deadline = parsedate_to_datetime(retry).timestamp()
-            except (TypeError, ValueError, OverflowError, OSError):
-                deadline = time.time() + RETRY_DEFAULT_SECONDS
-        deadline = max(time.time() + RETRY_MIN_SECONDS, deadline)
-        db.execute("insert or replace into settings values('retry',?)", (deadline,))
-        db.commit()
-        raise Limited(f"429 retry after {deadline}") from None
+        deadline = _parse_retry_after(retry_bytes)
+        in_tx = db.in_transaction
+        set_access(db, "retry", deadline)
+        if not in_tx:
+            db.commit()
+        raise Limited(f"429 retry after {deadline}", retry_after=deadline) from None
     if returncode:
         raise OSError(f"curl exit {returncode} (HTTP {code})")
     if detail and code in (404, 410):

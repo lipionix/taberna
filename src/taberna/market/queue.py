@@ -81,7 +81,10 @@ def _priority(card, row, goal, queries, target, learned, profile=OLX_KZ_PROFILE)
     score = 3 * affinity + 5 * min(2, len(title & goal)) + min(2, len(body & goal))
     if goal and not (title | body) & goal and not any(q & title for q in queries):
         score -= 3
-    if re.match(r"\s*(?:ремонт|услуги|запчасти)\b", normalize(card["title"])):
+    if re.match(
+        r"\s*(?:ремонт|услуги|запчасти|жөндеу|қызмет|бөлшек|repair|service|parts)\b",
+        normalize(card["title"]),
+    ):
         score -= 5
     score += min(matched, 3) + is_home_city_offer(row, profile)
     score += market_price(row, profile=profile) not in (None, 1)

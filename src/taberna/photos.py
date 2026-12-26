@@ -1,14 +1,13 @@
 """On-demand photo fetching for listing inspection without storing binaries in SQLite."""
 
 import json
-import os
 import time
 from collections import OrderedDict
 from threading import Lock
 from typing import NamedTuple
 
 from . import source
-from .db import connect, plan_row
+from .db import connect, plan_row, read_access, set_access
 from .providers import OLX_KZ, MarketplaceProvider
 from .schemas import (
     PHOTO_DEFAULT_LIMIT,
@@ -69,6 +68,23 @@ class LoadedPhoto(NamedTuple):
     data: bytes
 
 
+def _requested_indices(
+    photos_total: int, indices: list[int] | None, limit: int | None
+) -> list[int]:
+    if indices is None:
+        cap = limit if limit is not None else PHOTO_DEFAULT_LIMIT
+        return list(range(min(cap, photos_total)))
+    requested = list(dict.fromkeys(indices))
+    if limit is not None:
+        requested = requested[:limit]
+    return requested[:PHOTO_MAX_COUNT]
+
+
+def _save_retry_after(deadline: float) -> None:
+    with connect() as db:
+        set_access(db, "retry", deadline)
+
+
 def load_offer_photos(
     plan_id: int,
     offer_id: int,
@@ -87,31 +103,27 @@ def load_offer_photos(
         ).fetchone()
         if row is None:
             raise ValueError(f"Not found: offer {offer_id} in plan {plan_id}")
-        blocked_row = db.execute(
-            "select value from settings where key='blocked'"
-        ).fetchone()
-        blocked = bool(blocked_row and blocked_row[0])
+        access = read_access(db)
+        blocked = bool(access.get("blocked"))
+        retry_until = access.get("retry", 0)
         version = int(row["version"])
         revision = int(plan["revision"])
         raw_photos = json.loads(row["body"]).get("photos") or []
 
     photos_total = len(raw_photos)
-    if indices is None:
-        cap = limit if limit is not None else PHOTO_DEFAULT_LIMIT
-        requested = list(range(min(cap, photos_total)))
-    else:
-        requested = list(dict.fromkeys(indices))
-        if limit is not None:
-            requested = requested[:limit]
-        requested = requested[:PHOTO_MAX_COUNT]
+    requested = _requested_indices(photos_total, indices, limit)
 
     loaded: list[PhotoLoadedItem] = []
     errors: list[PhotoErrorItem] = []
     images: list[LoadedPhoto] = []
     total_bytes = 0
     live_fetches = 0
-    limited_error: str | None = None
-    is_fixture = os.getenv("TABERNA_FIXTURE") is not None
+    is_fixture = source.fixture_path() is not None
+    limited_error: str | None = (
+        f"Retry after {retry_until}"
+        if not is_fixture and not blocked and time.time() < retry_until
+        else None
+    )
 
     for idx in requested:
         if idx < 0 or idx >= photos_total:
@@ -154,6 +166,8 @@ def load_offer_photos(
                 if use_cache:
                     _cache_photo(url, data, mime_type)
         except source.Limited as exc:
+            if exc.retry_after is not None:
+                _save_retry_after(exc.retry_after)
             limited_error = str(exc)
             errors.append({"index": idx, "id": photo_id, "error": limited_error})
             continue

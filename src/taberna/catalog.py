@@ -27,33 +27,47 @@ from .schemas import (
 
 
 @lru_cache(maxsize=2048)
-def _assessment(body: str, config: str) -> str:
+def _assessment(body: str, config: str, profile: MarketProfile = OLX_KZ_PROFILE) -> str:
     # Only immutable input and output. Reviews, availability, time and marks
     # are applied from the current snapshot on every read.
-    return dump(market.assess(json.loads(body), json.loads(config)))
+    return dump(market.assess(json.loads(body), json.loads(config), profile=profile))
 
 
 def pool(
-    db: Connection, plan: Mapping[str, Any], offer_id: int | None = None
+    db: Connection,
+    plan: Mapping[str, Any],
+    offer_id: int | None = None,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+    offer_ids: list[int] | None = None,
 ) -> Iterator[dict]:
     cfg = plan["config"]
     config = dump(cfg)
-    predicate = "scope=?" if offer_id is None else "items.id=?"
+    params: list[Any] = [plan["revision"], plan["id"]]
+    if offer_ids is not None:
+        if not offer_ids:
+            return
+        placeholders = ",".join("?" for _ in offer_ids)
+        predicate = f"items.id in ({placeholders})"
+        params.extend(offer_ids)
+    elif offer_id is None:
+        predicate = "scope=?"
+        params.append(plan["revision"])
+    else:
+        predicate = "items.id=?"
+        params.append(offer_id)
     rows = db.execute(
         f"""select offers.*,scope,favorite,hidden,note,missing,result,
       coalesce(missing>items.last_seen,0) pending_detail,
       exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
       from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
       and reviews.version=offers.version and reviews.revision=? where items.plan=? and {predicate}""",  # noqa: S608
-        (
-            plan["revision"],
-            plan["id"],
-            plan["revision"] if offer_id is None else offer_id,
-        ),
+        params,
     )
     unresolved_details = None
     for row in rows:
-        x = json.loads(row["body"])
+        raw_body = json.loads(row["body"])
+        x = dict(raw_body)
         x.update(
             {
                 k: row[k]
@@ -71,10 +85,14 @@ def pool(
         )
         if row["result"]:
             a = json.loads(row["result"])
-        elif offer_id is None and len(row["body"]) + len(config) <= 65536:
-            a = json.loads(_assessment(row["body"], config))
+        elif (
+            offer_id is None
+            and offer_ids is None
+            and len(row["body"]) + len(config) <= 65536
+        ):
+            a = json.loads(_assessment(row["body"], config, profile))
         else:
-            a = market.assess(x, cfg)
+            a = market.assess(raw_body, cfg, profile=profile)
         x["review_state"] = (
             "current" if row["result"] else "stale" if row["reviewed"] else "unreviewed"
         )
@@ -110,7 +128,7 @@ def pool(
                     reason="Лот исчез из поиска, карточка пока не проверена",
                     question="Объявление ещё актуально?",
                 )
-        market.apply_location(a, x, cfg)
+        market.apply_location(a, x, cfg, profile=profile)
         if a.get("duplicate_of"):
             a.update(decision="exclude", reason="Подтверждённый дубль")
         if x["status"] in market.UNAVAILABLE:
@@ -150,32 +168,6 @@ def _comparable_key(
         category_id,
         analysis["unit"],
         tuple(facts.get(k) for k in compare_keys),
-    )
-
-
-def _classify(
-    item: dict,
-    comparison: dict,
-    config: dict,
-    *,
-    profile: MarketProfile = OLX_KZ_PROFILE,
-) -> tuple[str, dict]:
-    analysis = item["analysis"]
-    if analysis["decision"] != "match":
-        return analysis["decision"], analysis
-    discount = comparison["discount_pct"]
-    if market.is_home_city_offer(item, profile):
-        return ("unpriced" if discount is None else "match"), analysis
-    if item.get("city_id") is None and not (item.get("city") or "").strip():
-        # A manual match is not proof of local or remote delivery costs.
-        return "check", analysis
-    costs = (config["shipping"] or 0) + config["costs"]
-    if discount and discount > 0 and comparison["median"] - item["price"] > costs:
-        return "remote", analysis
-    return "check", dict(
-        analysis,
-        reason="Экономия с доставкой не подтверждена",
-        question="Возможна ли доставка и сколько она стоит?",
     )
 
 
@@ -273,31 +265,15 @@ _EMPTY_COMPARISON: dict[str, object] = {
 }
 
 
-def _sortable_price(
-    card: dict, profile: MarketProfile = OLX_KZ_PROFILE
-) -> float | None:
-    price = card["price"]
-    price_type = card.get("price_type")
-    if (
-        isinstance(price, bool)
-        or not isinstance(price, (int, float))
-        or not 0 < price < float("inf")
-        or not profile.is_currency(card.get("currency"))
-    ):
-        return None
-    norm_type = price_type.casefold() if isinstance(price_type, str) else None
-    if (
-        norm_type is None
-        or norm_type in profile.fixed_price_types
-        or (profile.is_negotiable(norm_type) and price > 1)
-    ):
-        return price
-    return None
-
-
-def _sort_key(card: dict, target: dict, sort: str) -> tuple:
+def _sort_key(
+    card: dict,
+    target: dict,
+    sort: str,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+) -> tuple:
     if sort == "price_asc":
-        sortable = _sortable_price(card)
+        sortable = market.sortable_price(card, profile=profile)
         return (
             sortable is None,
             sortable if sortable is not None else float("inf"),
@@ -305,7 +281,7 @@ def _sort_key(card: dict, target: dict, sort: str) -> tuple:
             card["id"],
         )
     if sort == "price_desc":
-        sortable = _sortable_price(card)
+        sortable = market.sortable_price(card, profile=profile)
         return (
             sortable is None,
             -(sortable if sortable is not None else 0),
@@ -319,9 +295,9 @@ def _sort_key(card: dict, target: dict, sort: str) -> tuple:
         return (
             discount is None,
             -(discount or 0),
-            market.result_order(card, target),
+            market.result_order(card, target, profile=profile),
         )
-    return market.result_order(card, target)
+    return market.result_order(card, target, profile=profile)
 
 
 def _annotate_sellers(cards: list[dict], sellers: dict[int, object]) -> None:
@@ -348,6 +324,8 @@ def _cards(
     exclude_arranged: bool = False,
     sort: str = "default",
     include_unpriced: bool = False,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> tuple[list[dict], dict[str, int], int, int]:
     compare_keys = market.compare_keys(config)
     same_cat = bool((config.get("rules") or {}).get("compare_same_category"))
@@ -374,11 +352,10 @@ def _cards(
         if allowed is not None and item["id"] not in allowed:
             continue
         price = item["price"]
-        category = item.get("category")
-        cat_id = category.get("id") if isinstance(category, dict) else None
+        cat_id = offer_category_id(item)
         if category_id is not None and cat_id != category_id:
             continue
-        if exclude_arranged and OLX_KZ_PROFILE.is_negotiable(item.get("price_type")):
+        if exclude_arranged and profile.is_negotiable(item.get("price_type")):
             continue
         if price is None:
             if not include_unpriced and (
@@ -409,11 +386,14 @@ def _cards(
                     [],
                 ),
                 config,
+                profile=profile,
             )
             if decision == "match"
             else dict(_EMPTY_COMPARISON)
         )
-        label, analysis = _classify(item, comparison, config)
+        label, analysis = market.classify_offer(
+            item, comparison, config, profile=profile
+        )
         if group in ("match", "unpriced", "remote", "check") and group != label:
             continue
         card = _card(item, label, analysis, comparison)
@@ -422,9 +402,9 @@ def _cards(
         cards.append(card)
 
     if group == "pending" and sort == "default":
-        cards = order_pending(cards, rows, config, target)
+        cards = order_pending(cards, rows, config, target, profile=profile)
     else:
-        cards.sort(key=lambda card: _sort_key(card, target, sort))
+        cards.sort(key=lambda card: _sort_key(card, target, sort, profile=profile))
     _annotate_sellers(cards, sellers)
     return cards, counts, pending, unpriced_excluded
 
@@ -442,35 +422,35 @@ def snapshot(
     exclude_arranged: bool = False,
     sort: str = "default",
     include_unpriced: bool = False,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> dict:
     if new_to_plan == plan_id:
         raise ValueError("Specify a different plan for comparison")
     if min_price is not None and max_price is not None and min_price > max_price:
         raise ValueError("min_price must be <= max_price")
-    # Load both plans under one read transaction, release it before computing prices.
-    with db:
+    # Load both plans under one read transaction without committing an outer tx.
+    if not db.in_transaction:
         db.execute("begin")
-        state = crawl.status(db, plan_id)
-        plan = state["plan"]
-        run = state["run"] or {}
-        if run.get("revision") != plan["revision"]:
-            run = {}
-        allowed = None
-        if text.strip():
-            query = " AND ".join(
-                '"' + s.replace('"', '""') + '"*' for s in text.split()
+    state = crawl.status(db, plan_id)
+    plan = state["plan"]
+    run = state["run"] or {}
+    if run.get("revision") != plan["revision"]:
+        run = {}
+    allowed = None
+    if text.strip():
+        query = " AND ".join('"' + s.replace('"', '""') + '"*' for s in text.split())
+        allowed = {
+            r[0]
+            for r in db.execute(
+                "select rowid from search where search match ?", (query,)
             )
-            allowed = {
-                r[0]
-                for r in db.execute(
-                    "select rowid from search where search match ?", (query,)
-                )
-            }
-        rows = list(pool(db, plan))
-        overlap = None
-        if new_to_plan is not None:
-            novel, overlap = _difference(db, {item["id"] for item in rows}, new_to_plan)
-            allowed = novel if allowed is None else allowed & novel
+        }
+    rows = list(pool(db, plan, profile=profile))
+    overlap = None
+    if new_to_plan is not None:
+        novel, overlap = _difference(db, {item["id"] for item in rows}, new_to_plan)
+        allowed = novel if allowed is None else allowed & novel
 
     cards, counts, pending, unpriced_excluded = _cards(
         rows,
@@ -483,6 +463,7 @@ def snapshot(
         category_id=category_id,
         exclude_arranged=exclude_arranged,
         sort=sort,
+        profile=profile,
     )
     return dict(
         source="local",
@@ -491,9 +472,9 @@ def snapshot(
         unpriced_excluded=unpriced_excluded,
         revision=plan["revision"],
         group=group,
-        geography=OLX_KZ_PROFILE.all_regions_label
+        geography=profile.all_regions_label
         if plan["config"]["other_cities"]
-        else OLX_KZ_PROFILE.home_city_label,
+        else profile.home_city_label,
         error=run.get("error"),
         unfinished_full=run.get("unfinished_full"),
         coverage=run.get("coverage"),
@@ -508,18 +489,15 @@ def snapshot(
     )
 
 
-def _norm_repost_title(value: str) -> str:
-    return " ".join(market.normalize(value).replace("гб", "gb").split())
-
-
 def _find_reposts(
     db: Connection,
     plan_id: int,
     revision: int,
     offer_id: int,
     x: Mapping[str, Any],
+    same_seller_rows: list[dict[str, Any]],
 ) -> tuple[int, list[dict[str, Any]]]:
-    norm_title = _norm_repost_title(x["title"])
+    norm_title = market.norm_repost_title(x["title"])
     norm_desc = " ".join(market.normalize(x.get("description") or "").split())
     seen: set[int] = set()
     all_reposts: list[dict[str, Any]] = []
@@ -537,19 +515,10 @@ def _find_reposts(
                 }
             )
 
-    same_seller_rows = db.execute(
-        """select id,
-        json_extract(body,'$.title') title,
-        json_extract(body,'$.url') url
-        from offers
-        where json_extract(body,'$.seller_id')=? and id!=?
-        order by last_seen desc, id desc""",
-        (x["seller_id"], offer_id),
-    )
     for row in same_seller_rows:
         if row["title"] == x["title"]:
             _add(row, "same seller and title")
-        elif norm_title and _norm_repost_title(row["title"] or "") == norm_title:
+        elif norm_title and market.norm_repost_title(row["title"] or "") == norm_title:
             _add(row, "same seller, normalized title")
 
     cross_rows = db.execute(
@@ -572,7 +541,7 @@ def _find_reposts(
             _add(cand, "identical description, different seller")
         elif (
             norm_title
-            and _norm_repost_title(cand["title"] or "") == norm_title
+            and market.norm_repost_title(cand["title"] or "") == norm_title
             and x.get("price") not in (None, 0)
             and cand["price"] == x.get("price")
             and cand["city"] == x.get("city")
@@ -587,6 +556,8 @@ def offer_detail(
     offer_id: int,
     scenario: ResaleScenario | None = None,
     include_history: bool = False,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> OfferOut:
     db.execute("begin")
     plan = plan_row(db, plan_id)
@@ -595,7 +566,7 @@ def offer_detail(
         if config["mode"] != "resale":
             raise ValueError("Scenario requires a resale plan")
         config = {**config, **scenario.model_dump()}
-    x = next(pool(db, plan, offer_id), None)
+    x = next(pool(db, plan, offer_id, profile=profile), None)
     if not x:
         other_plans = [
             row[0]
@@ -619,19 +590,18 @@ def offer_detail(
     for h in history:
         h["body"] = json.loads(h["body"])
 
-    seller_total = db.execute(
-        "select count(*) from offers where json_extract(body,'$.seller_id')=? and id!=?",
-        (x["seller_id"], offer_id),
-    ).fetchone()[0]
-    seller = read(
+    same_seller_rows = read(
         """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
         where json_extract(body,'$.seller_id')=? and id!=?
-        order by last_seen desc, id desc limit ?""",
+        order by last_seen desc, id desc""",
         x["seller_id"],
         offer_id,
-        OFFER_LIST_LIMIT,
     )
-    repost_total, reposts = _find_reposts(db, plan_id, plan["revision"], offer_id, x)
+    seller_total = len(same_seller_rows)
+    seller = same_seller_rows[:OFFER_LIST_LIMIT]
+    repost_total, reposts = _find_reposts(
+        db, plan_id, plan["revision"], offer_id, x, same_seller_rows
+    )
 
     reviews_total = db.execute(
         "select count(*) from reviews where id=? and plan=?",
@@ -668,9 +638,14 @@ def offer_detail(
     )
     comparison = market.quote(
         x,
-        (item for item in pool(db, plan) if item["analysis"]["decision"] == "match"),
+        (
+            item
+            for item in pool(db, plan, profile=profile)
+            if item["analysis"]["decision"] == "match"
+        ),
         config,
         allow_unverified_scenario=scenario is not None,
+        profile=profile,
     )
     if len(comparison["examples"]) > OFFER_LIST_LIMIT:
         comparison["examples"] = comparison["examples"][:OFFER_LIST_LIMIT]
@@ -710,6 +685,8 @@ def offers_batch(
     plan_id: int,
     offer_ids: list[int],
     include_details: bool = True,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> OffersOut:
     unique_ids = list(dict.fromkeys(offer_ids))
     found: list[dict[str, Any]] = []
@@ -717,18 +694,21 @@ def offers_batch(
     db.execute("begin")
     plan = plan_row(db, plan_id)
     config = plan["config"]
-    matches = [
-        item for item in pool(db, plan) if item["analysis"]["decision"] == "match"
-    ]
+    scope_items = list(pool(db, plan, profile=profile))
+    by_id = {item["id"]: item for item in scope_items}
+    matches = [item for item in scope_items if item["analysis"]["decision"] == "match"]
+    out_of_scope_ids = [oid for oid in unique_ids if oid not in by_id]
+    if out_of_scope_ids:
+        for item in pool(db, plan, offer_ids=out_of_scope_ids, profile=profile):
+            by_id[item["id"]] = item
     for oid in unique_ids:
-        x = next(pool(db, plan, oid), None)
+        x = by_id.get(oid)
         if not x:
             missing.append(oid)
             continue
-        comparison = market.quote(x, matches, config)
+        comparison = market.quote(x, matches, config, profile=profile)
         if len(comparison["examples"]) > 3:
             comparison["examples"] = comparison["examples"][:3]
-        category = x.get("category")
         entry: dict[str, Any] = {
             "id": x["id"],
             "version": x["version"],
@@ -739,7 +719,7 @@ def offers_batch(
             "price_type": x.get("price_type"),
             "city": x["city"],
             "url": x["url"],
-            "category_id": category.get("id") if isinstance(category, dict) else None,
+            "category_id": offer_category_id(x),
             "photos_total": len(x.get("photos") or []),
             "review_state": x["review_state"],
             "in_scope": x["in_scope"],
@@ -770,6 +750,8 @@ def results_page(
     sort: str = "default",
     compact: bool = True,
     include_unpriced: bool = False,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> ResultsOut:
     request_filters = dict(
         group=group,
@@ -837,6 +819,7 @@ def results_page(
             category_id=category_id,
             exclude_arranged=exclude_arranged,
             sort=sort,
+            profile=profile,
         )
         data["page_size"] = page_size
         data["filters"] = request_filters
@@ -859,7 +842,7 @@ def results_page(
     data["cursor"] = f"{token}:{end}" if remaining_items > 0 else None
     if compact:
         if data["group"] == "pending":
-            data["items"] = [brief(card) for card in items]
+            data["items"] = [brief(card, profile=profile) for card in items]
         else:
             data["items"] = [
                 {

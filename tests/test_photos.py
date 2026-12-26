@@ -684,3 +684,43 @@ class OfferPhotosOrchestrationTest(unittest.TestCase):
                 self.assertEqual(cli_out["loaded_count"], 2)
                 self.assertNotIn(JPEG_B64, stdout.getvalue())
                 self.assertNotIn(PNG_B64, stdout.getvalue())
+
+    def test_photo_429_persists_retry_and_blocks_until_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            item = _listing(801, [_photo(1)])
+            fix = self._setup_fixture(tmp, [item], {})
+            with patch.dict(
+                os.environ, {"TABERNA_HOME": tmp, "TABERNA_FIXTURE": str(fix)}
+            ):
+                plan = api.plan(Config(goal="Sample", queries=["sample"]))
+                api.sync(plan["id"], budget=5)
+            with patch.dict(os.environ, {"TABERNA_HOME": tmp}, clear=False):
+                os.environ.pop("TABERNA_FIXTURE", None)
+                with (
+                    patch("taberna.source.time.time", return_value=1000.0),
+                    patch(
+                        "taberna.source._curl",
+                        return_value=(0, b"", 429, b"", b"120"),
+                    ) as mock_curl,
+                ):
+                    meta, imgs = photos.load_offer_photos(plan["id"], 801)
+                self.assertEqual(mock_curl.call_count, 1)
+                self.assertEqual(meta["loaded_count"], 0)
+                self.assertEqual(meta["error_count"], 1)
+                self.assertIn("429", meta["errors"][0]["error"])
+                self.assertEqual(imgs, [])
+                with (
+                    patch("taberna.photos.time.time", return_value=1050.0),
+                    patch("taberna.source._curl") as mock_curl_retry,
+                ):
+                    meta2, _ = photos.load_offer_photos(plan["id"], 801)
+                mock_curl_retry.assert_not_called()
+                self.assertEqual(meta2["error_count"], 1)
+                self.assertIn("Retry after", meta2["errors"][0]["error"])
+
+    def test_fixture_path_rejects_empty_string(self) -> None:
+        with (
+            patch.dict(os.environ, {"TABERNA_FIXTURE": ""}),
+            self.assertRaisesRegex(ValueError, "Empty TABERNA_FIXTURE"),
+        ):
+            source.fixture_path()
