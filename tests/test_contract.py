@@ -451,3 +451,224 @@ class ContractTest(unittest.TestCase):
                     server.call_tool("offer", {"plan_id": plan["id"], "offer_id": 4242})
                 )
         self.assertTrue(res)
+
+    def test_module_maps_and_skills_stay_in_sync_with_docs(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
+        arch_text = (root / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+
+        pkg_root = root / "src" / "taberna"
+        top_entries = [
+            p.name for p in sorted(pkg_root.glob("*.py")) if p.name != "__init__.py"
+        ] + [
+            f"{p.name}/"
+            for p in sorted(pkg_root.iterdir())
+            if p.is_dir() and (p / "__init__.py").is_file()
+        ]
+        for entry in top_entries:
+            with self.subTest(entry=entry):
+                self.assertIn(f"`{entry}`", agents_text)
+                self.assertIn(f"`{entry}`", arch_text)
+
+        market_modules = [
+            p.name
+            for p in sorted((pkg_root / "market").glob("*.py"))
+            if p.name != "__init__.py"
+        ]
+        for mod in market_modules:
+            with self.subTest(market_module=mod):
+                self.assertIn(f"`{mod}`", agents_text)
+                self.assertIn(f"`{mod}`", arch_text)
+
+        skills = [
+            p.parent.name
+            for p in sorted((root / ".agents" / "skills").glob("*/SKILL.md"))
+        ]
+        self.assertTrue(skills)
+        for skill in skills:
+            with self.subTest(skill=skill):
+                self.assertIn(skill, agents_text)
+
+    def test_test_fast_docs_match_makefile(self) -> None:
+        import re
+
+        root = Path(__file__).resolve().parents[1]
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        match = re.search(r"^test-fast:.*\n\t([^\n]+)", makefile, flags=re.M)
+        self.assertIsNotNone(match)
+        assert match is not None
+        modules = re.findall(r"tests/test_([a-z0-9_]+)\.py", match.group(1))
+        self.assertTrue(modules)
+
+        for doc_name in ("AGENTS.md", "CONTRIBUTING.md"):
+            doc_text = (root / doc_name).read_text(encoding="utf-8")
+            line_match = re.search(r"^make test-fast\b.*$", doc_text, flags=re.M)
+            self.assertIsNotNone(line_match, f"Missing make test-fast in {doc_name}")
+            assert line_match is not None
+            line = line_match.group(0)
+            for mod in modules:
+                with self.subTest(doc=doc_name, module=mod):
+                    self.assertIn(mod, line)
+
+    def test_mcp_stdio_contract_and_olx_edge_payloads(self) -> None:
+        import asyncio
+        import os
+        import tempfile
+
+        from mcp import Client
+        from mcp.shared.exceptions import MCPError
+
+        from scripts.client import response_text, server_parameters
+
+        fixture = {
+            "*": {
+                "0": {
+                    "data": [
+                        {
+                            "id": 5101,
+                            "title": "Процессор Ryzen 5 5600X",
+                            "description": "Рабочий, без ремонта, гарантия на проверку",
+                            "url": "https://www.olx.kz/d/obyavlenie/cpu-5101.html",
+                            "status": "active",
+                            "created_time": "2026-01-01T00:00:00+05:00",
+                            "location": {"city": {"id": 1, "name": "Алматы"}},
+                            "category": {"id": 458},
+                            "user": {"id": "seller-str-5101"},
+                            "photos": [
+                                {
+                                    "id": 7001,
+                                    "link": "https://ireland.apollo.olxcdn.com/v1/files/cpu5101/image;s={width}x{height}",
+                                    "width": 1200,
+                                    "height": 900,
+                                }
+                            ],
+                            "params": [
+                                {
+                                    "key": "price",
+                                    "value": {
+                                        "value": 55000,
+                                        "currency": "KZT",
+                                        "type": "price",
+                                    },
+                                },
+                                {
+                                    "key": "component_type",
+                                    "name": "Типы комплектующих",
+                                    "value": {"label": "Процессоры", "key": "cpu"},
+                                },
+                                {
+                                    "key": "installment",
+                                    "name": "В рассрочку",
+                                    "value": {"label": "Нет", "key": "no"},
+                                },
+                            ],
+                        },
+                        {
+                            "id": 5102,
+                            "title": "Процессор Ryzen 5 5600X обмен или продажа",
+                            "description": "Возможен обмен, торг",
+                            "url": "https://www.olx.kz/d/obyavlenie/cpu-5102.html",
+                            "status": "active",
+                            "created_time": "2026-01-02T00:00:00+05:00",
+                            "location": {"city": {"id": 1, "name": "Алматы"}},
+                            "category": {"id": 458},
+                            "user": {"id": 5102},
+                            "photos": [],
+                            "params": [
+                                {
+                                    "key": "price",
+                                    "value": {
+                                        "value": None,
+                                        "currency": "KZT",
+                                        "type": "exchange",
+                                    },
+                                }
+                            ],
+                        },
+                    ]
+                }
+            }
+        }
+
+        async def run_check() -> None:
+            async with Client(server_parameters(), raise_exceptions=False) as client:
+                tools = {t.name for t in (await client.list_tools()).tools}
+                self.assertEqual(tools, set(EXPECTED_TOOLS))
+                resources = {
+                    str(r.uri) for r in (await client.list_resources()).resources
+                }
+                self.assertIn("taberna://guide/workflows", resources)
+                templates = {
+                    t.uri_template
+                    for t in (await client.list_resource_templates()).resource_templates
+                }
+                self.assertEqual(
+                    templates,
+                    {"taberna://plan/{plan_id}", "taberna://status/{plan_id}"},
+                )
+                prompts = {p.name for p in (await client.list_prompts()).prompts}
+                self.assertEqual(
+                    prompts,
+                    {
+                        "search_personal",
+                        "evaluate_resale",
+                        "triage_queue",
+                        "check_updates",
+                    },
+                )
+
+                created = await client.call_tool(
+                    "plan",
+                    {
+                        "config": {
+                            "goal": "Процессор Ryzen 5 5600X",
+                            "queries": ["ryzen 5600x"],
+                        }
+                    },
+                )
+                self.assertFalse(created.is_error)
+                plan_id = json.loads(response_text(created))["id"]
+                synced = await client.call_tool(
+                    "sync", {"plan_id": plan_id, "budget": 5}
+                )
+                self.assertFalse(synced.is_error)
+
+                # UI label "Типы комплектующих" must not trigger unit="kit"
+                # and "В рассрочку: Нет" must not drop asking price.
+                cpu_res = await client.call_tool(
+                    "offer", {"plan_id": plan_id, "offer_id": 5101}
+                )
+                self.assertFalse(cpu_res.is_error)
+                cpu = json.loads(response_text(cpu_res))
+                self.assertEqual(cpu["offer"]["seller_id"], "seller-str-5101")
+                self.assertEqual(cpu["offer"]["price"], 55000)
+                self.assertEqual(len(cpu["offer"]["photos"]), 1)
+                self.assertNotEqual(cpu["offer"]["analysis"]["unit"], "kit")
+                self.assertNotEqual(cpu["offer"]["analysis"]["decision"], "exclude")
+
+                # Exchange-only listing must remain valid and inspectable without crash.
+                exch_res = await client.call_tool(
+                    "offer", {"plan_id": plan_id, "offer_id": 5102}
+                )
+                self.assertFalse(exch_res.is_error)
+                exch = json.loads(response_text(exch_res))
+                self.assertEqual(exch["offer"]["price_type"], "exchange")
+
+                # Actionable ToolError text must survive MCP stdio framing.
+                missing = await client.call_tool(
+                    "offer", {"plan_id": plan_id, "offer_id": 999999}
+                )
+                self.assertTrue(missing.is_error)
+                self.assertIn("Not found: offer 999999", response_text(missing))
+
+                with self.assertRaises(MCPError) as ctx:
+                    await client.read_resource("taberna://plan/999999")
+                self.assertIn("Not found", str(ctx.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fix = Path(tmp) / "input.json"
+            fix.write_text(json.dumps(fixture), encoding="utf-8")
+            with patch.dict(
+                os.environ, {"TABERNA_HOME": tmp, "TABERNA_FIXTURE": str(fix)}
+            ):
+                asyncio.run(run_check())

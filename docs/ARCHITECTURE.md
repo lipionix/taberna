@@ -40,6 +40,7 @@ flowchart LR
   - `pricing.py` — подбор сопоставимых аналогов за 90 дней по `rules.compare_keys` (или `model`), медиана, скидка и расчёт resale-сценария.
 - **`ops.py`** — фоновый `worker` (чередует `fresh` и `full`), `doctor`, `export`, `backup`, `restore`.
 - **`db.py`** — единственная точка подключения к SQLite, миграции `user_version`, блокировки `database.lock` (shared) и `collector.lock` (exclusive в `crawl.py`).
+- **`types.py`** — общие `TypedDict`-структуры внутренних записей (`PlanRow`, `RunState`, `AccessState`).
 
 ## Схема SQLite (v3)
 

@@ -5,29 +5,33 @@
 Нужны Linux, `uv` и Python 3.13 (версия зафиксирована в `.python-version`). Для живых запросов к OLX нужен системный `curl`; для тестов и демо используется `TABERNA_FIXTURE` без сети.
 
 ```bash
-uv sync --locked --python 3.13
+make setup
 ```
+
+Команда установит зависимости (`uv sync --locked`), подключит локальные git-хуки (`.githooks`) и проверит наличие `curl` и `shellcheck`.
 
 ## Структура проекта
 
 - `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 - `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
 - `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
-- `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), исторический аудит (`LIVE_AUDIT.md`) и бэклог false negatives (`FALSE_NEGATIVES_BACKLOG.md`).
+- `.agents/skills/` — проектные плейбуки для ИИ-агентов (Antigravity и Codex): `plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`.
+- `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), временные планы задач (`docs/plans/`) и архив закрытых аудитов (`docs/archive/`).
 
 ## Проверки
 
 Основные команды собраны в `Makefile`:
 
 ```bash
+make setup          # установить зависимости, включить .githooks и проверить curl/shellcheck
 make lock-check     # uv.lock согласован с pyproject.toml
 make docs-sync      # перегенерировать docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
 make docs-check     # проверить актуальность MCP-справочника и снапшота
-git config core.hooksPath .githooks  # опционально: запускать docs-check на pre-commit
+make mcp-smoke      # проверить свежий stdio-сервер MCP (версия, инструменты, ресурсы, ошибки)
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
-make test-fast      # Контракты, рынок, фото, пилот, очередь и сборка
+make test-fast      # Быстрая проверка (contract, market, photos, pilot, queue, release)
 make test           # pytest с покрытием (порог 90% с ветвями)
 make build          # сборка sdist и wheel через uv build --no-sources
 make smoke          # чистая установка wheel из sdist, CLI/MCP и backup/restore

@@ -59,7 +59,7 @@ jobs:
 
       - name: Lint shell scripts
         if: matrix.python-version == '3.13'
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh .githooks/pre-commit
 
       - name: Run tests with coverage
         run: |
