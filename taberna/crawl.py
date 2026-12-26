@@ -144,6 +144,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
             seg = r["segments"].setdefault(
                 key, dict(started=time.time(), requests=0, unique=0)
             )
+            seg.pop("reason", None)
             seg.update(requests=seg["requests"] + 1, state="pending")
             r["requests"] += 1
             try:
@@ -157,6 +158,12 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                         sort_by="created_at:desc",
                     )
                 )
+                if detail:
+                    db.execute(
+                        "update items set missing=coalesce(missing,?) where plan=? and id=?",
+                        (time.time(), p, detail),
+                    )
+                    db.commit()
                 page = fetch(db, params, detail)
                 db.execute("BEGIN IMMEDIATE")
                 live = plan_row(db, p)
@@ -178,6 +185,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                     if (
                         not r["todo"]
                         and r["mode"] == "full"
+                        and not plan["baseline"]
                         and all(
                             s["state"] == "observed" for s in r["segments"].values()
                         )
@@ -192,7 +200,16 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                             )
                         ]
                 db.execute("update plans set checked=? where id=?", (now, p))
-            except (Limited, OSError, ValueError, KeyError, TypeError, IndexError) as e:
+            except (
+                Limited,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                IndexError,
+                AttributeError,
+                OverflowError,
+            ) as e:
                 db.rollback()
                 r["todo"].insert(0, t)
                 r["error"] = (
