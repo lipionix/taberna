@@ -4,6 +4,7 @@ import json
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -355,3 +356,64 @@ class ContractTest(unittest.TestCase):
         self.assertIn("plan 1", str(p5.messages[0].content))
         p6 = asyncio.run(server.get_prompt("check_updates", {"plan_id": "1"}))
         self.assertIn("plan 1", str(p6.messages[0].content))
+
+    def test_offer_output_schema_accepts_olx_photo_dicts_and_str_seller_id(
+        self,
+    ) -> None:
+        import asyncio
+        import os
+        import tempfile
+
+        from taberna import api
+        from taberna.schemas import Config
+
+        fixture = {
+            "*": {
+                "0": {
+                    "data": [
+                        {
+                            "id": 4242,
+                            "title": "Sample item with photos",
+                            "description": "Working condition",
+                            "url": "https://www.olx.kz/d/obyavlenie/test-4242.html",
+                            "status": "active",
+                            "created_time": "2026-01-01T00:00:00+05:00",
+                            "location": {"city": {"id": 1, "name": "Almaty"}},
+                            "category": {"id": 458},
+                            "user": {"id": "seller-str-1"},
+                            "photos": [
+                                {
+                                    "id": 643242046,
+                                    "link": "https://ireland.apollo.olxcdn.com/v1/files/abc/image;s={width}x{height}",
+                                    "width": 1200,
+                                    "height": 1600,
+                                }
+                            ],
+                            "params": [
+                                {
+                                    "key": "price",
+                                    "value": {
+                                        "value": 15000,
+                                        "currency": "KZT",
+                                        "type": "price",
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        }
+        server = _build_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            fix = Path(tmp) / "input.json"
+            fix.write_text(json.dumps(fixture), encoding="utf-8")
+            with patch.dict(
+                os.environ, {"TABERNA_HOME": tmp, "TABERNA_FIXTURE": str(fix)}
+            ):
+                plan = api.plan(Config(goal="Photo schema test", queries=["sample"]))
+                api.sync(plan["id"], budget=5)
+                res = asyncio.run(
+                    server.call_tool("offer", {"plan_id": plan["id"], "offer_id": 4242})
+                )
+        self.assertTrue(res)

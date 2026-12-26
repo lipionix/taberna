@@ -250,6 +250,13 @@ class ComparisonInfo(TypedDict):
     ]
 
 
+class PhotoInfo(TypedDict):
+    id: Annotated[int | str | None, Field(description="OLX photo ID.")]
+    link: Annotated[str | None, Field(description="OLX photo URL template.")]
+    width: Annotated[int | None, Field(description="Photo width in pixels.")]
+    height: Annotated[int | None, Field(description="Photo height in pixels.")]
+
+
 class OfferSummary(TypedDict):
     id: Annotated[int, Field(description="OLX listing ID.")]
     version: Annotated[int, Field(description="Current stored version of the listing.")]
@@ -270,7 +277,7 @@ class OfferSummary(TypedDict):
         Annotated[dict[str, Any] | None, Field(description="OLX category metadata.")]
     ]
     seller_id: NotRequired[
-        Annotated[int | None, Field(description="OLX seller user ID.")]
+        Annotated[int | str | None, Field(description="OLX seller user ID.")]
     ]
     params: NotRequired[
         Annotated[list[dict[str, Any]], Field(description="Listing attribute pairs.")]
@@ -301,7 +308,9 @@ class OfferSummary(TypedDict):
     review_state: Annotated[
         str, Field(description="Host review state: current, stale, or unreviewed.")
     ]
-    photos: Annotated[list[str], Field(description="Photo URLs (capped to 20).")]
+    photos: Annotated[
+        list[PhotoInfo], Field(description="Photo metadata objects (capped to 20).")
+    ]
     analysis: Annotated[
         dict[str, Any],
         Field(

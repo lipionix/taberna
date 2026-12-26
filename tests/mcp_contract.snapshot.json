@@ -691,9 +691,9 @@
                 "description": "True/1 if missing from search and awaiting direct card check."
               },
               "photos": {
-                "description": "Photo URLs (capped to 20).",
+                "description": "Photo metadata objects (capped to 20).",
                 "items": {
-                  "type": "string"
+                  "$ref": "#/$defs/PhotoInfo"
                 },
                 "type": "array"
               },
@@ -727,6 +727,9 @@
                 "anyOf": [
                   {
                     "type": "integer"
+                  },
+                  {
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -780,6 +783,65 @@
               "analysis"
             ],
             "title": "OfferSummary",
+            "type": "object"
+          },
+          "PhotoInfo": {
+            "properties": {
+              "height": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Photo height in pixels."
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX photo ID."
+              },
+              "link": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX photo URL template."
+              },
+              "width": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Photo width in pixels."
+              }
+            },
+            "required": [
+              "id",
+              "link",
+              "width",
+              "height"
+            ],
+            "title": "PhotoInfo",
             "type": "object"
           }
         },
