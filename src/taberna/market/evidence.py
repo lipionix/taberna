@@ -69,7 +69,7 @@ KINDS = {
 _ACCESSORY = {
     "ram": r"\b(?:материнк\w*|материнск\w*\s+плат\w*|motherboard\w*|плат[аы]\s+системн\w*|аналық\s+плата\w*)\b",
     "shirt": r"\b(?:пуговиц\w*|вешалк\w*|ткань|fabric|shirt\s+buttons?|түйме\w*|мата)\b",
-    "camera": r"\b(?:чехол\w*|сумк\w*|об[ъь]ектив\w*|крышк\w*|зарядк\w*|адаптер\w*|переходник\w*|клетк\w*|кулер\w*|риг|rig|cage|cooler|adapter|lens|case|battery)\s+(?:для|к|for|на)\b|\b(?:об[ъь]ектив\w*|чехол|сумка|клетк\w*|кулер\w*|адаптер\w*|lens|camera case|қап|объективтер|playstation|ps[45]|плейстейшн|телевизор\w*|блок\w*\s+питания|зарядк\w*)\b",
+    "camera": r"\b(?:чехол\w*|сумк\w*|об[ъь]ектив\w*|крышк\w*|зарядк\w*|адаптер\w*|переходник\w*|клетк\w*|кулер\w*|риг|rig|cage|cooler|adapter|lens|case|battery)\s+(?:для|к|for|на)\b|\b(?:об[ъь]ектив\w*|чехол|сумка|клетк\w*|кулер\w*|адаптер\w*|lens|camera case|қап|объективтер)\b",
     "speakers": r"\b(?:стойк\w*|кронштейн\w*|кабел\w*|провод\w*|усилител\w*|speaker stands?|amplifier|cables?|күшейткіш\w*|сым\w*)\b",
 }
 NEGATIVE = r"\b(?:куплю|покупаю|ищу|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
@@ -265,49 +265,38 @@ def _extract_condition_and_identity(text: str, kind: str | None, add) -> str:
     for brand, pattern in _BRAND_PATTERNS.items():
         for m in re.finditer(pattern, text):
             add("brand", brand, m.group())
-    # Alphanumeric model identifiers are compared exactly.
-    sony_spans: list[tuple[int, int]] = []
-    if kind == "camera":
-        for canonical, pat in (
-            (
-                "A7 IV",
-                r"\b(?:[aа]\s*7\s*(?:m\s*4|mark\s*(?:iv|4)|марк\s*(?:iv|4)|iv|4)|ilce[\s-]*7m4)\b",
-            ),
-            (
-                "A7 III",
-                r"\b(?:[aа]\s*7\s*(?:m\s*3|mark\s*(?:iii|3)|марк\s*(?:iii|3)|iii|3)|ilce[\s-]*7m3)\b",
-            ),
-            (
-                "A7 II",
-                r"\b(?:[aа]\s*7\s*(?:m\s*2|mark\s*(?:ii|2)|марк\s*(?:ii|2)|ii|2)|ilce[\s-]*7m2)\b",
-            ),
-            (
-                "A7 V",
-                r"\b(?:[aа]\s*7\s*(?:m\s*5|mark\s*(?:v|5)|марк\s*(?:v|5)|v|5)|ilce[\s-]*7m5)\b",
-            ),
-        ):
-            for m in re.finditer(pat, text):
-                sony_spans.append(m.span())
-                add("model", canonical, m.group())
+    # Generic generation normalization (e.g. "A7 Mark 4", "R6 марк 2", "A7 M4")
+    # and alphanumeric model identifiers compared exactly.
+    _ROMAN = {"2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
+    model_spans: list[tuple[int, int]] = []
+    for m in re.finditer(
+        r"\b([a-zа-я])\s*(\d{1,2})\s*(?:mark|марк|m)\s*([2-6]|ii|iii|iv|vi|v)\b",
+        text,
+    ):
+        prefix = m[1].translate(_LOOKALIKES).upper()
+        gen = _ROMAN.get(m[3], m[3].upper())
+        model_spans.append(m.span())
+        add("model", f"{prefix}{m[2]} {gen}", m.group())
     for m in re.finditer(
         r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
         text,
     ):
-        if any(s <= m.start() and m.end() <= e for s, e in sony_spans):
+        if any(s <= m.start() and m.end() <= e for s, e in model_spans):
             continue
         token = m.group()
         if kind == "ram" and token in ("tm5", "anta777"):
             continue
-        if kind == "camera" and re.fullmatch(
-            r"f\d{1,2}|\d{2,3}p|s?log\d*|hlg\d*|fz\d{2,3}|fw\d{2}|nd\d{1,4}|p\d{2}|m[1-5]|\d{1,2}k|ilce|dg|dn",
+        if re.fullmatch(
+            r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v|w|p|k)|f\d{1,2}",
             token,
         ):
             continue
-        if not re.fullmatch(
-            r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v)",
+        if kind == "camera" and re.fullmatch(
+            r"s?log\d*|hlg\d*|fz\d{2,3}|fw\d{2}|nd\d{1,4}|ilce|dg|dn",
             token,
         ):
-            add("model", token.upper(), token)
+            continue
+        add("model", token.upper(), token)
     return text
 
 
@@ -324,7 +313,7 @@ def _extract_category_fields(text: str, add) -> None:
         for m in re.finditer(pattern, text):
             add("camera_type", value, m.group())
     for value, pattern in {
-        True: r"\b(?:с\s+об[ъь]ектив\w*|об[ъь]ектив\s+в\s+комплект\w*|with\s+(?:a\s+)?lens|kit\s+lens|объективпен)\b|\+\s*(?:sigma|tamron|sony\s+fe|fe\s+\d|gm\b|samyang|viltrox|zeiss|об[ъь]ектив\w*|lens|\d{2}\s*-\s*\d{2})",
+        True: r"\b(?:с\s+об[ъь]ектив\w*|об[ъь]ектив\w*\s+в\s+комплект\w*|(?:\d+|два|две|три)\s+об[ъь]ектив\w*|with\s+(?:a\s+)?lens|kit\s+lens|объективпен)\b|\+\s*(?:об[ъь]ектив\w*|lens|\w*\s*\d{2,3}\s*[-–—]\s*\d{2,3})",
         False: r"\b(?:без\s+об[ъь]ектив\w*|только\s+корпус|body\s+only|without\s+(?:a\s+)?lens|объективсіз|тушк[ау]|боди|body)(?!\s*(?:\+|с\s+об[ъь]ектив|with\s+lens))\b",
     }.items():
         for m in re.finditer(pattern, text):
@@ -381,13 +370,15 @@ _short_fields = lru_cache(maxsize=2048)(_fields)
 
 
 def _finalize_facts(kind: str | None, evidence: dict[str, list]) -> tuple[dict, bool]:
-    # Suppress bare "A7" when a specific Sony A7 generation is also extracted.
-    if kind == "camera" and "model" in evidence:
-        vals = {e["value"] for e in evidence["model"]}
-        if "A7" in vals and any(
-            isinstance(v, str) and v.startswith("A7 ") for v in vals
-        ):
-            evidence["model"] = [e for e in evidence["model"] if e["value"] != "A7"]
+    # Suppress a bare model prefix (e.g. "A7", "R6") when a more specific
+    # generation token (e.g. "A7 IV", "R6 II") is also present.
+    if "model" in evidence:
+        vals = [e["value"] for e in evidence["model"] if isinstance(e["value"], str)]
+        prefixes = {v.split()[0] for v in vals if " " in v}
+        if prefixes:
+            evidence["model"] = [
+                e for e in evidence["model"] if e["value"] not in prefixes
+            ]
     facts: dict = {"kind": kind or "generic"}
     conflict = False
     for key, entries in evidence.items():
@@ -468,13 +459,12 @@ _DEVICE = (
     r"\b(?:ноутбук\w*|ультрабук\w*|моноблок\w*|неттоп\w*|сервер|системн\w*\s+блок|"
     r"пк|компь?ютер\w*|сборка|мфу|принтер\w*|автосканер\w*|телефон\w*|смартфон\w*|планшет\w*|телевизор\w*|"
     r"macbook\w*|imac|mac\s+mini|iphone|redmi|poco|поко|realme|ideapad|thinkpad|"
-    r"matepad\w*|tab\s+s\d+|gpd\s+win|fortigate|"
     r"laptop|desktop|gaming\s+pc|жүйелік\s+блок)\b"
 )
 _COMPONENT = (
     r"\b(?:видеокарт\w*|процессор\w*|блок\w*\s+питания|адаптер\w*|кабел\w*|"
     r"кулер\w*|корпус\w*|вентилятор\w*|клавиатур\w*|зарядк\w*|радиатор\w*|"
-    r"райзер\w*|сетев\w*\s+карт\w*|tp-link|fortigate|msata|nvme|m\.?2|xeon|x99|"
+    r"райзер\w*|сетев\w*\s+карт\w*|msata|nvme|m\.?2|xeon|"
     r"sas|ssd|hdd|бесперебойн\w*|ups|охлаждение|rtx\s*\d+\w*|жестк\w*\s+диск\w*|geforce|ryzen|core\s+i[3579]|i[3579]-\d+\w*)\b"
 )
 _MODULE = r"\b(?:планк\w*|модул\w*\s+памят\w*|(?:so[\s-]*|lr|r|u)?dimm|pc[345]-\d+)\b"
@@ -492,7 +482,7 @@ def other_product(title: str, text: str) -> str | None:
     prefix = title[: memory.start()] if memory else title
     system = contains(
         prefix,
-        r"\b(?:i[3579][ -]?\d{4,5}\w*|1[0-4]\d{3}[kf]{1,2}|z[4567]90|b[4567]60|x[79]9|core\s+i\d|ryzen|xeon|rtx\s*\d*|gtx\s*\d*|экран|комп|intel|samsung\s+(?:tab|galaxy|a\s?\d+)|самсунг\s+а\s?\d+|honor|iqoo|zte|matepad\w*|gpd\s+win)\b",
+        r"\b(?:i[3579][ -]?\d{4,5}\w*|core\s+i\d|ryzen|xeon|rtx\s*\d*|gtx\s*\d*|экран|комп|intel|samsung\s+(?:tab|galaxy|a\s?\d+)|самсунг\s+а\s?\d+|honor|iqoo|zte)\b",
     )
     if (
         memory
