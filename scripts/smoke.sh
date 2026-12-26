@@ -15,7 +15,7 @@ export TABERNA_HOME="$root/store" TABERNA_FIXTURE="$root/offers.json"
 uv sync --locked --no-dev --python 3.13 --offline
 bin="$root/.venv/bin"
 "$bin/python" -c 'import json; from tests.sample import sample; print(json.dumps(sample()))' >"$TABERNA_FIXTURE"
-"$bin/python" -m unittest tests.test_search.Search.test_stdio
+"$bin/python" -m unittest tests.test_search.Search.test_stdio tests.test_acceptance
 "$bin/taberna" plan '{"config":{"goal":"ОЗУ","queries":["жедел жад"]}}' >/dev/null
 "$bin/taberna" watch '{"plan_id":1,"action":"start"}' >/dev/null
 scripts/service.sh >"$root/$unit"

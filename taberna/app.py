@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 from pydantic import validate_call
@@ -55,7 +56,7 @@ def main():
 
             result = command(args.action, args.args)
         print(dump(result))
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, sqlite3.Error, OverflowError) as e:
         print(dump({"error": str(e)}), file=sys.stderr)
         sys.exit(1)
 

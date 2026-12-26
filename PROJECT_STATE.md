@@ -2,12 +2,17 @@
 - Python 3.13, uv.lock, Pydantic, MCP SDK stdio, SQLite WAL + FTS5, Linux systemd user.
 - Установка через uv sync --locked --python 3.13. Точка входа .venv/bin/taberna из taberna.app.
 - API CLI и MCP общий. Модель клиента отвечает за смысловой разбор. Worker независим от клиента.
-- Быстрая проверка — uv run python -m unittest tests.test_market tests.test_pilot.
+- Быстрая проверка — uv run python -m unittest tests.test_market tests.test_pilot tests.test_release.
 - Полная — uv run python -m unittest discover -q и scripts/smoke.sh (кэш uv и systemd --user).
 - Стиль — uv run ruff check taberna scripts tests и uv run ruff format --check taberna scripts tests.
 - TABERNA_HOME задаёт каталог базы. TABERNA_FIXTURE обязателен для автономных тестов без OLX.
+- Проверка Ф1–Ф6 через SDK stdio с подготовленными ответами — uv run python -m unittest tests.test_acceptance.
+- База v2. До первого открытия v1 сделать backup старой версией. Миграция определяет scope по поисковым hits.
+- Текущая выдача требует items.scope = plans.revision. История доступна через offer. pending_detail исключает лот из аналогов.
+- После начальной сводки worker чередует свежие страницы и полный обход. run.unfinished_full содержит ID незавершённого полного прохода.
 - Хранить версии и привязку решения к revision/version. События уникальны по плану, ID, версии и типу.
 - Не считать цены сделками, отсутствие в поиске продажей, завершение очереди полным охватом.
 - Для сети системный curl, путь в doctor. ranked дополняет свежие запросы сортировкой по релевантности.
-- Пройдены локальные Ф1–Ф6 и короткий живой проход A/B. Главный пробел — шум check, затем задержка и решение покупателя.
+- Стадия пилота. Локальные Ф1–Ф6 пройдены. На снимке A/B 302 из 367 требуют проверки. alert_checks=false снижает полноту сигналов.
+- До релиза нужны независимая оценка отбора, замеры задержки на повторных опросах и проверка пользы с покупателем.
 - Длительный доступ не подтверждён. Не обходить ограничения. Результаты в ACCEPTANCE.md, план в PILOT.md.

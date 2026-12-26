@@ -1,8 +1,8 @@
 """Replay one paired DDR4 window through local alerts without network access."""
 
+import argparse
 import json
 import os
-import sys
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +12,7 @@ from scripts.measure import measure
 from taberna import api
 
 
-def replay(pages):
+def replay(pages, *, alert_checks=True):
     with (
         TemporaryDirectory() as root,
         patch.dict(
@@ -22,6 +22,7 @@ def replay(pages):
         fixture = Path(os.environ["TABERNA_FIXTURE"])
         cfg = api.Config(
             goal="ОЗУ DDR4",
+            alert_checks=alert_checks,
             mode="resale",
             queries=["ddr4", "оперативная память", "жедел жад"],
             categories=[458],
@@ -62,5 +63,15 @@ def replay(pages):
 
 
 if __name__ == "__main__":
-    with open(sys.argv[1]) as stream:
-        print(json.dumps(replay(list(map(json.loads, stream)))))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sample")
+    parser.add_argument("--matches-only", action="store_true")
+    args = parser.parse_args()
+    with open(args.sample) as stream:
+        print(
+            json.dumps(
+                replay(
+                    list(map(json.loads, stream)), alert_checks=not args.matches_only
+                )
+            )
+        )

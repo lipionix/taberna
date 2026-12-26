@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .crawl import status, sync
-from .db import connect, emit, home, lock
+from .db import SCHEMA, connect, emit, home, lock
 
 
 def tick(restart=False):
@@ -20,7 +20,11 @@ def tick(restart=False):
         with connect() as db:
             info = status(db, p)
             row = info["plan"]
+            if row["state"] != "active":
+                continue
             run = info["run"] or {}
+            if run.get("revision") != row["revision"]:
+                run = {}
             cfg = row["config"]
             last = row["checked"]
             now = time.time()
@@ -54,7 +58,18 @@ def tick(restart=False):
                         },
                     )
                     db.commit()
-            if incomplete:
+            if run.get("unfinished_full") and not row["baseline"]:
+                # Interleave fresh polls with long reconciliations, always giving
+                # the full pass at least one batch between fresh runs.
+                latest = db.execute(
+                    """select max(started) from runs where plan=? and revision=?""",
+                    (p, row["revision"]),
+                ).fetchone()[0]
+                if run["mode"] == "full" and (gap or now - latest >= cfg["interval"]):
+                    mode = "fresh"
+                else:
+                    mode = "resume"
+            elif incomplete:
                 mode = "resume"
             elif gap or not row["full"] or now - row["full"] >= cfg["full_interval"]:
                 mode = "full"
@@ -64,7 +79,10 @@ def tick(restart=False):
                 continue
             try:
                 state = sync(db, p, 8, mode, worker=True)
-                if state["run"]["error"] not in ("request budget", None):
+                if state["run"] and state["run"]["error"] not in (
+                    "request budget",
+                    None,
+                ):
                     print(f"plan {p}: incomplete; inspect status", file=sys.stderr)
             except ValueError as e:
                 if not str(e).startswith("Busy:"):
@@ -83,14 +101,28 @@ TABLES = "plans offers history updates items reviews runs hits events".split()
 
 
 def checked(db):
-    if (
-        db.execute("pragma quick_check").fetchone()[0] != "ok"
-        or db.execute("pragma user_version").fetchone()[0] != 1
-    ):
+    if db.execute("pragma quick_check").fetchone()[0] != "ok" or db.execute(
+        "pragma user_version"
+    ).fetchone()[0] not in (1, 2):
         raise ValueError("Invalid backup")
-    for name in [*TABLES, "search", "views", "settings"]:
-        db.execute(f"select * from {name} limit 0")
-    db.execute("select version,first_seen,body from offers limit 0")
+    version = db.execute("pragma user_version").fetchone()[0]
+    with closing(sqlite3.connect(":memory:")) as expected:
+        expected.executescript(SCHEMA)
+        for name in [*TABLES, "search", "views", "settings"]:
+            columns = list(expected.execute(f"pragma table_info({name})"))
+            if version == 1 and name == "items":
+                columns = [col for col in columns if col[1] != "scope"]
+            if [
+                tuple(row) for row in db.execute(f"pragma table_info({name})")
+            ] != columns:
+                raise ValueError(f"Invalid backup schema: {name}")
+        for (name,) in expected.execute(
+            "select name from sqlite_master where type='index' and sql is not null"
+        ):
+            if not db.execute(
+                "select 1 from sqlite_master where type='index' and name=?", (name,)
+            ).fetchone():
+                raise ValueError(f"Missing index: {name}")
 
 
 def command(action, arg):

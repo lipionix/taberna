@@ -6,7 +6,7 @@ from .db import dump, emit, lock, one, plan_row, save
 from .source import Limited, fetch
 
 
-def scopes(config):
+def _scopes(config):
     for city in [1, None] if config["other_cities"] else [1]:
         base = {"city_id": city} if city else {}
         ranked = config.get("ranked", [])
@@ -20,6 +20,15 @@ def scopes(config):
                 yield dict(base, **filters, sort_by="relevance:desc")
             if i < len(config["categories"]):
                 yield dict(base, category_id=config["categories"][i])
+
+
+def scopes(config):
+    seen = set()
+    for filters in _scopes(config):
+        key = urlencode(filters)
+        if key not in seen:
+            seen.add(key)
+            yield filters
 
 
 def split(filters):
@@ -40,24 +49,53 @@ def task(filters):
     return dict(filters=filters, offset=0, pages=0, stalled=0)
 
 
+def new_run(db, plan, mode):
+    todo = [task(f) for f in scopes(plan["config"])]
+    return db.execute(
+        "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
+        (plan["id"], plan["revision"], time.time(), mode, dump(todo)),
+    ).lastrowid
+
+
+def unfinished_full(db, plan):
+    row = db.execute(
+        """select id,todo from runs where plan=? and revision=? and mode='full'
+        order by id desc limit 1""",
+        (plan["id"], plan["revision"]),
+    ).fetchone()
+    return row["id"] if row and row["todo"] != "[]" else None
+
+
 def status(db, p, run=None):
     plan = plan_row(db, p)
     row = db.execute(
-        "select * from runs where plan=? and (? is null or id=?) order by id desc limit 1",
-        (p, run, run),
+        """select * from runs where plan=? and ((? is null and revision=?) or id=?)
+        order by coalesce(ended,started) desc, id desc limit 1""",
+        (p, run, plan["revision"], run),
     ).fetchone()
     if not row:
         return dict(
             plan=plan, run=None, access=dict(db.execute("select * from settings"))
         )
     r = dict(row)
+    r["unfinished_full"] = unfinished_full(db, plan)
     for key in ("segments", "todo"):
         r[key] = json.loads(r[key])
     r["unique"] = db.execute(
         "select count(distinct id) from hits where run=?", (r["id"],)
     ).fetchone()[0]
-    r["gaps"] = [k for k, s in r["segments"].items() if s["state"] != "observed"]
+    r["gaps"] = [
+        k for k, s in r["segments"].items() if s["state"] not in ("observed", "split")
+    ]
+    for item in r["todo"]:
+        key = task_key(item)
+        if key not in r["segments"]:
+            r["gaps"].append(key)
     return dict(plan=plan, run=r, access=dict(db.execute("select * from settings")))
+
+
+def task_key(t):
+    return "detail/" + str(t["detail"]) if "detail" in t else urlencode(t["filters"])
 
 
 def advance(db, p, r, t, page, seg, now):
@@ -71,12 +109,10 @@ def advance(db, p, r, t, page, seg, now):
     count = db.execute(
         "select count(*) from hits where run=? and segment=?", (r["id"], key)
     ).fetchone()[0]
-    t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
-    t["pages"] += 1
-    seg.update(unique=count, last=now)
     meta = page.get("metadata") or {}
     total = meta.get("visible_total_count") or meta.get("total_elements") or 0
-    seg["reported"] = max(seg.get("reported", 0), total)
+    if type(total) is not int or total < 0:
+        raise ValueError("Invalid count")
     link = ((page.get("links") or {}).get("next") or {}).get("href")
     offset = t["offset"]
     organic = (meta.get("source") or {}).get("organic")
@@ -84,6 +120,9 @@ def advance(db, p, r, t, page, seg, now):
     next_offset = (
         int(parse_qs(urlsplit(link).query)["offset"][0]) if link else offset + step
     )
+    t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
+    t["pages"] += 1
+    seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
     if not rows and not link and count >= seg["reported"]:
         seg["state"] = "observed"
     elif next_offset <= offset or t["stalled"] >= 2 or next_offset > 1000:
@@ -110,6 +149,12 @@ def check_detail(db, p, r, i, page, now):
         current = one(db, "select * from offers where id=?", i)
         raw = json.loads(current["body"])
         raw.update(status="unavailable", user={"id": raw["seller_id"]})
+        times = db.execute(
+            "select refresh,push from updates where id=? order by rowid desc limit 1",
+            (i,),
+        ).fetchone()
+        if times:
+            raw.update(last_refresh_time=times[0], pushup_time=times[1])
     else:
         raw = page["data"]
     if raw["id"] != i:
@@ -121,10 +166,28 @@ def check_detail(db, p, r, i, page, now):
 def sync(db, p, budget=8, mode="resume", worker=False):
     with lock("collector.lock"):
         plan = plan_row(db, p)
+        if worker and plan["state"] != "active":
+            return status(db, p)
         if plan["state"] == "deleted":
             raise ValueError("Deleted plan")
-        cfg = plan["config"]
         previous = status(db, p)["run"]
+        if (
+            mode == "resume"
+            and previous
+            and previous["unfinished_full"]
+            and (
+                not previous["todo"]
+                or (
+                    worker
+                    and previous["mode"] == "fresh"
+                    and previous["error"] not in (None, "request budget")
+                    and all(
+                        task_key(t) in previous["segments"] for t in previous["todo"]
+                    )
+                )
+            )
+        ):
+            previous = status(db, p, previous["unfinished_full"])["run"]
         if (
             mode == "resume"
             and previous
@@ -135,21 +198,17 @@ def sync(db, p, budget=8, mode="resume", worker=False):
             r = previous
         else:
             mode = "full" if mode == "resume" or plan["baseline"] else mode
-            todo = [task(f) for f in scopes(cfg)]
-            rid = db.execute(
-                "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
-                (p, plan["revision"], time.time(), mode, dump(todo)),
-            ).lastrowid
+            rid = new_run(db, plan, mode)
             db.commit()
             r = status(db, p, rid)["run"]
         rid = r["id"]
         r["error"] = None
-        for _ in range(budget):
+        for attempt in range(budget):
             if not r["todo"]:
                 break
             t = r["todo"].pop(0)
             detail = t.get("detail")
-            key = "detail/" + str(detail) if detail else urlencode(t["filters"])
+            key = task_key(t)
             seg = r["segments"].setdefault(
                 key, dict(started=time.time(), requests=0, unique=0)
             )
@@ -167,17 +226,12 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                         sort_by=t["filters"].get("sort_by", "created_at:desc"),
                     )
                 )
-                if detail:
-                    db.execute(
-                        "update items set missing=coalesce(missing,?) where plan=? and id=?",
-                        (time.time(), p, detail),
-                    )
-                    db.commit()
                 page = fetch(db, params, detail)
                 db.execute("BEGIN IMMEDIATE")
                 live = plan_row(db, p)
                 if (
                     live["revision"] != plan["revision"]
+                    or (unfinished_full(db, live) or 0) > rid
                     or live["state"] == "deleted"
                     or (worker and live["state"] != "active")
                 ):
@@ -194,20 +248,24 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                     if (
                         not r["todo"]
                         and r["mode"] == "full"
-                        and not plan["baseline"]
                         and all(
-                            s["state"] == "observed" for s in r["segments"].values()
+                            s["state"] in ("observed", "split")
+                            for s in r["segments"].values()
                         )
                     ):
                         r["todo"] = [
                             dict(detail=x[0])
                             for x in db.execute(
                                 """select items.id from items join offers using(id)
-                            where plan=? and json_extract(body,'$.status') is not 'unavailable'
+                            where plan=? and scope=? and items.last_seen <= ? and json_extract(body,'$.status') is not 'unavailable'
                             and not exists(select 1 from hits where run=? and hits.id=items.id)""",
-                                (p, rid),
+                                (p, plan["revision"], r["started"], rid),
                             )
                         ]
+                        db.executemany(
+                            "update items set missing=? where plan=? and id=?",
+                            ((now, p, job["detail"]) for job in r["todo"]),
+                        )
                 db.execute("update plans set checked=? where id=?", (now, p))
             except (
                 Limited,
@@ -220,13 +278,19 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                 OverflowError,
             ) as e:
                 db.rollback()
-                r["todo"].insert(0, t)
+                # A single broken segment must not starve every other query.
+                if isinstance(e, Limited):
+                    r["todo"].insert(0, t)
+                else:
+                    r["todo"].append(t)
                 r["error"] = (
                     str(e)
                     if isinstance(e, (Limited, OSError))
                     else "Invalid OLX response: " + type(e).__name__
                 )
                 seg.update(state="error", last=time.time(), reason=r["error"])
+            if r["todo"] and not r["error"] and attempt == budget - 1:
+                r["error"] = "request budget"
             db.execute(
                 "update runs set requests=?,todo=?,segments=?,error=?,ended=? where id=?",
                 (
@@ -238,30 +302,27 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                     rid,
                 ),
             )
+            if not r["todo"]:
+                # Commit the final page, baseline transition and summary together.
+                current = plan_row(db, p)
+                if r["mode"] == "full" and current["revision"] == plan["revision"]:
+                    if current["baseline"] and current["state"] == "active":
+                        emit(
+                            db,
+                            p,
+                            "summary",
+                            dict(
+                                run=rid,
+                                unique=status(db, p, rid)["run"]["unique"],
+                                open="results",
+                            ),
+                        )
+                    if current["state"] in ("once", "active"):
+                        db.execute(
+                            "update plans set full=?,baseline=0 where id=?",
+                            (time.time(), p),
+                        )
             db.commit()
             if r["error"]:
                 break
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            if r["todo"]:
-                error = r["error"] or "request budget"
-                db.execute("update runs set error=? where id=?", (error, rid))
-            elif (
-                r["mode"] == "full" and plan_row(db, p)["revision"] == plan["revision"]
-            ):
-                current = plan_row(db, p)
-                if current["baseline"] and current["state"] == "active":
-                    emit(
-                        db,
-                        p,
-                        "summary",
-                        dict(
-                            run=rid,
-                            unique=status(db, p, rid)["run"]["unique"],
-                            open="results",
-                        ),
-                    )
-                db.execute(
-                    "update plans set full=?,baseline=0 where id=?", (time.time(), p)
-                )
         return status(db, p, rid)

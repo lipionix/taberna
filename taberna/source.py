@@ -59,18 +59,25 @@ def fetch(db, params, detail=None):
     )
     body, status, content_type, retry_bytes = response.stdout.rsplit(b"\n", 3)
     code = int(status)
-    if code in (401, 403, 451) or 300 <= code < 400:
+    unexpected = (
+        code == 200
+        and not response.returncode
+        and content_type.split(b";")[0].strip().lower() != b"application/json"
+    )
+    if code in (401, 403, 451) or 300 <= code < 400 or unexpected:
         db.execute("insert or replace into settings values('blocked',1)")
         db.commit()
+        if unexpected:
+            raise Limited("Unexpected response; verify access")
         raise Limited(f"Access stopped: HTTP {code}")
     if code == 429:
         retry = retry_bytes.decode("ascii", "replace")
         try:
             deadline = time.time() + int(retry)
-        except ValueError:
+        except (ValueError, OverflowError):
             try:
                 deadline = parsedate_to_datetime(retry).timestamp()
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError, OSError):
                 deadline = time.time() + 300
         deadline = max(time.time() + 60, deadline)
         db.execute("insert or replace into settings values('retry',?)", (deadline,))
@@ -82,6 +89,7 @@ def fetch(db, params, detail=None):
         return {"data": None}
     if code != 200:
         raise OSError(f"HTTP {code}")
-    if content_type.split(b";")[0].strip().lower() != b"application/json":
-        raise Limited("Unexpected response; verify access")
-    return json.loads(body)
+    page = json.loads(body)
+    if detail and not isinstance(page.get("data"), dict):
+        raise ValueError("Invalid offer detail")
+    return page

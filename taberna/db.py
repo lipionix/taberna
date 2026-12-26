@@ -17,7 +17,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(content);
 CREATE TABLE IF NOT EXISTS updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
 CREATE INDEX IF NOT EXISTS update_id ON updates(id);
 CREATE TABLE IF NOT EXISTS items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
- favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,PRIMARY KEY(plan,id));
+ favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,scope INTEGER,PRIMARY KEY(plan,id));
 CREATE TABLE IF NOT EXISTS reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
  PRIMARY KEY(plan,id,revision,version));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,
 CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
 CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 """
 
 
@@ -67,7 +67,16 @@ def connect():
         version = db.execute("pragma user_version").fetchone()[0]
         if not version:
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
-        elif version != 1:
+        elif version == 1:
+            with db:
+                db.execute("begin immediate")
+                if db.execute("pragma user_version").fetchone()[0] == 1:
+                    db.execute("alter table items add column scope integer")
+                    db.execute("""update items set scope=(
+                        select max(r.revision) from hits h join runs r on r.id=h.run
+                        where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
+                    db.execute("pragma user_version=2")
+        elif version != 2:
             raise ValueError("Unsupported database version")
         with db:
             yield db
@@ -95,7 +104,7 @@ def emit(db, p, kind, data, i=None, v=None):
 
 def normalize(raw):
     i = raw["id"]
-    if type(i) is not int or i <= 0:
+    if type(i) is not int or not 0 < i < 2**63:
         raise ValueError("Invalid ID")
     fields = "id title description url status category created_time offer_type"
     obj = {k: raw.get(k) for k in fields.split()}
@@ -120,10 +129,17 @@ def normalize(raw):
             raise ValueError("Invalid listing field")
     if obj["seller_id"] is not None and type(obj["seller_id"]) not in (int, str):
         raise ValueError("Invalid seller")
+    for key in ("last_refresh_time", "pushup_time"):
+        if raw.get(key) is not None and not isinstance(raw[key], str):
+            raise ValueError("Invalid listing timestamp")
+    if obj["city_id"] is not None and type(obj["city_id"]) is not int:
+        raise ValueError("Invalid city")
     params = sorted(raw.get("params") or [], key=lambda x: x["key"])
     price = next((a["value"] for a in params if a["key"] == "price"), None) or {}
     amount = price.get("value")
-    if amount is not None and type(amount) not in (float, int):
+    if amount is not None and (
+        type(amount) not in (float, int) or not 0 <= amount < float("inf")
+    ):
         raise ValueError("Invalid price")
     obj.update(
         params=params,
@@ -161,20 +177,30 @@ def save(db, p, raw, run, source, seen):
     if not prev or tuple(prev) != times:
         db.execute("insert into updates values(?,?,?,?)", (i, seen, *times))
     db.execute("insert or ignore into hits values(?,?,?,?)", (run, i, source, seen))
+    revision = db.execute("select revision from plans where id=?", (p,)).fetchone()[0]
     new = db.execute(
-        "insert or ignore into items(plan,id,first_seen,last_seen) values(?,?,?,?)",
-        (p, i, seen, seen),
+        "insert or ignore into items(plan,id,first_seen,last_seen,scope) values(?,?,?,?,?)",
+        (p, i, seen, seen, revision),
     ).rowcount
+    if not new:
+        new = db.execute(
+            "update items set scope=? where plan=? and id=? and scope is not ?",
+            (revision, p, i, revision),
+        ).rowcount
     db.execute(
         "update items set last_seen=?,missing=NULL where plan=? and id=?", (seen, p, i)
     )
     if not changed and not new:
         return
-    from .market import assess
+    from .market import UNAVAILABLE, apply_location, assess, market_price
+
+    if obj["status"] in UNAVAILABLE:
+        return
 
     for row in db.execute(
-        """select plans.id,config from plans join items on plans.id=items.plan
-            where items.id=? and state='active' and not baseline and not hidden""",
+        """select plans.id,config,exists(select 1 from reviews where reviews.plan=plans.id and reviews.id=items.id) reviewed
+            from plans join items on plans.id=items.plan
+            where items.id=? and scope=plans.revision and state='active' and not baseline and not hidden""",
         (i,),
     ):
         pid = row["id"]
@@ -182,14 +208,20 @@ def save(db, p, raw, run, source, seen):
         if not first and not changed:
             continue
         config = json.loads(row["config"])
-        if config["mode"] == "resale" and obj["city_id"] != 1:
-            continue
         a = assess(dict(obj, first_seen=seen, last_seen=seen, version=v), config)
+        if row["reviewed"] and changed:
+            a.update(
+                decision="check",
+                reason="Карточка изменилась",
+                question="Повторно проверить характеристики",
+            )
+        apply_location(a, obj, config)
+        if a["decision"] == "check" and not config.get("alert_checks", True):
+            continue
         previous = before.get("price")
         drop = (
-            previous
-            and obj["price"]
-            and before["currency"] == obj["currency"]
+            market_price(before) is not None
+            and market_price(obj) is not None
             and obj["price"] < previous
         )
         kind = "new" if first else "drop" if drop else "edit"
@@ -206,6 +238,7 @@ def save(db, p, raw, run, source, seen):
                 old_price=None if first else previous,
                 price=obj["price"],
                 currency=obj["currency"],
+                decision=a["decision"],
                 reason=a["reason"],
                 question=a["question"],
                 seen=seen,

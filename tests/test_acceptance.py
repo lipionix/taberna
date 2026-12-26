@@ -1,0 +1,142 @@
+"""Offline acceptance through the public MCP protocol and standalone worker."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+
+from mcp import Client, StdioServerParameters
+
+from .sample import Case
+
+
+class Acceptance(Case):
+    def test_user_flow(self):
+        os.environ["TABERNA_FIXTURE"] = str(self.path.parent / "input.json")
+        asyncio.run(self.flow())
+
+    def stage(self, name):
+        subprocess.run(
+            [sys.executable, "-m", "scripts.scenario", name, str(self.path.parent)],
+            check=True,
+            timeout=10,
+        )
+
+    def monitor(self, *names):
+        for name in names:
+            self.stage(name)
+            subprocess.run(
+                [sys.executable, "-m", "taberna.app", "worker", "once"],
+                check=True,
+                timeout=15,
+                capture_output=True,
+            )
+
+    async def flow(self):
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "taberna.app", "mcp"],
+            env={k: v for k, v in os.environ.items() if k.startswith("TABERNA_")},
+        )
+
+        async def call(name, **args):
+            if name != "plan":
+                args.setdefault("plan_id", 1)
+            result = await client.call_tool(name, args)
+            return json.loads(result.content[0].text)
+
+        self.stage("base")
+        async with Client(server, raise_exceptions=True) as client:
+            plan = await call(
+                "plan",
+                config=dict(
+                    goal="ОЗУ 2×16 ГБ",
+                    mode="resale",
+                    queries=["жедел жад"],
+                    categories=[458],
+                ),
+            )
+            self.assertEqual(plan["state"], "once")
+            self.assertFalse((await call("sync"))["run"]["todo"])
+            cards = (await call("results", group="match"))["items"]
+            self.assertEqual({c["id"] for c in cards}, {814, 815, 816, 817})
+            item = await call("offer", offer_id=814)
+            self.assertTrue(item["offer"]["url"])
+            self.assertEqual(item["offer"]["price"], 15000)
+            q = item["comparison"]
+            self.assertEqual(
+                (q["count"], q["median"], q["discount_pct"], q["profit"]),
+                (3, 20000, 25, None),
+            )
+            a = (await call("offer", offer_id=821))["offer"]["analysis"]
+            self.assertEqual(
+                {e["value"] for e in a["evidence"]["ddr"]}, {"DDR4", "DDR5"}
+            )
+            self.assertTrue(a["question"])
+            await call("review", offer_id=821, version=1, revision=1, **a)
+            await call("mark", offer_id=821, note="тест", favorite=True)
+            await call("watch", action="start")
+
+        self.monitor("base", "new", "drop", "drop")
+        async with Client(server, raise_exceptions=True) as client:
+            events = (await call("events"))["events"]
+            self.assertEqual(
+                [e["kind"] for e in events if e["kind"] != "gap"],
+                ["summary", "new", "drop"],
+            )
+            self.assertIn("gap", [e["kind"] for e in events])
+            drop = next(e for e in events if e["kind"] == "drop")
+            self.assertEqual(
+                (drop["id"], drop["payload"]["old_price"], drop["payload"]["price"]),
+                (961, 16000, 12000),
+            )
+            await call("watch", action="pause")
+
+        self.monitor("stop")
+        async with Client(server, raise_exceptions=True) as client:
+            self.assertEqual((await call("events"))["events"], events)
+            self.stage("broken")
+            run = (await call("sync", mode="full"))["run"]
+            local = await call("results")
+            self.assertTrue(local["checked"] and local["total"] and local["gaps"])
+            self.assertEqual(local["error"], "disconnected")
+            self.stage("restored")
+            done = (await call("sync"))["run"]
+            self.assertEqual(done["id"], run["id"])
+            self.assertFalse(done["todo"])
+            self.assertEqual((await call("offer", offer_id=972))["offer"]["id"], 972)
+            saved = (await call("offer", offer_id=821))["offer"]
+            self.assertEqual(
+                (saved["note"], saved["favorite"], saved["review_state"]),
+                ("тест", 1, "current"),
+            )
+            history = (await call("offer", offer_id=961))["history"]
+            self.assertEqual([h["body"]["price"] for h in history[:2]], [16000, 12000])
+
+            self.stage("general")
+            for goal, oid, key, expected in [
+                ("Рубашка Levis", 200, "size", "L"),
+                ("Камера Sony A7 IV", 206, "lens", True),
+                ("Колонки", 203, "speaker_count", 2),
+                ("Кофемолка Bosch T14", 205, "model", "T14"),
+            ]:
+                plan = await call(
+                    "plan",
+                    replace=1,
+                    config=dict(goal=goal, queries=[goal], other_cities=oid == 206),
+                )
+                self.assertEqual(plan["config"]["mode"], "personal")
+                self.assertEqual((await call("results"))["total"], 0)
+                await call("sync")
+                item = await call("offer", offer_id=oid)
+                a = item["offer"]["analysis"]
+                self.assertEqual(a["facts"].get(key), expected)
+                if oid == 206:
+                    self.assertEqual(
+                        (await call("results", group="remote"))["items"][0]["id"], 206
+                    )
+                    self.assertEqual(item["comparison"]["shipping_limit"], 61000)
+                    self.assertTrue(item["comparison"]["warnings"])
+                if oid == 205:
+                    self.assertEqual(a["decision"], "match")

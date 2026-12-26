@@ -35,6 +35,10 @@ class Config(BaseModel):
     resale_price: NonNegativeFloat | None = None
     resale_basis: str = ""
     bargain: float = Field(default=0, ge=0, lt=100)
+    alert_checks: bool = Field(
+        default=True,
+        description="Also notify on uncertain matches. Disabling can miss relevant listings. All remain in results.",
+    )
     alerts: list[Literal["new", "drop", "edit"]] = ["new", "drop", "edit"]
     interval: int = Field(default=300, ge=60)
     full_interval: int = Field(default=86400, ge=300)
@@ -44,9 +48,18 @@ def plan(config: Config, replace: PositiveInt | None = None) -> dict:
     """Create a one-off plan or replace its entire configuration. Queries are separate cross-category searches. Categories are broad OLX IDs. Add ranked queries for relevance-sorted results, optionally within a category. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
-    cfg = dump(config.model_dump())
+    values = config.model_dump()
+    cfg = dump(values)
     with connect() as db:
         if replace:
+            db.execute("begin immediate")
+            old = plan_row(db, replace)
+            scope = ("goal", "mode", "other_cities", "categories", "queries", "ranked")
+            if all(old["config"].get(k, []) == values[k] for k in scope):
+                db.execute(
+                    "update items set scope=scope+1 where plan=? and scope=?",
+                    (replace, old["revision"]),
+                )
             if not db.execute(
                 """update plans set config=?,revision=revision+1,baseline=1,full=null,checked=null
                  where id=? and state!='deleted'""",
@@ -82,6 +95,9 @@ def watch(
                 "gap",
                 {"from": row["paused"], "until": time.time(), "cause": "paused"},
             )
+        if state == "active":
+            # Start from the front even when the last session stopped mid-page.
+            crawl.new_run(db, row, "full")
         db.execute(
             """update plans set state=?,paused=?,baseline=case when ?='start' then 1 else baseline end,
             full=null,checked=null where id=?""",
@@ -174,6 +190,8 @@ def review(
         raise ValueError("Provide evidence; conflicts require check")
     if decision == "check" and not question.strip():
         raise ValueError("Missing seller question")
+    if facts.get("price_unit") not in (None, "unknown", unit):
+        raise ValueError("Unit conflicts with price_unit")
     result = dict(
         decision=decision,
         reason=reason,
@@ -189,12 +207,14 @@ def review(
         db.execute("begin immediate")
         row = one(
             db,
-            "select version,body from items join offers using(id) where plan=? and id=?",
+            "select version,body,scope from items join offers using(id) where plan=? and id=?",
             plan_id,
             offer_id,
         )
         if (row["version"], plan_row(db, plan_id)["revision"]) != (version, revision):
             raise ValueError("Version conflict. Reopen offer and reassess.")
+        if row["scope"] != revision:
+            raise ValueError("Outside current search")
         if photo_checked and not json.loads(row["body"])["photos"]:
             raise ValueError("No photos")
         if duplicate_of:
@@ -208,14 +228,15 @@ def review(
         return result
 
 
-def pool(db, plan):
+def pool(db, plan, historical_id=None):
     cfg = plan["config"]
     rows = db.execute(
-        """select offers.*,favorite,hidden,note,missing,result,
+        """select offers.*,scope,favorite,hidden,note,missing,result,
+      coalesce(missing>items.last_seen,0) pending_detail,
       exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
       from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
-      and reviews.version=offers.version and reviews.revision=? where items.plan=?""",
-        (plan["revision"], plan["id"]),
+      and reviews.version=offers.version and reviews.revision=? where items.plan=? and (scope=? or items.id=?)""",
+        (plan["revision"], plan["id"], plan["revision"], historical_id),
     )
     for row in rows:
         x = json.loads(row["body"])
@@ -230,6 +251,7 @@ def pool(db, plan):
                     "hidden",
                     "note",
                     "missing",
+                    "pending_detail",
                 )
             }
         )
@@ -244,14 +266,18 @@ def pool(db, plan):
                 reason="Изменились условия или карточка",
                 question="Повторно проверить характеристики",
             )
-        if x["status"] in (
-            "unavailable",
-            "removed",
-            "expired",
-            "inactive",
-            "disabled",
-        ) or (cfg["mode"] == "resale" and x["city_id"] != 1):
-            a.update(decision="exclude", reason="Недоступно или вне Алматы")
+        if x["pending_detail"] and a["decision"] == "match":
+            a.update(
+                decision="check",
+                reason="Лот исчез из поиска, карточка пока не проверена",
+                question="Объявление ещё актуально?",
+            )
+        market.apply_location(a, x, cfg)
+        if x["status"] in market.UNAVAILABLE:
+            a.update(decision="exclude", reason="Недоступно")
+        x["in_scope"] = row["scope"] == plan["revision"]
+        if not x["in_scope"]:
+            a.update(decision="exclude", reason="Из предыдущего поиска")
         x.update(analysis=a, duplicate_of=a.get("duplicate_of"))
         yield x
 
@@ -261,7 +287,7 @@ def offer(plan_id: PositiveInt, offer_id: PositiveInt) -> dict:
     with connect() as db:
         db.execute("begin")
         plan = plan_row(db, plan_id)
-        rows = list(pool(db, plan))
+        rows = list(pool(db, plan, offer_id))
         x = next((x for x in rows if x["id"] == offer_id), None)
         if not x:
             raise ValueError("Not found")
@@ -282,7 +308,8 @@ def offer(plan_id: PositiveInt, offer_id: PositiveInt) -> dict:
         for r in reviews:
             r["result"] = json.loads(r["result"])
         end = next(
-            (h["seen"] for h in history if h["body"]["status"] == "unavailable"), None
+            (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
+            None,
         )
         return dict(
             offer=x,
@@ -348,6 +375,8 @@ def results(
             state = crawl.status(db, plan_id)
             plan = state["plan"]
             run = state["run"] or {}
+            if run.get("revision") != plan["revision"]:
+                run = {}
             allowed = None
             if text.strip():
                 q = " AND ".join(
@@ -408,13 +437,19 @@ def results(
                             )
                             else "check"
                         )
+                        if label == "check":
+                            a = dict(
+                                a,
+                                reason="Экономия с доставкой не подтверждена",
+                                question="Возможна ли доставка и сколько она стоит?",
+                            )
                     elif discount is None:
                         label = "unpriced"
                 if group in ("match", "unpriced", "remote", "check") and group != label:
                     continue
                 card = {
                     k: x[k]
-                    for k in "id version title city first_seen price currency url review_state favorite".split()
+                    for k in "id version title city first_seen price currency url review_state favorite missing pending_detail".split()
                 }
                 cards.append(
                     dict(
@@ -453,6 +488,7 @@ def results(
                 group=group,
                 geography="Almaty + KZ" if plan["config"]["other_cities"] else "Almaty",
                 error=run.get("error"),
+                unfinished_full=run.get("unfinished_full"),
                 remaining=len(run.get("todo", [])),
                 gaps=run.get("gaps", []),
                 total=len(cards),
