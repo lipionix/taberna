@@ -7,12 +7,14 @@
 
 ### Добавлено
 
+- Сигналы и триаж плохо оформленных объявлений (поверх `MarketProfile`, без миграции БД v3 и изменений контракта `TOOLS`): в `_card()` и компактном `brief()` добавлены `photos_total`, `description_len` и условные `same_seller_count` (>1), `price_type` (`arranged`/`exchange`) и компактный список `price_mentions` (до 3 уникальных строк по ≤40 символов); в `market/queue.py` выделен 1 слот полосы `sparse` в 15-карточном `pending` для скудных непроверенных лотов с фото (в `resale` с приоритетом коридора `0.15..0.85 * resale_price`, в `personal` — одиночных продавцов); в `market/evidence.py` добавлено распознавание контекстных цен без валюты (`цена`, `отдам за`, `продам за`, `стоимость`, `бағасы`) с защитой от склейки цифр, чужих валют и дублей; обновлены `instructions.md` и `guides.py`.
 - Изоляция провайдера площадки в `src/taberna/providers/` (`base.py` — протокол `MarketplaceProvider`, `NormalizedListing`, `PageResult`, `MalformedResponse`, `MalformedListing`; `olx_kz.py` — чистая реализация `OLX_KZ` без I/O и SQLite) и профиль рынка `MarketProfile` (`src/taberna/market/profile.py`, дефолт `OLX_KZ_PROFILE`). Контракт MCP, схема SQLite v3 и формат `offers.body` сохранены без изменений.
 - Инструмент `offer_photos` (MCP и CLI) для выборочной загрузки и осмотра фотографий объявлений (`ImageContent` в MCP, метаданные без base64 в CLI) с проверкой HTTPS-доменов `apollo.olxcdn.com`, `Content-Type`, magic bytes (`image/jpeg`, `image/png`, `image/webp`) и лимитов размера, без сохранения бинарников в SQLite.
 - Единый агентный пайплайн для Antigravity и Codex: плейбуки `.agents/skills/` (`plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`), секция эстафеты в `PROJECT_STATE.md`, разделение `docs/plans/` и `docs/archive/`, цели `make setup` и `make mcp-smoke`, расширенный pre-commit хук и автоматические anti-drift проверки документации и реального stdio-протокола MCP.
 
 ### Исправлено
 
+- Сортировка `sort="price_asc"` и `sort="price_desc"` в `catalog.py` теперь использует `_sortable_price()` поверх `MarketProfile` и опускает в конец нулевые цены, `arranged` с `price <= 1`, `exchange`, `None` и чужие валюты.
 - Возвратная форма `«требуется ремонт»` (и её отрицание `«не требуется ремонт»`) теперь корректно распознаётся как сигнал неисправности в универсальных эвристиках `market/evidence.py`.
 - `analysis["reason"]` при противоречиях теперь перечисляет конфликтующие ключи и уникальные значения в пределах 100 символов `queue.brief()`; при заданных `rules` нерелевантные ключи больше не попадают в `question` / `conflict_keys`.
 - Задокументирована маршрутизация иногородних `match`-лотов без подтверждённой экономии в `group="check"` (`WORKFLOWS_GUIDE`, описание `ResultsOut.visible_decisions`) и расширены тесты граничных случаев порта `:443` для `offer_photos`.

@@ -822,3 +822,41 @@ class UxSimulationRegressionTest(Case):
         )
         self.assertFalse(only_irrelevant["conflict"])
         self.assertNotEqual(only_irrelevant["decision"], "check")
+
+    def test_context_price_mentions_and_negative_guards(self):
+        from taberna.market.evidence import _amount, price_mentions
+
+        cases = [
+            ("отдам за 45000", ["45000"], [45000]),
+            ("цена 120 000", ["120 000"], [120000]),
+            ("продам за 35000", ["35000"], [35000]),
+            ("бағасы 50 000", ["50 000"], [50000]),
+            ("цена 60 000 ₸", ["60 000 ₸"], [60000]),
+        ]
+        for text, expected_quotes, expected_amounts in cases:
+            with self.subTest(text=text):
+                got = [m["quote"] for m in price_mentions({"description": text})]
+                self.assertEqual(got, expected_quotes)
+                self.assertEqual([_amount(q) for q in got], expected_amounts)
+
+        for noise in (
+            "цена 500$",
+            "цена 1500$",
+            "отдам за 300 usd",
+            "цена 15000 руб",
+            "цена 100 000 р.",
+            "цена 100 000 р",
+            "цена 100 000 у.е.",
+            "цена 10/10",
+            "цена 5",
+            "стоимость доставки 2000",
+            "отдам за 1 шт 45000",
+        ):
+            with self.subTest(noise=noise):
+                self.assertEqual(list(price_mentions({"description": noise})), [])
+
+        for bg in ("новый стоит цена 90000", "цена 45000 в месяц"):
+            with self.subTest(bg=bg):
+                self.assertEqual(
+                    list(price_mentions({"description": bg}, sale_only=True)), []
+                )

@@ -386,6 +386,13 @@ _PRICE_MENTION = re.compile(
     rf"[1-9]\d{{1,2}}[ \t]*к\b{_COUNT}(?!\s*(?:гц|hz|fps|вт|w\b|v\b|a\b|мгц|mhz|ghz)))",
     re.I,
 )
+_CONTEXT_PRICE = re.compile(
+    r"\b(?:цена|отдам\s+за|продам\s+за|стоимость|бағасы)\s*[:–-]?\s*"
+    r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{3,7})\b"
+    r"(?!\s*(?:\$|€|₽|usd\b|eur\b|rub\b|руб\w*|р\.?(?!\w)|у\.е\.?|доллар\w*|евро\b|%))"
+    r"(?!\s*(?:/\d|км\b|кадр\w*|пробег\w*|час\w*|цикл\w*|год\w*|лет\b|мес\w*|дн\w*|шт\b|гб\b|gb\b|тб\b|tb\b|мгц\b|mhz\b|гц\b|hz\b|вт\b|w\b))",
+    re.I,
+)
 _MONTH = r"(?:\bв\s+месяц\b|/\s*мес(?:яц)?\b|\bайына\b|\bper\s+month\b)"
 _PAYMENT = rf"{_NUMBER}(?:\s*(?:тыс\b\.?|к\b))?(?:\s*{_CURRENCY})?"
 _MONTHLY = re.compile(
@@ -426,6 +433,7 @@ def price_mentions(offer: dict, *, sale_only: bool = False):
     """Keep literal clues for display even when they do not challenge the price."""
     for source in ("title", "description"):
         text = offer.get(source) or ""
+        seen_spans: list[tuple[int, int]] = []
         for match in _PRICE_MENTION.finditer(text):
             before = text[max(0, match.start() - 48) : match.start()]
             after = text[match.end() : match.end() + 32]
@@ -443,7 +451,25 @@ def price_mentions(offer: dict, *, sale_only: bool = False):
                 or re.search(rf"{_MONTH}\s*[:–-]?\s*$", before, re.I)
             ):
                 continue
+            seen_spans.append(match.span())
             yield dict(source=source, quote=match.group())
+        for match in _CONTEXT_PRICE.finditer(text):
+            span = match.span(1)
+            if any(s <= span[1] and span[0] <= e for s, e in seen_spans):
+                continue
+            before = text[max(0, match.start() - 48) : match.start()]
+            after = text[match.end(1) : match.end(1) + 32]
+            if sale_only and (
+                _BACKGROUND.search(before)
+                or re.match(
+                    rf"\.?\s*(?:{_CURRENCY}\.?\s*)?(?:в\s+подарок\b|{_MONTH})",
+                    after,
+                    re.I,
+                )
+                or re.search(rf"{_MONTH}\s*[:–-]?\s*$", before, re.I)
+            ):
+                continue
+            yield dict(source=source, quote=match.group(1))
 
 
 def has_other_price(offer: dict) -> bool:

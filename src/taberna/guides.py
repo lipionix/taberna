@@ -100,7 +100,7 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
 2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`run.todo`, `run.gaps`, `run.coverage.segment_states`, `categories_seen`).
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
-4. Start with `results(plan_id=..., group="pending")`. Inspect `match`, `unpriced` and `check` as needed. Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. Non-Almaty `match` listings without confirmed savings after shipping are routed to `group="check"`, so `group="check"` may exceed `visible_decisions.check`. For personal searches with other cities enabled, disclose warnings when a Kazakhstan-wide median replaces a sparse Almaty sample. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
+4. Start with `results(plan_id=..., group="pending")`. Inspect `match`, `unpriced` and `check` as needed. Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. Non-Almaty `match` listings without confirmed savings after shipping are routed to `group="check"`, so `group="check"` may exceed `visible_decisions.check`. For personal searches with other cities enabled, disclose warnings when a Kazakhstan-wide median replaces a sparse Almaty sample. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`. For tail checks on large snapshots, slice `results(group="check", sort="price_asc", min_price=...)` (with a sensible `min_price` to skip trinkets) and `group="unpriced"` with `sort="price_asc"`.
 5. Pass `compact=false` to `results` for top-level `coverage` and `gaps` (in `status`, they live inside `run`). Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
 
 ## 2. Control plan cross-check
@@ -114,7 +114,8 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ..., "revision": ..., "photos_total": ...}` — `revision` and `photos_total` are top-level in `offer()`, per-item in `offers()`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
 4. Selectively inspect photos of finalists or uncertain listings with `offer_photos(plan_id=..., offer_id=..., indices=..., limit=..., max_dim=...)` — do not call it on the whole `pending` queue. Use `photos_total` from `offers()` and `photos[]` metadata (`{width}x{height}` `link` template, `width`, `height`) from `offer()` to choose frames and resolution (up to `max_dim=1600` for small labels).
 5. Save decisions in batch via `review_batch(plan_id=..., items=[...])`. Refresh pending for the updated queue. Use a cursor only for continuing a frozen snapshot.
-6. The default order mixes relevance, comparable discounts, uncertain signals, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
+6. The default order mixes relevance, comparable discounts, uncertain signals, sparse photo-backed listings, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
+7. **Raw/sparse listings tactic**: a short title, small `description_len`, `photos_total > 0`, a solo seller (no `same_seller_count`), and a low price or `price_mentions` point to poorly described offers worth checking (`sparse` lane). Open the card and call `offer_photos` to read labels, stickers, or spec screens — keep `photo_checked: true` strictly for photos actually viewed.
 
 ## 4. Resale evaluation (Almaty only)
 1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
@@ -156,7 +157,7 @@ def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
         "ranked queries, broad categories, and declarative rules with unit_default when clear.\n"
         "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
         "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
-        "5. Start with results(group='pending') and triage selected listings with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract).\n"
+        "5. Start with results(group='pending') and triage selected listings (including `sparse` photo-backed offers) with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract). When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
         "6. Report matches, unpriced/remote options, gaps, remaining_items, and concrete seller questions. "
         "Do not call watch unless asked."
     )
@@ -173,7 +174,7 @@ def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
         "1. Create a plan with mode='resale', other_cities=false, RU/KK queries, ranked queries, "
         "categories, and declarative rules with unit_default when clear (see taberna://guide/rules).\n"
         "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
-        "3. Start with results(group='pending'). Triage selected listings with offers + review_batch.\n"
+        "3. Start with results(group='pending'). Triage selected listings (including `sparse` photo-backed offers) with offers + review_batch. When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
         "4. For top candidates, inspect photos with offer_photos(...) if needed, then call offer(scenario=...) with grounded resale_price, resale_basis, "
         "costs, shipping, and minimum_profit without editing the plan.\n"
         "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."
@@ -184,7 +185,7 @@ def prompt_triage_queue(plan_id: str) -> str:
     return (
         f"Triage the pending review queue for Taberna plan {plan_id}.\n"
         "1. Read taberna://guide/review-contract.\n"
-        f"2. Call results(plan_id={plan_id}, group='pending', limit=15).\n"
+        f"2. Call results(plan_id={plan_id}, group='pending', limit=15) — pay attention to `sparse` listings with small `description_len` and `photos_total > 0`, and check results(group='check', sort='price_asc', min_price=...) if remaining_items > 0.\n"
         "3. For selected candidates load full text and params via offers(plan_id=..., offer_ids=[...]).\n"
         "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history; use offer_photos(...) selectively on finalists/uncertain items before setting photo_checked=true.\n"
         "5. Save decisions in batch via review_batch(plan_id=..., items=[...]) with exact quotes in evidence.\n"

@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активные планы**: [docs/plans/sparse-listings-triage.md](docs/plans/sparse-listings-triage.md) (сигналы и триаж плохо оформленных объявлений).
-- **Последний подтверждённый этап**: изоляция OLX в `src/taberna/providers/` (`MarketplaceProvider`, `OLX_KZ`) и `MarketProfile` (`market/profile.py`, `OLX_KZ_PROFILE`) без изменения БД v3, `offers.body` и MCP-контракта.
-- **Следующий шаг**: реализовать [docs/plans/sparse-listings-triage.md](docs/plans/sparse-listings-triage.md) поверх `MarketProfile`.
+- **Активные планы**: нет (выполненный план `sparse-listings-triage.md` удалён).
+- **Последний подтверждённый этап**: сигналы и триаж плохо оформленных объявлений (`photos_total`, `description_len`, компактные `price_mentions`, полоса `sparse` в `pending`, `_sortable_price()` поверх `MarketProfile`, контекстные цены без валюты в `market/evidence.py`, обновление `instructions.md` и `guides.py`).
+- **Следующий шаг**: при необходимости — живая полевая проверка или замер `scripts.measure_queue` на независимой выборке.
 - **Непроверенный скоуп**: независимая выборка пилота, `make smoke-systemd` и реальное распределение `offer_type` на живом OLX.kz.

@@ -12,7 +12,8 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 
 ## Coverage first
 - Preserve all plausible candidates, including sparse, old and miscategorized listings. Explicit exclude rules are hard constraints. Prefer flag_text for uncertain wording and avoid speculative exclusions. Keep alert_checks enabled unless requested otherwise.
-- Start triage with results(group="pending") after sync. The default 15 compact cards mix relevant, discounted, ambiguous, uncertain, fresh and long-waiting listings. Automatic exclusions remain at the tail for audit. Priority is a reading order, never proof of value or condition.
+- Start triage with results(group="pending") after sync. The default 15 compact cards mix relevant, discounted, ambiguous, sparse, uncertain, fresh and long-waiting listings. Automatic exclusions remain at the tail for audit. Priority is a reading order, never proof of value or condition.
+- In results(group="pending"), fields like `photos_total`, `description_len`, `price_mentions`, and the absence of `same_seller_count` highlight sparsely described private listings (the `sparse` lane), where `offer_photos` is the main way to verify model and condition.
 - Inspect weak signal quotes in context. Open only promising or ambiguous IDs via offers or offer before reviewing. Use compact=false for full result cards. Do not infer a defect from warranty, testing, trade-in or an accessory alone.
 - Continue the same snapshot with cursor. After saving reviews, refresh pending without a cursor to reflect current decisions. Report unreviewed counts separately from search gaps. Sample exclusions and cross-check alternative queries.
 
@@ -28,7 +29,7 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 - Inspect `check` variants in `offer`; never combine separate variants into one product.
 - Use `plans` to list saved searches, then `plan` → `sync` (`resume`, `full`, `fresh`, `retry`), inspect `status`, `results` and `offer`. Repeat within budget; disclose gaps, time, scope, remaining pages. Use `sync(mode="retry")` to re-run only `unresolved` segments after partial failures.
 - After an initial broad sync, check `categories_seen` in `status` or `results` and run a control plan with target `categories` plus bare brand/feature queries without narrowing qualifiers.
-- When `remaining_items > 0` (`truncated: true`), do not stop at the first cheap page: slice with `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and FTS `text`.
+- When `remaining_items > 0` (`truncated: true`), do not stop at the first cheap page: slice with `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and FTS `text`. For a tail price check, use `results(group="check", sort="price_asc", min_price=...)` with a sensible `min_price` to skip trinkets.
 - `results` is compact by default (`coverage_summary`); pass `compact=false` for top-level `coverage`/`gaps` (in `status`, they live inside `run`: `run.coverage`, `run.gaps`, `run.todo`). `offer` omits `history` unless `include_history=true`.
 - Use `offers` and `review_batch` (up to 25 items) when triaging queues instead of many single-item calls. Use `mark` only for personal `note`/`favorite`/`hidden`.
 - Don't `watch` unless asked. For active monitoring, poll `events(after=<last_seq>)`. Resale only in Almaty.

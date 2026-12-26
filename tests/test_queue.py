@@ -215,3 +215,230 @@ class ReviewQueue(Case):
         self.assertIn("working", short["reason"])
         self.assertIn("faulty", short["reason"])
         self.assertLessEqual(len(short["reason"]), 100)
+
+    def test_sparse_lane_surfaces_photo_backed_private_listing(self):
+        long_desc = (
+            "Подробное описание магазина с гарантией, доставкой, проверкой и полным "
+            "комплектом. Отличное состояние, оригинал, самовывоз. "
+            "Звоните в указанное время, есть консультация специалистов и аксессуары."
+        )
+        items = [
+            dict(
+                lot(i, price=100000, desc=long_desc),
+                title=f"Товар отличный оригинал модель {i}",
+                user={"id": 100 + i},
+                photos=[{"link": f"https://apollo.olxcdn.com/v1/files/{i}/image"}],
+            )
+            for i in range(1, 31)
+        ]
+        sparse = dict(
+            lot(99, price=70000, desc="Состояние по фото"),
+            title="Товар",
+            user={"id": 999},
+            photos=[
+                {"link": f"https://apollo.olxcdn.com/v1/files/99{k}/image"}
+                for k in range(4)
+            ],
+        )
+        items.append(sparse)
+        p = self.prepare(items, rules=api.Rules(require_working=True))
+        page = api.results(p, "pending")
+        self.assertEqual(len(page["items"]), 15)
+        found = next((c for c in page["items"] if c["id"] == 99), None)
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual(found["priority"], "sparse")
+        self.assertEqual(found["photos_total"], 4)
+        self.assertEqual(found["description_len"], len("Состояние по фото"))
+        self.assertNotIn("same_seller_count", found)
+
+    def test_sparse_lane_negative_controls(self):
+        items = [
+            dict(lot(1, price=50000, desc="Коротко"), title="Товар", photos=[]),
+            dict(
+                lot(2, price=1, desc="Без цены"),
+                title="Товар",
+                photos=[{"link": "https://apollo.olxcdn.com/v1/files/2/image"}],
+            ),
+            dict(
+                lot(3, price=50000, desc="Без слова"),
+                title="Другое название",
+                photos=[{"link": "https://apollo.olxcdn.com/v1/files/3/image"}],
+            ),
+            dict(
+                lot(4, price=50000, desc="Не работает"),
+                title="Товар",
+                photos=[{"link": "https://apollo.olxcdn.com/v1/files/4/image"}],
+            ),
+        ]
+        p = self.prepare(items, rules=api.Rules(require_working=True))
+        cards = api.results(p, "pending", limit=15)["items"]
+        priorities = {c["id"]: c["priority"] for c in cards}
+        self.assertNotEqual(priorities[1], "sparse")
+        self.assertNotEqual(priorities[2], "sparse")
+        self.assertNotEqual(priorities[3], "sparse")
+        self.assertEqual(priorities[4], "audit")
+
+    def test_sparse_lane_resale_price_band(self):
+        long_desc = (
+            "Подробное описание магазина с гарантией, доставкой, проверкой и полным "
+            "комплектом. Отличное состояние, оригинал, самовывоз. "
+            "Звоните в указанное время, есть консультация специалистов и аксессуары."
+        )
+        items = [
+            dict(
+                lot(i, price=100000, desc=long_desc),
+                title=f"Товар отличный оригинал модель {i}",
+                user={"id": 100 + i},
+                photos=[{"link": f"https://apollo.olxcdn.com/v1/files/{i}/image"}],
+            )
+            for i in range(10, 25)
+        ]
+        items.extend(
+            [
+                dict(
+                    lot(101, price=1000, desc="Мелочь"),
+                    title="Товар А",
+                    photos=[{"link": "https://apollo.olxcdn.com/v1/files/1/image"}],
+                    user={"id": 1},
+                ),
+                dict(
+                    lot(102, price=60000, desc="Скудно"),
+                    title="Товар Б",
+                    photos=[{"link": "https://apollo.olxcdn.com/v1/files/2/image"}],
+                    user={"id": 2},
+                ),
+                dict(
+                    lot(103, price=95000, desc="Дорого"),
+                    title="Товар В",
+                    photos=[{"link": "https://apollo.olxcdn.com/v1/files/3/image"}],
+                    user={"id": 3},
+                ),
+            ]
+        )
+        p = api.plan(
+            api.Config(
+                goal="Товар",
+                queries=["товар"],
+                mode="resale",
+                resale_price=100000,
+                resale_basis="Manual check",
+                rules=api.Rules(require_working=True),
+            )
+        )["id"]
+        self.feed(
+            {"*": {"0": {"data": items, "metadata": {"total_elements": len(items)}}}}
+        )
+        api.sync(p)
+        cards = api.results(p, "pending", limit=15)["items"]
+        sparse = [c["id"] for c in cards if c["priority"] == "sparse"]
+        self.assertEqual(sparse, [102])
+
+    def test_brief_scarcity_fields_and_bounds(self):
+        from taberna.market.queue import brief
+
+        card = {
+            "id": 1,
+            "version": 1,
+            "title": "Товар",
+            "city": "Алматы",
+            "price": 1,
+            "currency": "KZT",
+            "group": "check",
+            "priority": "sparse",
+            "reason": "Проверка",
+            "photos_total": 3,
+            "description_len": 42,
+            "same_seller_count": 4,
+            "price_type": "arranged",
+            "price_mentions": [
+                {"source": "description", "quote": "45 000 ₸"},
+                {"source": "description", "quote": "45 000 ₸"},
+                {"source": "description", "quote": "50 000 ₸"},
+                {"source": "description", "quote": "1234567890" * 6},
+                {"source": "description", "quote": "99 000 ₸"},
+            ],
+            "comparison": {"discount_pct": None, "warnings": []},
+            "pending_detail": False,
+            "review_state": "unreviewed",
+        }
+        short = brief(card)
+        self.assertEqual(short["photos_total"], 3)
+        self.assertEqual(short["description_len"], 42)
+        self.assertEqual(short["same_seller_count"], 4)
+        self.assertEqual(short["price_type"], "arranged")
+        self.assertEqual(
+            short["price_mentions"], ["45 000 ₸", "50 000 ₸", "1234567890" * 4]
+        )
+
+        solo_fixed = {**card, "same_seller_count": 1, "price_type": "price"}
+        short_solo = brief(solo_fixed)
+        self.assertNotIn("same_seller_count", short_solo)
+        self.assertNotIn("price_type", short_solo)
+
+    def test_sort_price_asc_and_desc_demote_unsortable(self):
+        items: list[dict] = [
+            dict(
+                lot(1, price=0, desc="Бесплатно"), title="Товар 1", price_type="price"
+            ),
+            dict(
+                lot(2, price=1, desc="Договорная"),
+                title="Товар 2",
+                price_type="arranged",
+            ),
+            dict(
+                lot(3, price=50000, desc="Обмен"),
+                title="Товар 3",
+                price_type="exchange",
+            ),
+            dict(
+                lot(4, price=None, desc="Нет цены"),
+                title="Товар 4",
+                price_type="arranged",
+            ),
+            dict(
+                lot(5, price=80000, desc="Реальная"),
+                title="Товар 5",
+                price_type="price",
+            ),
+            dict(
+                lot(6, price=30000, desc="Дешевле"),
+                title="Товар 6",
+                price_type="arranged",
+            ),
+        ]
+        # Ensure params reflect each item's price_type cleanly.
+        for x in items:
+            pt = x.pop("price_type")
+            param = x["params"][0]
+            price = param["value"].get("value")
+            if pt == "exchange":
+                param["value"] = {
+                    "type": "exchange",
+                    "value": price,
+                    "currency": "KZT",
+                }
+            elif pt == "arranged":
+                param["value"] = {
+                    "type": "arranged",
+                    "value": price,
+                    "currency": "KZT",
+                    "arranged": True,
+                }
+            elif price is None:
+                param["value"] = {
+                    "type": "price",
+                    "value": None,
+                    "currency": "KZT",
+                }
+        p = self.prepare(items)
+        asc_ids = [
+            c["id"] for c in api.results(p, "all", sort="price_asc", limit=10)["items"]
+        ]
+        self.assertEqual(asc_ids[:2], [6, 5])
+        self.assertEqual(set(asc_ids[2:]), {1, 2, 3, 4})
+        desc_ids = [
+            c["id"] for c in api.results(p, "all", sort="price_desc", limit=10)["items"]
+        ]
+        self.assertEqual(desc_ids[:2], [5, 6])
+        self.assertEqual(set(desc_ids[2:]), {1, 2, 3, 4})

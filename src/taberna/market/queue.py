@@ -9,6 +9,7 @@ from .profile import OLX_KZ_PROFILE, MarketProfile
 from .selection import GENERIC_STOP
 
 # Interleave lanes even for clients requesting fewer than 15 cards.
+SPARSE_DESC_MAX = 120
 _SLOTS = (
     "relevance",
     "discount",
@@ -18,7 +19,7 @@ _SLOTS = (
     "uncertain",
     "relevance",
     "discount",
-    "relevance",
+    "sparse",
     "oldest",
     "ambiguous",
     "relevance",
@@ -148,6 +149,44 @@ def order_pending(
     )
     discounts = {i: remaining[i]["comparison"]["discount_pct"] or 0 for i in ranked}
     query_words = goal.union(*queries)
+    seller_counts = Counter(
+        row["seller_id"] for row in rows if row["seller_id"] is not None
+    )
+    sparse_ids = [
+        i
+        for i in ranked
+        if remaining[i]["group"] in ("check", "unpriced")
+        and remaining[i].get("photos_total", 0) > 0
+        and remaining[i].get("description_len", 0) <= SPARSE_DESC_MAX
+        and (not goal or bool(_words(remaining[i]["title"]) & query_words))
+        and (
+            market_price(by_id[i], profile=profile) not in (None, 1)
+            or bool(remaining[i].get("price_mentions"))
+        )
+    ]
+    resale_price = config.get("resale_price")
+    if (
+        isinstance(resale_price, (int, float))
+        and not isinstance(resale_price, bool)
+        and resale_price > 0
+    ):
+        sparse_ids.sort(
+            key=lambda i: (
+                not (
+                    (p := market_price(by_id[i], profile=profile)) is not None
+                    and 0.15 * resale_price <= p <= 0.85 * resale_price
+                )
+            )
+        )
+    else:
+        sparse_ids.sort(
+            key=lambda i: (
+                not (
+                    by_id[i]["seller_id"] is not None
+                    and seller_counts.get(by_id[i]["seller_id"], 0) == 1
+                )
+            )
+        )
     lanes = {
         "relevance": deque(ranked),
         "discount": deque(
@@ -160,6 +199,7 @@ def order_pending(
             and (not goal or _words(remaining[i]["title"]) & query_words)
         ),
         "uncertain": deque(i for i in ranked if remaining[i]["group"] == "check"),
+        "sparse": deque(sparse_ids),
         "fresh": deque(sorted(ranked, key=lambda i: -remaining[i]["first_seen"])),
         "oldest": deque(sorted(ranked, key=lambda i: remaining[i]["first_seen"])),
     }
@@ -184,7 +224,7 @@ def order_pending(
     return result + excluded
 
 
-def brief(card: dict) -> dict:
+def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     """Bound the text sent for first-pass triage. Full evidence stays in offer()."""
     fields = (
         "id",
@@ -197,10 +237,24 @@ def brief(card: dict) -> dict:
         "priority",
         "reason",
         "signal",
+        "photos_total",
+        "description_len",
     )
     result = {k: card[k] for k in fields if k in card}
     result["title"] = result["title"][:100]
     result["reason"] = result["reason"][:100]
+    if card.get("same_seller_count", 0) > 1:
+        result["same_seller_count"] = card["same_seller_count"]
+    price_type = card.get("price_type")
+    if profile.is_negotiable(price_type) or profile.is_exchange(price_type):
+        result["price_type"] = price_type
+    mentions = list(
+        dict.fromkeys(
+            m["quote"][:40] for m in card.get("price_mentions", ()) if m.get("quote")
+        )
+    )[:3]
+    if mentions:
+        result["price_mentions"] = mentions
     if card["comparison"]["discount_pct"] is not None:
         result["discount_pct"] = card["comparison"]["discount_pct"]
         result["warnings"] = card["comparison"]["warnings"]

@@ -219,6 +219,8 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         "variants": variants,
         "price_mentions": list(islice(market.price_mentions(item), 5)),
         "price_type": item.get("price_type"),
+        "photos_total": len(item.get("photos") or ()),
+        "description_len": len((item.get("description") or "").strip()),
         "photo_checked": analysis["photo_checked"],
         "duplicate_of": item["duplicate_of"],
         "unit": analysis["unit"],
@@ -262,19 +264,42 @@ _EMPTY_COMPARISON: dict[str, object] = {
 }
 
 
-def _sort_key(card: dict, target: dict, sort: str) -> tuple:
+def _sortable_price(
+    card: dict, profile: MarketProfile = OLX_KZ_PROFILE
+) -> float | None:
     price = card["price"]
+    price_type = card.get("price_type")
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not 0 < price < float("inf")
+        or not profile.is_currency(card.get("currency"))
+    ):
+        return None
+    norm_type = price_type.casefold() if isinstance(price_type, str) else None
+    if (
+        norm_type is None
+        or norm_type in profile.fixed_price_types
+        or (profile.is_negotiable(norm_type) and price > 1)
+    ):
+        return price
+    return None
+
+
+def _sort_key(card: dict, target: dict, sort: str) -> tuple:
     if sort == "price_asc":
+        sortable = _sortable_price(card)
         return (
-            price is None,
-            price if price is not None else float("inf"),
+            sortable is None,
+            sortable if sortable is not None else float("inf"),
             -card["first_seen"],
             card["id"],
         )
     if sort == "price_desc":
+        sortable = _sortable_price(card)
         return (
-            price is None,
-            -(price if price is not None else 0),
+            sortable is None,
+            -(sortable if sortable is not None else 0),
             -card["first_seen"],
             card["id"],
         )
