@@ -10,8 +10,8 @@ from typing import cast
 from pydantic import validate_call
 
 from . import guides
-from .api import TOOLS, StatusOut, plans
-from .db import connect, dump
+from .api import TOOLS, StatusOut, plans, status
+from .db import connect, dump, plan_row
 from .schemas import PlanId, SyncBudget, SyncMode
 
 INSTRUCTIONS = (
@@ -118,6 +118,25 @@ def _register_resources(server) -> None:
     )
     def read_plans() -> str:
         return dump(plans())
+
+    @server.resource(
+        "taberna://plan/{plan_id}",
+        name="plan-detail",
+        description="Saved configuration and state for a single plan ID (JSON).",
+        mime_type="application/json",
+    )
+    def read_plan(plan_id: str) -> str:
+        with connect() as db:
+            return dump(plan_row(db, int(plan_id)))
+
+    @server.resource(
+        "taberna://status/{plan_id}",
+        name="plan-status",
+        description="Current run status, coverage, gaps, and categories_seen for a plan ID (JSON).",
+        mime_type="application/json",
+    )
+    def read_status(plan_id: str) -> str:
+        return dump(status(int(plan_id)))
 
 
 def _register_prompts(server) -> None:

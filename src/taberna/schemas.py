@@ -137,9 +137,182 @@ class CoverageSummary(TypedDict):
     remaining: Annotated[int, Field(description="Pending segments/pages in the run.")]
 
 
+class CoverageInfo(TypedDict):
+    run_id: Annotated[int, Field(description="Run ID covered by this snapshot.")]
+    mode: Annotated[str, Field(description="Run mode (full, fresh, retry).")]
+    requests: Annotated[int, Field(description="HTTP requests spent in this run.")]
+    search_ids: Annotated[
+        int, Field(description="Distinct listing IDs found via search segments.")
+    ]
+    single_segment_ids: Annotated[
+        int, Field(description="IDs discovered by only one search segment.")
+    ]
+    exclusive_by_segment: Annotated[
+        dict[str, int],
+        Field(description="Segment key -> count of IDs found only there."),
+    ]
+    segment_states: Annotated[
+        dict[str, int],
+        Field(
+            description="Count of search segments by state (observed, unresolved, untried, etc.)."
+        ),
+    ]
+
+
+class RunInfo(TypedDict):
+    id: Annotated[int, Field(description="Run ID.")]
+    plan: Annotated[int, Field(description="Plan ID.")]
+    revision: Annotated[int, Field(description="Plan revision when the run started.")]
+    mode: Annotated[str, Field(description="Run mode (full, fresh, retry).")]
+    started: Annotated[float, Field(description="Unix start timestamp.")]
+    ended: Annotated[float | None, Field(description="Unix end timestamp or null.")]
+    requests: Annotated[int, Field(description="HTTP requests performed in this run.")]
+    todo: Annotated[
+        list[dict[str, Any]], Field(description="Remaining queued segment tasks.")
+    ]
+    segments: Annotated[
+        dict[str, Any],
+        Field(description="Per-segment crawl state and pagination info."),
+    ]
+    error: Annotated[str | None, Field(description="Last error message if any.")]
+    unfinished_full: Annotated[
+        int | None,
+        Field(description="ID of an unfinished full run for this plan, if any."),
+    ]
+    gaps: Annotated[
+        list[str],
+        Field(description="Segment keys that are not yet observed or split."),
+    ]
+    unique: Annotated[int, Field(description="Distinct listing IDs recorded in hits.")]
+    coverage: CoverageInfo
+
+
+class ComparisonInfo(TypedDict):
+    count: Annotated[int, Field(description="Number of comparable peers used.")]
+    examples: Annotated[
+        list[dict[str, Any]],
+        Field(description="Peer listing examples (id, url, city, price)."),
+    ]
+    median: Annotated[
+        float | None, Field(description="Median asking price of peers in KZT.")
+    ]
+    range: Annotated[
+        list[float] | None, Field(description="Min/max asking price of peers in KZT.")
+    ]
+    discount_pct: Annotated[
+        float | None,
+        Field(
+            description="Discount vs peer median in percent (positive means cheaper)."
+        ),
+    ]
+    reason: Annotated[
+        str, Field(description="Explanation when comparison is unavailable.")
+    ]
+    calculated_at: Annotated[int, Field(description="Unix timestamp of calculation.")]
+    criteria: Annotated[str, Field(description="Criteria string used for comparison.")]
+    warnings: Annotated[
+        list[str], Field(description="Pricing and assumption warnings.")
+    ]
+    shipping_limit: Annotated[
+        float | None,
+        Field(description="Max shipping KZT before losing advantage."),
+    ]
+    shipping_limit_after_costs: NotRequired[
+        Annotated[
+            float | None,
+            Field(description="Max shipping KZT remaining after other costs."),
+        ]
+    ]
+    break_even_resale: Annotated[
+        float | None, Field(description="Minimum exit price KZT to break even.")
+    ]
+    break_even_purchase: Annotated[
+        float | None, Field(description="Max purchase price KZT to break even.")
+    ]
+    max_purchase: Annotated[
+        float | None,
+        Field(description="Max purchase price KZT to hit scenario minimum_profit."),
+    ]
+    profit: Annotated[
+        float | None, Field(description="Estimated net profit at ask price in KZT.")
+    ]
+    bargain_profit: Annotated[
+        float | None,
+        Field(description="Estimated net profit after bargain discount in KZT."),
+    ]
+    net_savings: NotRequired[
+        Annotated[
+            float | None,
+            Field(
+                description="Estimated net savings vs peer median after shipping/costs."
+            ),
+        ]
+    ]
+
+
+class OfferSummary(TypedDict):
+    id: Annotated[int, Field(description="OLX listing ID.")]
+    version: Annotated[int, Field(description="Current stored version of the listing.")]
+    title: Annotated[str, Field(description="Listing title.")]
+    description: NotRequired[Annotated[str, Field(description="Listing description.")]]
+    price: Annotated[float | None, Field(description="Listed price in KZT or null.")]
+    price_type: NotRequired[
+        Annotated[str | None, Field(description="Price type (e.g. price, arranged).")]
+    ]
+    currency: Annotated[str | None, Field(description="Price currency code.")]
+    url: Annotated[str | None, Field(description="OLX listing URL.")]
+    city: Annotated[str | None, Field(description="Listing city name.")]
+    city_id: NotRequired[Annotated[int | None, Field(description="OLX city ID.")]]
+    location: NotRequired[
+        Annotated[dict[str, Any] | None, Field(description="Raw location metadata.")]
+    ]
+    category: NotRequired[
+        Annotated[dict[str, Any] | None, Field(description="OLX category metadata.")]
+    ]
+    seller_id: NotRequired[
+        Annotated[int | None, Field(description="OLX seller user ID.")]
+    ]
+    params: NotRequired[
+        Annotated[list[dict[str, Any]], Field(description="Listing attribute pairs.")]
+    ]
+    status: NotRequired[
+        Annotated[str | None, Field(description="OLX listing availability status.")]
+    ]
+    note: NotRequired[
+        Annotated[str, Field(description="Personal note attached to this listing.")]
+    ]
+    missing: NotRequired[
+        Annotated[
+            float | None, Field(description="Timestamp when missing from search.")
+        ]
+    ]
+    favorite: NotRequired[Annotated[int | bool, Field(description="Favorite flag.")]]
+    hidden: NotRequired[Annotated[int | bool, Field(description="Hidden flag.")]]
+    in_scope: Annotated[
+        bool,
+        Field(description="True if the listing belongs to the current plan revision."),
+    ]
+    pending_detail: Annotated[
+        bool | int,
+        Field(
+            description="True/1 if missing from search and awaiting direct card check."
+        ),
+    ]
+    review_state: Annotated[
+        str, Field(description="Host review state: current, stale, or unreviewed.")
+    ]
+    photos: Annotated[list[str], Field(description="Photo URLs (capped to 20).")]
+    analysis: Annotated[
+        dict[str, Any],
+        Field(
+            description="Current assessment or saved review (decision, facts, evidence, unit, photo_checked)."
+        ),
+    ]
+
+
 class StatusOut(TypedDict):
     plan: PlanRow
-    run: Any
+    run: RunInfo | None
     categories_seen: list[CategorySeen]
     access: AccessState
 
@@ -174,12 +347,12 @@ class ReviewOut(TypedDict):
 
 
 class OfferOut(TypedDict):
-    offer: dict[str, Any]
+    offer: OfferSummary
     revision: int
     history_count: int
     reviews: list[dict[str, Any]]
     reviews_total: int
-    comparison: dict[str, Any]
+    comparison: ComparisonInfo
     same_seller: list[dict[str, Any]]
     same_seller_total: int
     possible_reposts: list[dict[str, Any]]

@@ -84,8 +84,10 @@ class Network(Case):
         data["458"]["0"] = "offline"
         self.feed(data)
         api.watch(1, "start")
+        run = None
         for _ in range(3):
             run = api.sync(1)["run"]
+        assert run is not None
         self.assertFalse(run["todo"])
         self.assertEqual(run["gaps"], ["city_id=1&category_id=458"])
         self.assertEqual(run["segments"][run["gaps"][0]]["offset"], 0)
@@ -108,9 +110,13 @@ class Network(Case):
         api.sync(1, budget=1)
         with patch("taberna.crawl.fetch", side_effect=source.Limited("429")):
             for _ in range(3):
-                self.assertEqual(api.sync(1)["run"]["error"], "429")
+                run_err = api.sync(1)["run"]
+                assert run_err is not None
+                self.assertEqual(run_err["error"], "429")
         self.assertFalse(api.events(1)["events"])
-        self.assertFalse(api.sync(1)["run"]["gaps"])
+        run_ok = api.sync(1)["run"]
+        assert run_ok is not None
+        self.assertFalse(run_ok["gaps"])
         self.assertEqual([r["kind"] for r in api.events(1)["events"]], ["summary"])
 
     def test_fresh_never_fans_out(self):
@@ -120,6 +126,7 @@ class Network(Case):
             {"*": {"0": {"data": [lot(1)], "links": {"next": {"href": "?offset=0"}}}}}
         )
         run = api.sync(1, mode="fresh")["run"]
+        assert run is not None
         self.assertEqual(run["requests"], 2)
         self.assertEqual(len(run["gaps"]), 2)
         self.assertFalse(run["todo"])
@@ -133,9 +140,9 @@ class Network(Case):
             dict(lot(1), params=[dict(key="price", value={"currency": []})]),
         ):
             self.feed({"*": {"0": {"data": [lot(1, 1000), bad]}}})
-            self.assertIn(
-                "Invalid OLX response", api.sync(1, mode="full")["run"]["error"]
-            )
+            run_bad = api.sync(1, mode="full")["run"]
+            assert run_bad is not None and run_bad["error"] is not None
+            self.assertIn("Invalid OLX response", run_bad["error"])
             x = api.offer(1, 1)["offer"]
             self.assertEqual((x["version"], x["price"]), (1, 15000))
 

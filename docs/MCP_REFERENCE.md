@@ -165,6 +165,102 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `taberna://guide/workflows` | `workflows-guide` | `text/markdown` | Standard Taberna call chains: discovery, control plan, batch triage, resale scenario, and monitoring. |
 | `taberna://plans` | `plans-list` | `application/json` | Current saved plans including paused and archived searches (JSON). |
 
+## Шаблоны ресурсов (Resource Templates)
+
+| URI Template | Имя | MIME | Описание |
+|---|---|---|---|
+| `taberna://plan/{plan_id}` | `plan-detail` | `application/json` | Saved configuration and state for a single plan ID (JSON). |
+| `taberna://status/{plan_id}` | `plan-status` | `application/json` | Current run status, coverage, gaps, and categories_seen for a plan ID (JSON). |
+
+## Схемы входных объектов (`$defs`)
+
+### `Config`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `goal` | `string` | да | — | Concise description of the target product or need. |
+| `queries` | array[`string`] | нет | — | Separate cross-category OLX search queries (newest first). |
+| `ranked` | array[`RankedQuery`] | нет | — | Relevance-sorted queries (optionally scoped to a category) to find older listings. |
+| `categories` | array[`integer`] | нет | — | Broad OLX category IDs to scan directly. |
+| `mode` | `personal` \| `resale` | нет | `"personal"` | personal allows other cities; resale is restricted to Almaty. |
+| `criteria` | `string` | нет | `""` | Human-readable decisive criteria shown in context. |
+| `rules` | `Rules` \| `null` | нет | `null` | Optional declarative category rules (filters, regex extractors, compare keys, units). |
+| `other_cities` | `boolean` | нет | `false` | Include cities outside Almaty (personal mode only). |
+| `shipping` | `number` \| `null` | нет | `null` | Expected shipping cost in KZT; set 0 for local pickup. |
+| `costs` | `number` | нет | `0` | Additional non-shipping expenses in KZT (inspection, accessories, fees). |
+| `resale_price` | `number` \| `null` | нет | `null` | Assumed resale exit price in KZT (resale mode). |
+| `resale_basis` | `string` | нет | `""` | Evidence or rationale backing resale_price. |
+| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100). |
+| `alert_checks` | `boolean` | нет | `true` | Also notify on uncertain matches. Disabling can miss relevant listings. All remain in results. |
+| `alerts` | array[`new` \| `drop` \| `edit`] | нет | `["new", "drop", "edit"]` | Event kinds emitted by monitoring. |
+| `interval` | `integer` | нет | `300` | Fresh check interval in seconds (>=60). |
+| `full_interval` | `integer` | нет | `86400` | Full crawl interval in seconds (>=interval and >=300). |
+
+### `EvidenceItem`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `quote` | `string` | да | — | Exact quote from title, description, or params. |
+| `source` | `string` | нет | — | Origin field such as title, description, or param key. |
+| `value` | `string` \| `integer` \| `number` \| `boolean` \| `null` | нет | — | Normalized value backed by the quote. |
+
+### `ExtractRule`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `key` | `string` | да | — | Fact key stored in analysis.facts and evidence. |
+| `pattern` | `string` | да | — | Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased. |
+| `value` | `string` \| `integer` \| `number` \| `boolean` \| `null` | нет | `null` | Fixed value assigned on match; overrides pattern capture group. |
+| `required` | `boolean` | нет | `false` | If true, listings without this extracted fact are held in check. |
+
+### `RankedQuery`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `query` | `string` | да | — | Search text sorted by OLX relevance. |
+| `category_id` | `integer` \| `null` | нет | `null` | Optional OLX category ID to scope the ranked search. |
+
+### `ResaleScenario`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `resale_price` | `number` | да | — | Assumed exit price in KZT. |
+| `resale_basis` | `string` | да | — | Explicit rationale or comparable basis for resale_price. |
+| `costs` | `number` | да | — | Full non-shipping costs in KZT. |
+| `shipping` | `number` \| `null` | нет | `null` | Shipping cost in KZT; set 0 for pickup. |
+| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100). |
+| `minimum_profit` | `number` | нет | `0` | Target minimum net profit in KZT. |
+
+### `ReviewBatchItem`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `offer_id` | `integer` | да | — | Listing ID. |
+| `version` | `integer` | да | — | Version from offer/offers. |
+| `revision` | `integer` | да | — | Revision from offer/offers. |
+| `decision` | `match` \| `exclude` \| `check` | да | — | Verdict; must be 'check' when conflict=true. |
+| `reason` | `string` | да | — | Explanation. |
+| `facts` | `object` | да | — | Facts; known price_unit must match unit. |
+| `evidence` | `object` | да | — | Fact key -> quote string, {quote, source?, value?}, or list. |
+| `unit` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | да | — | Selling unit. |
+| `question` | `string` | нет | `""` | Required if decision='check'. |
+| `conflict` | `boolean` | нет | `false` | True if sources disagree. |
+| `photo_checked` | `boolean` | нет | `false` | True if photos inspected. |
+| `duplicate_of` | `integer` \| `null` | нет | `null` | Original listing ID in same revision. |
+
+### `Rules`
+
+| Поле | Тип | Обязательное | По умолчанию | Описание |
+|---|---|---|---|---|
+| `exclude_title` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by title. |
+| `exclude_text` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by full text. |
+| `require_text` | array[`string`] | нет | — | Regexes that must all match the listing text. |
+| `require_working` | `boolean` | нет | `false` | Require explicit working-condition wording before matching. |
+| `extract` | array[`ExtractRule`] | нет | — | Declarative regex rules to extract normalized facts. |
+| `compare_keys` | array[`string`] | нет | — | Fact keys used (alongside unit) to group comparable price peers. |
+| `unit_default` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | нет | `"unknown"` | Default selling unit when listing text does not specify one. |
+| `require_unit` | `piece` \| `kit` \| `pair` \| `body` \| `null` | нет | `null` | Exclude or hold listings whose detected unit differs. |
+
 ## Промпты (Prompts)
 
 | Имя | Аргументы | Описание |

@@ -59,6 +59,7 @@ def build_snapshot() -> dict[str, Any]:
     async def collect() -> dict[str, Any]:
         tools = await server.list_tools()
         resources = await server.list_resources()
+        templates = await server.list_resource_templates()
         prompts = await server.list_prompts()
         return {
             "tools": [
@@ -79,6 +80,15 @@ def build_snapshot() -> dict[str, Any]:
                     "mime_type": r.mime_type or "",
                 }
                 for r in sorted(resources, key=lambda x: str(x.uri))
+            ],
+            "resource_templates": [
+                {
+                    "uri_template": t.uri_template,
+                    "name": t.name or "",
+                    "description": (t.description or "").strip(),
+                    "mime_type": t.mime_type or "",
+                }
+                for t in sorted(templates, key=lambda x: x.uri_template)
             ],
             "prompts": [
                 {
@@ -159,6 +169,52 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         f"| `{res['uri']}` | `{res['name']}` | `{res['mime_type']}` | {res['description']} |"
         for res in snapshot["resources"]
     )
+
+    lines.extend(
+        [
+            "",
+            "## Шаблоны ресурсов (Resource Templates)",
+            "",
+            "| URI Template | Имя | MIME | Описание |",
+            "|---|---|---|---|",
+        ]
+    )
+    lines.extend(
+        f"| `{tpl['uri_template']}` | `{tpl['name']}` | `{tpl['mime_type']}` | {tpl['description']} |"
+        for tpl in snapshot["resource_templates"]
+    )
+
+    defs: dict[str, dict[str, Any]] = {}
+    for tool in snapshot["tools"]:
+        for name, schema in (tool["input_schema"].get("$defs") or {}).items():
+            if isinstance(schema, dict) and schema.get("properties"):
+                defs.setdefault(name, schema)
+    if defs:
+        lines.extend(["", "## Схемы входных объектов (`$defs`)"])
+        for name in sorted(defs):
+            schema = defs[name]
+            props = schema.get("properties") or {}
+            req_set = set(schema.get("required") or [])
+            lines.extend(
+                [
+                    "",
+                    f"### `{name}`",
+                    "",
+                    "| Поле | Тип | Обязательное | По умолчанию | Описание |",
+                    "|---|---|---|---|---|",
+                ]
+            )
+            for fname, prop in props.items():
+                req = "да" if fname in req_set else "нет"
+                default = (
+                    f"`{json.dumps(prop['default'], ensure_ascii=False)}`"
+                    if "default" in prop
+                    else "—"
+                )
+                fdesc = str(prop.get("description") or "").replace("|", "\\|")
+                lines.append(
+                    f"| `{fname}` | {_format_type(prop)} | {req} | {default} | {fdesc} |"
+                )
 
     lines.extend(
         [

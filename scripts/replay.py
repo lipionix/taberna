@@ -66,7 +66,7 @@ def replay(pages, *, alert_checks=True, rules=DEFAULT_DDR4_RULES):
         api.watch(p, "start")
         fixture.write_text("{}")
         initial = api.sync(p)["run"]
-        if initial["todo"] or initial["error"]:
+        if initial is None or initial["todo"] or initial["error"]:
             raise ValueError("Incomplete baseline")
         data = {}
         for page in pages:
@@ -79,7 +79,8 @@ def replay(pages, *, alert_checks=True, rules=DEFAULT_DDR4_RULES):
         fixture.write_text(json.dumps(data))
         run = api.sync(p, mode="fresh", budget=8)["run"]
         if (
-            len(data) != 8
+            run is None
+            or len(data) != 8
             or run["unique"] != len({r["id"] for page in pages for r in page["rows"]})
             or run["error"] not in ("request budget", None)
         ):

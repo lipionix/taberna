@@ -389,6 +389,7 @@ class Admin(Case):
                 (dump(segs), run_row["id"]),
             )
         requeued = api.sync(p, budget=1, mode="retry")["run"]
+        assert requeued is not None
         self.assertEqual(requeued["mode"], "retry")
         self.assertGreaterEqual(requeued["requests"], 1)
         # Pause preserves checked timestamp

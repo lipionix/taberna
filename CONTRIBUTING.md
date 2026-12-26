@@ -23,6 +23,7 @@ uv sync --locked --python 3.13
 make lock-check     # uv.lock согласован с pyproject.toml
 make docs-sync      # перегенерировать docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
 make docs-check     # проверить актуальность MCP-справочника и снапшота
+git config core.hooksPath .githooks  # опционально: запускать docs-check на pre-commit
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check

@@ -50,11 +50,15 @@ class Monitor(Case):
         self.assertTrue(
             any("plan 1: incomplete; inspect status" in msg for msg in logs.output)
         )
-        self.assertEqual(api.status(1)["run"]["error"], "offline")
+        run1 = api.status(1)["run"]
+        assert run1 is not None
+        self.assertEqual(run1["error"], "offline")
         self.feed(sample())
         ops.tick(True)
         self.assertEqual(self.kinds(), ["summary", "gap"])
-        self.assertFalse(api.status(1)["run"]["todo"])
+        run2 = api.status(1)["run"]
+        assert run2 is not None
+        self.assertFalse(run2["todo"])
 
     def test_extend(self):
         self.feed({"*": {"0": {"data": [lot(200)]}}})

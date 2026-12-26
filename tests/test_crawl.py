@@ -32,15 +32,18 @@ class Collection(Case):
         }
         self.feed(d)
         first = api.sync(1, 1)["run"]
+        assert first is not None
         self.assertEqual(first["error"], "request budget")
         api.mark(1, 42, note="note")
         broken = api.sync(1)["run"]
+        assert broken is not None
         self.assertEqual(broken["error"], "disconnected")
         self.assertEqual(broken["todo"][0]["offset"], 3)
         self.assertEqual(broken["unique"], 4)
         d["жедел жад"]["3"] = {"data": [lot(3)]}
         self.feed(d)
         end = api.sync(1)["run"]
+        assert end is not None
         self.assertEqual(end["id"], first["id"])
         self.assertEqual(end["gaps"], [])
         self.assertEqual(
@@ -55,6 +58,7 @@ class Collection(Case):
             {"*": {"0": {"data": [lot(2)], "links": {"next": {"href": "?offset=0"}}}}}
         )
         r = api.sync(1, 100)["run"]
+        assert r is not None
         self.assertTrue(r["gaps"])
         self.assertFalse(r["todo"])
         self.assertIn("unresolved", {x["state"] for x in r["segments"].values()})
@@ -81,6 +85,7 @@ class Collection(Case):
 
         with patch("taberna.crawl.fetch", side_effect=page):
             r = api.sync(1, 100)["run"]
+        assert r is not None
         self.assertEqual(r["unique"], 3)
         self.assertTrue(r["gaps"])
         self.assertFalse(r["todo"])
@@ -159,6 +164,7 @@ class Collection(Case):
         p = api.plan(api.Config(goal="DDR4", ranked=[{"query": "озу"}]))["id"]
         with patch("taberna.crawl.fetch", return_value={"data": []}) as request:
             run = api.sync(p, budget=1)["run"]
+        assert run is not None
         self.assertFalse(run["todo"])
         self.assertEqual(request.call_args.args[1]["sort_by"], "relevance:desc")
 
@@ -173,6 +179,7 @@ class Collection(Case):
         with patch("taberna.crawl.fetch", return_value={"data": []}) as request:
             r = api.sync(p)["run"]
             params = [c.args[1] for c in request.call_args_list]
+        assert r is not None
         self.assertEqual(len(r["segments"]), 3)
         self.assertEqual(
             [q["sort_by"] for q in params],
@@ -200,6 +207,7 @@ class Collection(Case):
             return_value={"data": rows, "metadata": {"total_elements": 50}},
         ):
             r = api.sync(1, budget=1)["run"]
+        assert r is not None
         first_seg = next(iter(r["segments"].values()))
         self.assertEqual(first_seg["state"], "observed")
 

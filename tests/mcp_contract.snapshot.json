@@ -55,6 +55,20 @@
       "name": "triage_queue"
     }
   ],
+  "resource_templates": [
+    {
+      "description": "Saved configuration and state for a single plan ID (JSON).",
+      "mime_type": "application/json",
+      "name": "plan-detail",
+      "uri_template": "taberna://plan/{plan_id}"
+    },
+    {
+      "description": "Current run status, coverage, gaps, and categories_seen for a plan ID (JSON).",
+      "mime_type": "application/json",
+      "name": "plan-status",
+      "uri_template": "taberna://status/{plan_id}"
+    }
+  ],
   "resources": [
     {
       "description": "Review and review_batch contract: evidence formats, conflict/unit rules, and duplicate handling.",
@@ -365,10 +379,413 @@
       },
       "name": "offer",
       "output_schema": {
+        "$defs": {
+          "ComparisonInfo": {
+            "properties": {
+              "bargain_profit": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Estimated net profit after bargain discount in KZT."
+              },
+              "break_even_purchase": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Max purchase price KZT to break even."
+              },
+              "break_even_resale": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Minimum exit price KZT to break even."
+              },
+              "calculated_at": {
+                "description": "Unix timestamp of calculation.",
+                "type": "integer"
+              },
+              "count": {
+                "description": "Number of comparable peers used.",
+                "type": "integer"
+              },
+              "criteria": {
+                "description": "Criteria string used for comparison.",
+                "type": "string"
+              },
+              "discount_pct": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Discount vs peer median in percent (positive means cheaper)."
+              },
+              "examples": {
+                "description": "Peer listing examples (id, url, city, price).",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "max_purchase": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Max purchase price KZT to hit scenario minimum_profit."
+              },
+              "median": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Median asking price of peers in KZT."
+              },
+              "net_savings": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Estimated net savings vs peer median after shipping/costs."
+              },
+              "profit": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Estimated net profit at ask price in KZT."
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Min/max asking price of peers in KZT."
+              },
+              "reason": {
+                "description": "Explanation when comparison is unavailable.",
+                "type": "string"
+              },
+              "shipping_limit": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Max shipping KZT before losing advantage."
+              },
+              "shipping_limit_after_costs": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Max shipping KZT remaining after other costs."
+              },
+              "warnings": {
+                "description": "Pricing and assumption warnings.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "examples",
+              "median",
+              "range",
+              "discount_pct",
+              "reason",
+              "calculated_at",
+              "criteria",
+              "warnings",
+              "shipping_limit",
+              "break_even_resale",
+              "break_even_purchase",
+              "max_purchase",
+              "profit",
+              "bargain_profit"
+            ],
+            "title": "ComparisonInfo",
+            "type": "object"
+          },
+          "OfferSummary": {
+            "properties": {
+              "analysis": {
+                "additionalProperties": true,
+                "description": "Current assessment or saved review (decision, facts, evidence, unit, photo_checked).",
+                "type": "object"
+              },
+              "category": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX category metadata."
+              },
+              "city": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Listing city name."
+              },
+              "city_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX city ID."
+              },
+              "currency": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Price currency code."
+              },
+              "description": {
+                "description": "Listing description.",
+                "type": "string"
+              },
+              "favorite": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ],
+                "description": "Favorite flag."
+              },
+              "hidden": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ],
+                "description": "Hidden flag."
+              },
+              "id": {
+                "description": "OLX listing ID.",
+                "type": "integer"
+              },
+              "in_scope": {
+                "description": "True if the listing belongs to the current plan revision.",
+                "type": "boolean"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Raw location metadata."
+              },
+              "missing": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Timestamp when missing from search."
+              },
+              "note": {
+                "description": "Personal note attached to this listing.",
+                "type": "string"
+              },
+              "params": {
+                "description": "Listing attribute pairs.",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pending_detail": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "description": "True/1 if missing from search and awaiting direct card check."
+              },
+              "photos": {
+                "description": "Photo URLs (capped to 20).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "price": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Listed price in KZT or null."
+              },
+              "price_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Price type (e.g. price, arranged)."
+              },
+              "review_state": {
+                "description": "Host review state: current, stale, or unreviewed.",
+                "type": "string"
+              },
+              "seller_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX seller user ID."
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX listing availability status."
+              },
+              "title": {
+                "description": "Listing title.",
+                "type": "string"
+              },
+              "url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX listing URL."
+              },
+              "version": {
+                "description": "Current stored version of the listing.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "title",
+              "price",
+              "currency",
+              "url",
+              "city",
+              "in_scope",
+              "pending_detail",
+              "review_state",
+              "photos",
+              "analysis"
+            ],
+            "title": "OfferSummary",
+            "type": "object"
+          }
+        },
         "properties": {
           "comparison": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/$defs/ComparisonInfo"
           },
           "gaps": {
             "items": {
@@ -388,8 +805,7 @@
             "type": "integer"
           },
           "offer": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/$defs/OfferSummary"
           },
           "photos_total": {
             "type": "integer"
@@ -2175,6 +2591,55 @@
             "title": "CategorySeen",
             "type": "object"
           },
+          "CoverageInfo": {
+            "properties": {
+              "exclusive_by_segment": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Segment key -> count of IDs found only there.",
+                "type": "object"
+              },
+              "mode": {
+                "description": "Run mode (full, fresh, retry).",
+                "type": "string"
+              },
+              "requests": {
+                "description": "HTTP requests spent in this run.",
+                "type": "integer"
+              },
+              "run_id": {
+                "description": "Run ID covered by this snapshot.",
+                "type": "integer"
+              },
+              "search_ids": {
+                "description": "Distinct listing IDs found via search segments.",
+                "type": "integer"
+              },
+              "segment_states": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Count of search segments by state (observed, unresolved, untried, etc.).",
+                "type": "object"
+              },
+              "single_segment_ids": {
+                "description": "IDs discovered by only one search segment.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "run_id",
+              "mode",
+              "requests",
+              "search_ids",
+              "single_segment_ids",
+              "exclusive_by_segment",
+              "segment_states"
+            ],
+            "title": "CoverageInfo",
+            "type": "object"
+          },
           "PlanRow": {
             "properties": {
               "baseline": {
@@ -2242,6 +2707,112 @@
             ],
             "title": "PlanRow",
             "type": "object"
+          },
+          "RunInfo": {
+            "properties": {
+              "coverage": {
+                "$ref": "#/$defs/CoverageInfo"
+              },
+              "ended": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Unix end timestamp or null."
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last error message if any."
+              },
+              "gaps": {
+                "description": "Segment keys that are not yet observed or split.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "Run ID.",
+                "type": "integer"
+              },
+              "mode": {
+                "description": "Run mode (full, fresh, retry).",
+                "type": "string"
+              },
+              "plan": {
+                "description": "Plan ID.",
+                "type": "integer"
+              },
+              "requests": {
+                "description": "HTTP requests performed in this run.",
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Plan revision when the run started.",
+                "type": "integer"
+              },
+              "segments": {
+                "additionalProperties": true,
+                "description": "Per-segment crawl state and pagination info.",
+                "type": "object"
+              },
+              "started": {
+                "description": "Unix start timestamp.",
+                "type": "number"
+              },
+              "todo": {
+                "description": "Remaining queued segment tasks.",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unfinished_full": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "ID of an unfinished full run for this plan, if any."
+              },
+              "unique": {
+                "description": "Distinct listing IDs recorded in hits.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "plan",
+              "revision",
+              "mode",
+              "started",
+              "ended",
+              "requests",
+              "todo",
+              "segments",
+              "error",
+              "unfinished_full",
+              "gaps",
+              "unique",
+              "coverage"
+            ],
+            "title": "RunInfo",
+            "type": "object"
           }
         },
         "properties": {
@@ -2257,7 +2828,16 @@
           "plan": {
             "$ref": "#/$defs/PlanRow"
           },
-          "run": {}
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         },
         "required": [
           "plan",
@@ -2351,6 +2931,55 @@
             "title": "CategorySeen",
             "type": "object"
           },
+          "CoverageInfo": {
+            "properties": {
+              "exclusive_by_segment": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Segment key -> count of IDs found only there.",
+                "type": "object"
+              },
+              "mode": {
+                "description": "Run mode (full, fresh, retry).",
+                "type": "string"
+              },
+              "requests": {
+                "description": "HTTP requests spent in this run.",
+                "type": "integer"
+              },
+              "run_id": {
+                "description": "Run ID covered by this snapshot.",
+                "type": "integer"
+              },
+              "search_ids": {
+                "description": "Distinct listing IDs found via search segments.",
+                "type": "integer"
+              },
+              "segment_states": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Count of search segments by state (observed, unresolved, untried, etc.).",
+                "type": "object"
+              },
+              "single_segment_ids": {
+                "description": "IDs discovered by only one search segment.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "run_id",
+              "mode",
+              "requests",
+              "search_ids",
+              "single_segment_ids",
+              "exclusive_by_segment",
+              "segment_states"
+            ],
+            "title": "CoverageInfo",
+            "type": "object"
+          },
           "PlanRow": {
             "properties": {
               "baseline": {
@@ -2418,6 +3047,112 @@
             ],
             "title": "PlanRow",
             "type": "object"
+          },
+          "RunInfo": {
+            "properties": {
+              "coverage": {
+                "$ref": "#/$defs/CoverageInfo"
+              },
+              "ended": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Unix end timestamp or null."
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last error message if any."
+              },
+              "gaps": {
+                "description": "Segment keys that are not yet observed or split.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "Run ID.",
+                "type": "integer"
+              },
+              "mode": {
+                "description": "Run mode (full, fresh, retry).",
+                "type": "string"
+              },
+              "plan": {
+                "description": "Plan ID.",
+                "type": "integer"
+              },
+              "requests": {
+                "description": "HTTP requests performed in this run.",
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Plan revision when the run started.",
+                "type": "integer"
+              },
+              "segments": {
+                "additionalProperties": true,
+                "description": "Per-segment crawl state and pagination info.",
+                "type": "object"
+              },
+              "started": {
+                "description": "Unix start timestamp.",
+                "type": "number"
+              },
+              "todo": {
+                "description": "Remaining queued segment tasks.",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unfinished_full": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "ID of an unfinished full run for this plan, if any."
+              },
+              "unique": {
+                "description": "Distinct listing IDs recorded in hits.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "plan",
+              "revision",
+              "mode",
+              "started",
+              "ended",
+              "requests",
+              "todo",
+              "segments",
+              "error",
+              "unfinished_full",
+              "gaps",
+              "unique",
+              "coverage"
+            ],
+            "title": "RunInfo",
+            "type": "object"
           }
         },
         "properties": {
@@ -2433,7 +3168,16 @@
           "plan": {
             "$ref": "#/$defs/PlanRow"
           },
-          "run": {}
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         },
         "required": [
           "plan",

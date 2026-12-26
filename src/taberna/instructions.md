@@ -6,6 +6,7 @@ Read these resources when needed instead of guessing contracts:
 - `taberna://guide/review-contract` — `review`/`review_batch` invariants (`evidence`, `conflict`, `unit`, `duplicate_of`).
 - `taberna://guide/workflows` — standard call chains (discovery, control plan, batch triage, resale, monitoring).
 - `taberna://plans` — current saved plans list (JSON).
+- `taberna://plan/{plan_id}` and `taberna://status/{plan_id}` — single plan config and live status templates (JSON).
 Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`.
 
 ## Search planning

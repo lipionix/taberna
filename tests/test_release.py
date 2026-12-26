@@ -43,9 +43,13 @@ class Release(Case):
                 "458": {"0": {"data": [pair, lot(2, 2000, "Оперативка")]}},
             }
         )
-        partial = api.sync(1, budget=1)["run"]["coverage"]
+        partial_run = api.sync(1, budget=1)["run"]
+        assert partial_run is not None
+        partial = partial_run["coverage"]
         self.assertEqual(partial["segment_states"], {"pending": 1, "untried": 1})
-        full = api.sync(1)["run"]["coverage"]
+        full_run = api.sync(1)["run"]
+        assert full_run is not None
+        full = full_run["coverage"]
         self.assertEqual(full["search_ids"], 2)
         self.assertEqual(full["single_segment_ids"], 1)
         self.assertEqual(full["exclusive_by_segment"], {"city_id=1&category_id=458": 1})
@@ -97,6 +101,7 @@ class Release(Case):
         api.watch(1, "start")
         ops.tick()
         full = api.sync(1, budget=1)["run"]
+        assert full is not None
         data = sample()
         data["жедел жад"]["0"]["data"].append(lot(44))
         self.feed(data)
@@ -104,11 +109,13 @@ class Release(Case):
             db.execute("update runs set started=started-350,ended=ended-20")
         ops.tick()
         fresh = api.status(1)["run"]
+        assert fresh is not None
         self.assertEqual(fresh["mode"], "fresh")
         self.assertEqual(fresh["unfinished_full"], full["id"])
         self.assertEqual(api.events(1)["events"][-1]["id"], 44)
         ops.tick()
         current = api.status(1)["run"]
+        assert current is not None
         self.assertEqual(current["id"], full["id"])
         self.assertFalse(current["todo"])
         self.assertIsNone(current["unfinished_full"])
@@ -119,10 +126,16 @@ class Release(Case):
         data = sample()
         data["жедел жад"]["0"] = "offline"
         self.feed(data)
-        self.assertEqual(api.sync(1)["run"]["error"], "offline")
-        self.assertEqual(api.sync(1)["run"]["unique"], 7)
+        run_off = api.sync(1)["run"]
+        assert run_off is not None
+        self.assertEqual(run_off["error"], "offline")
+        run_partial = api.sync(1)["run"]
+        assert run_partial is not None
+        self.assertEqual(run_partial["unique"], 7)
         self.feed(sample())
-        self.assertEqual(api.sync(1)["run"]["unique"], 9)
+        run_all = api.sync(1)["run"]
+        assert run_all is not None
+        self.assertEqual(run_all["unique"], 9)
 
     def test_invalid_page_atomic(self):
         self.create()
@@ -134,6 +147,7 @@ class Release(Case):
                 row.update(bad)
             self.feed({"*": {"0": {"data": [lot(1), row]}}})
             run = api.sync(1, mode="full")["run"]
+            assert run is not None and run["error"] is not None
             self.assertIn("Invalid OLX response", run["error"])
             self.assertEqual(run["unique"], 0)
 
@@ -230,9 +244,12 @@ class Release(Case):
         card = api.results(1, "check")["items"]
         self.assertTrue(any(x["id"] == 2 and x["pending_detail"] for x in card))
         with patch("taberna.crawl.fetch", side_effect=source.Limited("429")):
-            self.assertEqual(api.sync(1)["run"]["error"], "429")
+            run_429 = api.sync(1)["run"]
+            assert run_429 is not None
+            self.assertEqual(run_429["error"], "429")
         self.assertIsNone(api.offer(1, 1)["comparison"]["discount_pct"])
         run = api.sync(1)["run"]
+        assert run is not None
         self.assertEqual(run["unique"], 9)
         self.assertEqual(run["coverage"]["search_ids"], 8)
         self.assertNotIn("detail", run["coverage"]["exclusive_by_segment"])
@@ -325,6 +342,7 @@ class Release(Case):
 
         with patch("taberna.crawl.fetch", side_effect=split_page):
             run = api.sync(1)["run"]
+        assert run is not None
         self.assertFalse(run["gaps"])
         self.assertEqual(api.offer(1, 1)["offer"]["status"], "unavailable")
 
@@ -342,13 +360,18 @@ class Release(Case):
         api.watch(1, "start")
         ops.tick()
         full = api.sync(1, budget=1)["run"]
+        assert full is not None
         data = sample()
         data["458"]["0"] = "offline"
         self.feed(data)
-        self.assertEqual(api.sync(1, mode="fresh")["run"]["error"], "offline")
+        fresh_err = api.sync(1, mode="fresh")["run"]
+        assert fresh_err is not None
+        self.assertEqual(fresh_err["error"], "offline")
         self.feed(sample())
         ops.tick(True)
-        self.assertEqual(api.status(1)["run"]["id"], full["id"])
+        resumed = api.status(1)["run"]
+        assert resumed is not None
+        self.assertEqual(resumed["id"], full["id"])
 
     def test_results_filters_sort_cursor_and_categories(self):
         self.create()

@@ -196,10 +196,15 @@ class ContractTest(unittest.TestCase):
 
     def test_instructions_cover_tools_resources_prompts_and_modes(self) -> None:
         import asyncio
+        import re
+        from pathlib import Path
+
+        from taberna import guides
 
         server = _build_server()
         tools = asyncio.run(server.list_tools())
         resources = asyncio.run(server.list_resources())
+        templates = asyncio.run(server.list_resource_templates())
         prompts = asyncio.run(server.list_prompts())
 
         for tool in tools:
@@ -208,12 +213,69 @@ class ContractTest(unittest.TestCase):
         for res in resources:
             with self.subTest(resource=str(res.uri)):
                 self.assertIn(str(res.uri), INSTRUCTIONS)
+        for tpl in templates:
+            with self.subTest(template=tpl.uri_template):
+                self.assertIn(tpl.uri_template, INSTRUCTIONS)
         for prompt in prompts:
             with self.subTest(prompt=prompt.name):
                 self.assertIn(prompt.name, INSTRUCTIONS)
         for mode in ("resume", "full", "fresh", "retry"):
             with self.subTest(sync_mode=mode):
                 self.assertIn(mode, INSTRUCTIONS)
+
+        # Reverse anti-drift: every taberna:// URI referenced in instructions,
+        # guides, or README must match a registered resource or template.
+        registered_uris = {str(r.uri) for r in resources} | {
+            t.uri_template for t in templates
+        }
+        texts = {
+            "instructions.md": INSTRUCTIONS,
+            "guides.py": Path(guides.__file__).read_text(encoding="utf-8"),
+            "README.md": Path("README.md").read_text(encoding="utf-8"),
+        }
+        for label, text in texts.items():
+            for match in re.findall(r"taberna://[a-z0-9_./{}-]+", text):
+                uri = match.rstrip(".")
+                with self.subTest(source=label, uri=uri):
+                    self.assertIn(uri, registered_uris)
+
+    def test_mcp_resource_templates_readable(self) -> None:
+        import asyncio
+        import os
+        import tempfile
+
+        from taberna import api
+        from taberna.schemas import Config
+
+        server = _build_server()
+        templates = asyncio.run(server.list_resource_templates())
+        self.assertEqual(
+            {t.uri_template for t in templates},
+            {"taberna://plan/{plan_id}", "taberna://status/{plan_id}"},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"TABERNA_HOME": tmp}),
+        ):
+            created = api.plan(Config(goal="Widget", queries=["widget"]))
+            plan_id = created["id"]
+            plan_res = asyncio.run(server.read_resource(f"taberna://plan/{plan_id}"))
+            plan_raw = (
+                plan_res[0].content
+                if hasattr(plan_res[0], "content")
+                else str(plan_res[0])
+            )
+            self.assertEqual(json.loads(plan_raw)["id"], plan_id)
+
+            status_res = asyncio.run(
+                server.read_resource(f"taberna://status/{plan_id}")
+            )
+            status_raw = (
+                status_res[0].content
+                if hasattr(status_res[0], "content")
+                else str(status_res[0])
+            )
+            self.assertEqual(json.loads(status_raw)["plan"]["id"], plan_id)
 
     def test_mcp_resources_and_prompts_readable(self) -> None:
         import asyncio

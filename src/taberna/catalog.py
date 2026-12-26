@@ -405,7 +405,7 @@ def offer_detail(
         config = {**config, **scenario.model_dump()}
     x = next(pool(db, plan, offer_id), None)
     if not x:
-        raise ValueError("Not found")
+        raise ValueError(f"Not found: offer {offer_id} in plan {plan_id}")
 
     def read(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in db.execute(sql, args)]
