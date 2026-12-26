@@ -1,17 +1,23 @@
 import json
 import os
+import sqlite3
 import subprocess
 import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
+
+from . import __version__
 
 
 class Limited(Exception):
     pass
 
 
-def fetch(db, params, detail=None):
+def fetch(
+    db: sqlite3.Connection, params: dict[str, Any], detail: int | None = None
+) -> dict[str, Any]:
     fixture = os.getenv("TABERNA_FIXTURE")
     if fixture is not None:
         if not fixture.strip():
@@ -38,8 +44,8 @@ def fetch(db, params, detail=None):
         f"{detail}/" if detail else "?" + urlencode(params)
     )
     # One public GET, no curlrc, redirects, cookies or automatic retries.
-    response = subprocess.run(
-        [
+    response = subprocess.run(  # noqa: S603
+        [  # noqa: S607
             "curl",
             "-q",
             "--silent",
@@ -49,7 +55,7 @@ def fetch(db, params, detail=None):
             "--max-filesize",
             "8000000",
             "--user-agent",
-            "Taberna/0.1.0",
+            f"Taberna/{__version__}",
             "--header",
             "Accept: application/json",
             "--write-out",

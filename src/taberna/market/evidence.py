@@ -101,12 +101,7 @@ def infer_kind(text: str) -> str | None:
     return None
 
 
-def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
-    out: list[tuple[str, object, str]] = []
-
-    def add(key, value, quote):
-        out.append((key, value, quote))
-
+def _extract_ram_fields(text: str, add) -> None:
     for m in re.finditer(r"\b(?:ddr|ддр)-(?:200|266|333|400)\b", text):
         add("ddr", "DDR1", m.group())
     for m in re.finditer(r"\b(?:ddr|ддр)[\s-]*(3l|[12345])\b", text):
@@ -177,15 +172,31 @@ def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
                 else "total_gb"
             )
             add(field, int(m[1]), m.group())
-    for m in re.finditer(
-        r"\b(?:прода(?:ется|ются)\s+(?:только\s+)?(?:парой|комплектом)|продается\s+(?:оригинальный\s+)?(?:парный\s+)?комплект\s+оперативной\s+памяти)\b",
-        text,
-    ):
-        add("price_unit", "kit", m.group())
-    for m in re.finditer(_PRICE_KIT, text):
-        add("price_unit", "kit", m.group())
-    for m in re.finditer(_PRICE_PIECE, text):
-        add("price_unit", "piece", m.group())
+
+
+_BRAND_PATTERNS = {
+    "Levi's": r"\b(?:levis|levi[’'\s]+s|ливайс\w*|левис\w*)\b",
+    "Canon": r"\b(?:canon|кэнон|кенон)\b",
+    "Nikon": r"\b(?:nikon|никон)\b",
+    "Sony": r"\b(?:sony|сони)\b",
+    "Fujifilm": r"\b(?:fujifilm|fuji|фуджи)\b",
+    "Edifier": r"\b(?:edifier|эдифиер|эдифаер)\b",
+    "JBL": r"\b(?:jbl|джейбиэль)\b",
+    "Yamaha": r"\b(?:yamaha|ямаха)\b",
+    "Logitech": r"\b(?:logitech|лоджитек)\b",
+    "KingBank": r"\bkingbank\b",
+    "GeIL": r"\bgeil\b",
+    "G.Skill": r"\bg[. -]?skill\b",
+    "ADATA": r"\badata\b",
+    "Kingston": r"\b(?:kingston|кингстон)\b",
+    "Crucial": r"\b(?:crucial|крушиал)\b",
+    "Samsung": r"\b(?:samsung|самсунг)\b",
+    "Corsair": r"\b(?:corsair|корсар)\b",
+    "Hynix": r"\b(?:hynix|хайникс)\b",
+}
+
+
+def _extract_condition_and_identity(text: str, kind: str | None, add) -> str:
     # Remove negative phrases before looking for positive condition terms.
     text = re.sub(r"\bне\s+(?:неисправ\w*|сломан\w*)\b", " ", text)
     # Past non-use ("почти не работала") does not establish a current fault.
@@ -201,32 +212,12 @@ def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
             text,
         ):
             add("condition", "faulty", m.group())
-    faults = list(re.finditer(_FAULT, text))
-    for m in faults:
+    for m in re.finditer(_FAULT, text):
         add("condition", "faulty", m.group())
     clean = re.sub(_FAULT, " ", text)
     for m in re.finditer(_WORK, clean):
         add("condition", "working", m.group())
-    for brand, pattern in {
-        "Levi's": r"\b(?:levis|levi[’'\s]+s|ливайс\w*|левис\w*)\b",
-        "Canon": r"\b(?:canon|кэнон|кенон)\b",
-        "Nikon": r"\b(?:nikon|никон)\b",
-        "Sony": r"\b(?:sony|сони)\b",
-        "Fujifilm": r"\b(?:fujifilm|fuji|фуджи)\b",
-        "Edifier": r"\b(?:edifier|эдифиер|эдифаер)\b",
-        "JBL": r"\b(?:jbl|джейбиэль)\b",
-        "Yamaha": r"\b(?:yamaha|ямаха)\b",
-        "Logitech": r"\b(?:logitech|лоджитек)\b",
-        "KingBank": r"\bkingbank\b",
-        "GeIL": r"\bgeil\b",
-        "G.Skill": r"\bg[. -]?skill\b",
-        "ADATA": r"\badata\b",
-        "Kingston": r"\b(?:kingston|кингстон)\b",
-        "Crucial": r"\b(?:crucial|крушиал)\b",
-        "Samsung": r"\b(?:samsung|самсунг)\b",
-        "Corsair": r"\b(?:corsair|корсар)\b",
-        "Hynix": r"\b(?:hynix|хайникс)\b",
-    }.items():
+    for brand, pattern in _BRAND_PATTERNS.items():
         for m in re.finditer(pattern, text):
             add("brand", brand, m.group())
     # Alphanumeric model identifiers are compared exactly.
@@ -241,8 +232,10 @@ def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
             m.group(),
         ):
             add("model", m.group().upper(), m.group())
-    if kind not in ("shirt", "camera", "speakers"):
-        return out
+    return text
+
+
+def _extract_category_fields(text: str, add) -> None:
     for m in re.finditer(
         r"\b(?:размер\w*|өлшем\w*|size)\s*[: ]*\s*(xxl|xl|xs|s|m|l|\d{2})\b", text
     ):
@@ -279,6 +272,27 @@ def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
     }.items():
         for m in re.finditer(pattern, text):
             add("speaker_count", count, m.group())
+
+
+def _fields(text: str, kind: str | None) -> list[tuple[str, object, str]]:
+    out: list[tuple[str, object, str]] = []
+
+    def add(key: str, value: object, quote: str) -> None:
+        out.append((key, value, quote))
+
+    _extract_ram_fields(text, add)
+    for m in re.finditer(
+        r"\b(?:прода(?:ется|ются)\s+(?:только\s+)?(?:парой|комплектом)|продается\s+(?:оригинальный\s+)?(?:парный\s+)?комплект\s+оперативной\s+памяти)\b",
+        text,
+    ):
+        add("price_unit", "kit", m.group())
+    for m in re.finditer(_PRICE_KIT, text):
+        add("price_unit", "kit", m.group())
+    for m in re.finditer(_PRICE_PIECE, text):
+        add("price_unit", "piece", m.group())
+    text = _extract_condition_and_identity(text, kind, add)
+    if kind in ("shirt", "camera", "speakers"):
+        _extract_category_fields(text, add)
     return out
 
 

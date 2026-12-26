@@ -1,39 +1,51 @@
 PYTHON ?= 3.13
 
-.PHONY: sync lock-check lint format format-check typecheck test build smoke smoke-systemd check
+.PHONY: help sync lock-check lint format format-check typecheck shellcheck test-fast test build smoke smoke-systemd clean check
 
-sync:
+help: ## Show available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
+
+sync: ## Install locked dependencies for PYTHON
 	uv sync --locked --python $(PYTHON)
 
-lock-check:
+lock-check: ## Verify uv.lock matches pyproject.toml
 	uv lock --check
 
-lint:
+lint: ## Run ruff linter
 	uv run --locked ruff check src scripts tests
 
-format:
+format: ## Format code with ruff
 	uv run --locked ruff format src scripts tests
 
-format-check:
+format-check: ## Verify ruff formatting
 	uv run --locked ruff format --check src scripts tests
 
-typecheck:
+typecheck: ## Run ty type checker
 	uv run --locked ty check
 
-test:
+shellcheck: ## Lint shell scripts (requires shellcheck)
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/*.sh; else echo "shellcheck not installed; skipping"; fi
+
+test-fast: ## Run fast targeted unit and contract tests via pytest
+	uv run --locked pytest tests/test_contract.py tests/test_market.py tests/test_pilot.py tests/test_release.py
+
+test: ## Run full tests with branch coverage (>=90%) via pytest
 	rm -f .coverage .coverage.*
-	uv run --locked coverage run -m unittest discover -q
+	uv run --locked coverage run -m pytest
 	uv run --locked coverage combine
 	uv run --locked coverage report
 
-build:
+build: ## Build sdist and wheel via uv build --no-sources
 	rm -rf dist
 	uv build --no-sources
 
-smoke:
+smoke: ## Build sdist->wheel and test isolated installation
 	scripts/smoke.sh --python $(PYTHON)
 
-smoke-systemd:
+smoke-systemd: ## Offline smoke test including temporary systemd user unit
 	scripts/smoke.sh --offline --systemd --python $(PYTHON)
 
-check: lock-check lint format-check typecheck test build smoke
+clean: ## Remove build and cache artifacts
+	rm -rf dist build .coverage .coverage.* .ruff_cache .pytest_cache
+
+check: lock-check lint format-check typecheck shellcheck test build smoke ## Run full verification suite (no systemd)

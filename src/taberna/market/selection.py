@@ -112,6 +112,211 @@ def result_order(card, target):
     )
 
 
+_TARGET_KEYS = (
+    "ddr",
+    "speed",
+    "form_factor",
+    "ecc",
+    "modules",
+    "module_gb",
+    "total_gb",
+    "brand",
+    "size",
+    "camera_type",
+    "lens",
+    "lens_range",
+    "speaker_type",
+    "speaker_count",
+    "model",
+)
+
+_GENERIC_STOP = {
+    "для",
+    "себя",
+    "найди",
+    "купить",
+    "алматы",
+    "продам",
+    "более",
+    "the",
+    "for",
+    "find",
+    "in",
+    "a",
+    "of",
+}
+
+
+def _check_early_rules(
+    offer: dict,
+    sources: list[tuple[str, str]],
+    text: str,
+    wanted: str | None,
+    target: dict,
+    facts: dict,
+    evidence: dict,
+    conflict: bool,
+) -> tuple[str, str, str] | None:
+    if not text.strip():
+        return ("check", "Нет текста для проверки", "Что именно продаётся?")
+    if (
+        contains(text, NEGATIVE)
+        or contains(sources[0][1], r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
+    ) and not contains(text, SALE):
+        return ("exclude", "Объявление о покупке", "")
+    if facts.get("condition") == "faulty":
+        return ("exclude", "Продавец указывает неисправность", "")
+    if (
+        wanted == "ram"
+        and target.get("ddr")
+        and facts.get("ddr")
+        and facts["ddr"] != target["ddr"]
+    ):
+        if {target["ddr"], facts["ddr"]} == {"DDR3", "DDR3L"}:
+            return (
+                "check",
+                "DDR3 и DDR3L требуют проверки совместимости",
+                "Какое напряжение поддерживает модуль?",
+            )
+        return ("exclude", "Не совпадает поколение памяти", "")
+    if wanted == "ram" and contains(
+        text,
+        r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
+    ):
+        return (
+            "check",
+            "Продажа по частям исключена",
+            "Что входит в указанную цену?",
+        )
+    if wanted == "ram" and contains(
+        text,
+        r"\b(?:озу|оперативк\w*|(?:оперативн\w*\s+)?память|планк\w*|жедел\s+жад\w*)\s+(?:прода\w*\s+)?(?:отдельно|бөлек)\b|\bотдельно\s+(?:продам\s+)?(?:озу|оперативк\w*|память)\b",
+    ):
+        return (
+            "check",
+            "Память предлагается отдельно от комплекта",
+            "Какая полная цена за память и можно ли её проверить?",
+        )
+    if wanted and accessory(sources[0][1], wanted):
+        return ("exclude", "Продаётся другой товар или аксессуар", "")
+    if wanted == "ram" and contains(text, NO_RAM):
+        return ("exclude", "Память не входит в комплект", "")
+    if wanted == "ram" and (
+        other := other_product(normalize(offer.get("title") or ""), text)
+    ):
+        return ("exclude", other, "")
+    if wanted == "ram" and contains(
+        sources[0][1],
+        r"^(?:продам\s+)?(?:игровой\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
+    ):
+        return (
+            "check",
+            "Возможно, память продаётся в составе устройства",
+            "Память продаётся отдельно и по какой цене?",
+        )
+    if facts.get("layout") == "ambiguous":
+        return (
+            "check",
+            "Неясен порядок чисел в записи комплекта",
+            "Сколько планок и какой объём каждой?",
+        )
+    if conflict:
+        return (
+            "check",
+            "Характеристики в объявлении противоречат друг другу",
+            _question(k for k in evidence if facts.get(k) is None),
+        )
+    if (
+        wanted
+        and not contains(text, KINDS[wanted])
+        and infer_kind(text) != wanted
+        and not (
+            wanted == "camera" and facts.get("lens") is not None and facts.get("brand")
+        )
+    ):
+        return ("check", "Тип товара не подтверждён", "Что входит в продажу?")
+    return None
+
+
+def _match_target_facts(
+    target: dict,
+    facts: dict,
+    wanted: str | None,
+    kind: str | None,
+    goal: str,
+    text: str,
+    plan: dict,
+) -> tuple[str, str, str]:
+    decision, reason, question = "match", "Текст соответствует запросу", ""
+    for key in _TARGET_KEYS:
+        if target.get(key) is None or _compatible(key, target[key], facts.get(key)):
+            continue
+        if key in facts:
+            return ("exclude", f"Не совпадает характеристика «{_LABELS[key]}»", "")
+        return (
+            "check",
+            f"Не подтверждена характеристика «{_LABELS[key]}»",
+            _question([key]),
+        )
+    if (
+        kind == "ram"
+        and (target.get("modules") or 0) > 1
+        and facts.get("price_unit") == "piece"
+    ):
+        return ("check", "Цена за одну планку", "Какова полная цена комплекта?")
+    if wanted == "camera" and facts.get("lens") is None:
+        return ("check", "Комплектация камеры не указана", "Есть объектив в комплекте?")
+    if wanted == "speakers" and (
+        not facts.get("speaker_type") or not facts.get("speaker_count")
+    ):
+        return (
+            "check",
+            "Тип или количество колонок не указаны",
+            "Колонки активные или пассивные, сколько их?",
+        )
+    if wanted == "speakers" and facts.get("speaker_type") == "passive":
+        reason += ". Для пассивных колонок потребуется усилитель"
+    if (
+        kind == "ram"
+        and (plan.get("mode") == "resale" or target.get("condition") == "working")
+        and facts.get("condition") != "working"
+    ):
+        return (
+            "check",
+            "Исправность не подтверждена",
+            "Все планки проверены и работают?",
+        )
+    if wanted == "shirt" and contains(
+        goal, r"\b(?:оригинал\w*|original|түпнұсқа\w*)\b"
+    ):
+        return (
+            "check",
+            "Подлинность требует проверки",
+            "Есть фото бирок и подтверждение подлинности?",
+        )
+    if not wanted:
+        tokens = [
+            w for w in WORD.findall(goal) if len(w) >= 3 and w not in _GENERIC_STOP
+        ]
+        words = WORD.findall(text)
+        numbers = set(re.findall(r"\b\d+\b", goal))
+        if not numbers.issubset(re.findall(r"\b\d+\b", text)):
+            return (
+                "check",
+                "Числовые характеристики запроса не подтверждены",
+                "Уточните модель и характеристики товара.",
+            )
+        if not tokens or not any(near(a, b) for a in tokens for b in words):
+            return (
+                "check",
+                "Совпадение с запросом не подтверждено",
+                "Это искомый товар?",
+            )
+    if facts.get("condition") == "working":
+        reason += ". Исправность заявлена продавцом"
+    return (decision, reason, question)
+
+
 def assess(offer: dict, plan: dict) -> dict:
     """Return a provisional decision. Missing information is kept for review."""
     goal = plan_goal(plan)
@@ -120,219 +325,19 @@ def assess(offer: dict, plan: dict) -> dict:
     text = " ".join(t for _, t in sources)
     kind = wanted or infer_kind(text)
     facts, evidence, conflict = extract(sources, kind)
-    decision, reason, question = "match", "Текст соответствует запросу", ""
     if facts.get("condition") == "working" and contains(
         text,
         r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested)\b|\bрабоч\w*\s*\?",
     ):
         facts["condition"] = "unknown"
-    if not text.strip():
-        decision, reason, question = (
-            "check",
-            "Нет текста для проверки",
-            "Что именно продаётся?",
-        )
-    elif (
-        contains(text, NEGATIVE)
-        or contains(sources[0][1], r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
-    ) and not contains(text, SALE):
-        decision, reason = "exclude", "Объявление о покупке"
-    elif facts.get("condition") == "faulty":
-        decision, reason = "exclude", "Продавец указывает неисправность"
-    elif (
-        wanted == "ram"
-        and target.get("ddr")
-        and facts.get("ddr")
-        and facts["ddr"] != target["ddr"]
-    ):
-        if {target["ddr"], facts["ddr"]} == {"DDR3", "DDR3L"}:
-            decision, reason, question = (
-                "check",
-                "DDR3 и DDR3L требуют проверки совместимости",
-                "Какое напряжение поддерживает модуль?",
-            )
-        else:
-            decision, reason = "exclude", "Не совпадает поколение памяти"
-    elif wanted == "ram" and contains(
-        text,
-        r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
-    ):
-        decision, reason, question = (
-            "check",
-            "Продажа по частям исключена",
-            "Что входит в указанную цену?",
-        )
-    elif wanted == "ram" and contains(
-        text,
-        r"\b(?:озу|оперативк\w*|(?:оперативн\w*\s+)?память|планк\w*|жедел\s+жад\w*)\s+(?:прода\w*\s+)?(?:отдельно|бөлек)\b|\bотдельно\s+(?:продам\s+)?(?:озу|оперативк\w*|память)\b",
-    ):
-        decision, reason, question = (
-            "check",
-            "Память предлагается отдельно от комплекта",
-            "Какая полная цена за память и можно ли её проверить?",
-        )
-    elif wanted and accessory(sources[0][1], wanted):
-        decision, reason = "exclude", "Продаётся другой товар или аксессуар"
-    elif wanted == "ram" and contains(text, NO_RAM):
-        decision, reason = "exclude", "Память не входит в комплект"
-    elif wanted == "ram" and (
-        other := other_product(normalize(offer.get("title") or ""), text)
-    ):
-        decision, reason = "exclude", other
-    elif wanted == "ram" and contains(
-        sources[0][1],
-        r"^(?:продам\s+)?(?:игровой\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
-    ):
-        decision, reason, question = (
-            "check",
-            "Возможно, память продаётся в составе устройства",
-            "Память продаётся отдельно и по какой цене?",
-        )
-    elif facts.get("layout") == "ambiguous":
-        decision, reason, question = (
-            "check",
-            "Неясен порядок чисел в записи комплекта",
-            "Сколько планок и какой объём каждой?",
-        )
-    elif conflict:
-        decision, reason = (
-            "check",
-            "Характеристики в объявлении противоречат друг другу",
-        )
-        question = _question(k for k in evidence if facts.get(k) is None)
-    elif (
-        wanted
-        and not contains(text, KINDS[wanted])
-        and infer_kind(text) != wanted
-        and not (
-            wanted == "camera" and facts.get("lens") is not None and facts.get("brand")
-        )
-    ):
-        decision, reason, question = (
-            "check",
-            "Тип товара не подтверждён",
-            "Что входит в продажу?",
-        )
-    else:
-        for key in (
-            "ddr",
-            "speed",
-            "form_factor",
-            "ecc",
-            "modules",
-            "module_gb",
-            "total_gb",
-            "brand",
-            "size",
-            "camera_type",
-            "lens",
-            "lens_range",
-            "speaker_type",
-            "speaker_count",
-            "model",
-        ):
-            if target.get(key) is None or _compatible(key, target[key], facts.get(key)):
-                continue
-            if key in facts:
-                decision, reason = (
-                    "exclude",
-                    f"Не совпадает характеристика «{_LABELS[key]}»",
-                )
-                break
-            decision, reason, question = (
-                "check",
-                f"Не подтверждена характеристика «{_LABELS[key]}»",
-                _question([key]),
-            )
-            break
-        if (
-            decision == "match"
-            and kind == "ram"
-            and (target.get("modules") or 0) > 1
-            and facts.get("price_unit") == "piece"
-        ):
-            decision, reason, question = (
-                "check",
-                "Цена за одну планку",
-                "Какова полная цена комплекта?",
-            )
-        if decision == "match" and wanted == "camera" and facts.get("lens") is None:
-            decision, reason, question = (
-                "check",
-                "Комплектация камеры не указана",
-                "Есть объектив в комплекте?",
-            )
-        if (
-            decision == "match"
-            and wanted == "speakers"
-            and (not facts.get("speaker_type") or not facts.get("speaker_count"))
-        ):
-            decision, reason, question = (
-                "check",
-                "Тип или количество колонок не указаны",
-                "Колонки активные или пассивные, сколько их?",
-            )
-        if (
-            decision == "match"
-            and wanted == "speakers"
-            and facts.get("speaker_type") == "passive"
-        ):
-            reason += ". Для пассивных колонок потребуется усилитель"
-        if (
-            decision == "match"
-            and kind == "ram"
-            and (plan.get("mode") == "resale" or target.get("condition") == "working")
-            and facts.get("condition") != "working"
-        ):
-            decision, reason, question = (
-                "check",
-                "Исправность не подтверждена",
-                "Все планки проверены и работают?",
-            )
-        if (
-            decision == "match"
-            and wanted == "shirt"
-            and contains(goal, r"\b(?:оригинал\w*|original|түпнұсқа\w*)\b")
-        ):
-            decision, reason, question = (
-                "check",
-                "Подлинность требует проверки",
-                "Есть фото бирок и подтверждение подлинности?",
-            )
-        if decision == "match" and not wanted:
-            # Generic queries have no category-specific rules. Require a meaningful shared term.
-            stop = {
-                "для",
-                "себя",
-                "найди",
-                "купить",
-                "алматы",
-                "продам",
-                "более",
-                "the",
-                "for",
-                "find",
-                "in",
-                "a",
-                "of",
-            }
-            tokens = [w for w in WORD.findall(goal) if len(w) >= 3 and w not in stop]
-            words = WORD.findall(text)
-            numbers = set(re.findall(r"\b\d+\b", goal))
-            if not numbers.issubset(re.findall(r"\b\d+\b", text)):
-                decision, reason, question = (
-                    "check",
-                    "Числовые характеристики запроса не подтверждены",
-                    "Уточните модель и характеристики товара.",
-                )
-            elif not tokens or not any(near(a, b) for a in tokens for b in words):
-                decision, reason, question = (
-                    "check",
-                    "Совпадение с запросом не подтверждено",
-                    "Это искомый товар?",
-                )
-        if decision == "match" and facts.get("condition") == "working":
-            reason += ". Исправность заявлена продавцом"
+    early = _check_early_rules(
+        offer, sources, text, wanted, target, facts, evidence, conflict
+    )
+    decision, reason, question = (
+        early
+        if early is not None
+        else _match_target_facts(target, facts, wanted, kind, goal, text, plan)
+    )
     if (
         decision == "match"
         and offer.get("price")

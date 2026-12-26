@@ -61,7 +61,7 @@ class Collection(Case):
         self.assertEqual(r["unique"], 1)
 
     def test_bounds(self):
-        def page(db, params, detail):
+        def page(_db, params, _detail):
             if "filter_float_price:from" not in params:
                 return {
                     "data": [lot(44, None)],

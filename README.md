@@ -96,7 +96,7 @@ umask 077
 
 Backup требует новый путь на файловой системе с жёсткими ссылками. Проверенная копия появляется целиком с правами 0600. Restore создаёт временную копию для проверки и сохраняет прежнюю исправную БД рядом с рабочей. Учитывайте место под обе копии. После восстановления запросите новый снимок results. Запрет доступа и более длинная пауза сохраняются. JSON предназначен для анализа. Для удаления отключите MCP, выполните `systemctl --user disable --now taberna.service`, удалите созданный unit и выполните `systemctl --user daemon-reload`. Каталог проекта и .venv можно убрать отдельно, сохранив каталог данных и резервные копии.
 
-Команды для разработчика и ограничения собраны в [PROJECT_STATE.md](PROJECT_STATE.md) и [CONTRIBUTING.md](CONTRIBUTING.md). Результаты проверок и границы пилота приведены в [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
+Команды для разработчика и ограничения собраны в [AGENTS.md](AGENTS.md), [PROJECT_STATE.md](PROJECT_STATE.md), [CONTRIBUTING.md](CONTRIBUTING.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). История изменений — в [CHANGELOG.md](CHANGELOG.md). Результаты проверок и границы пилота приведены в [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 
 ## Сборка и проверка перед выпуском
 

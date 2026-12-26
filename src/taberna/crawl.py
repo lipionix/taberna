@@ -202,44 +202,118 @@ def check_detail(db, p, r, i, page, now):
     db.execute("update items set missing=? where plan=? and id=?", (now, p, i))
 
 
-def sync(db, p, budget=8, mode="resume", worker=False):
+def _select_run(db, p: int, plan: dict, mode: str, worker: bool) -> dict:
+    previous = status(db, p)["run"]
+    if (
+        mode == "resume"
+        and previous
+        and previous["unfinished_full"]
+        and (
+            not previous["todo"]
+            or (
+                worker
+                and previous["mode"] == "fresh"
+                and previous["error"] not in (None, "request budget")
+                and all(task_key(t) in previous["segments"] for t in previous["todo"])
+            )
+        )
+    ):
+        previous = status(db, p, previous["unfinished_full"])["run"]
+    if (
+        mode == "resume"
+        and previous
+        and previous["todo"]
+        and previous["revision"] == plan["revision"]
+        and (not plan["baseline"] or previous["mode"] == "full")
+    ):
+        return previous
+    mode = "full" if mode == "resume" or plan["baseline"] else mode
+    rid = new_run(db, plan, mode)
+    db.commit()
+    return status(db, p, rid)["run"]
+
+
+def _queue_missing_details(
+    db, p: int, plan: dict, r: dict, rid: int, now: float
+) -> None:
+    if (
+        not r["todo"]
+        and r["mode"] == "full"
+        and all(s["state"] in ("observed", "split") for s in r["segments"].values())
+    ):
+        r["todo"] = [
+            dict(detail=x[0])
+            for x in db.execute(
+                """select items.id from items join offers using(id)
+            where plan=? and scope=? and items.last_seen <= ? and json_extract(body,'$.status') is not 'unavailable'
+            and not exists(select 1 from hits where run=? and hits.id=items.id)""",
+                (p, plan["revision"], r["started"], rid),
+            )
+        ]
+        db.executemany(
+            "update items set missing=? where plan=? and id=?",
+            ((now, p, job["detail"]) for job in r["todo"]),
+        )
+
+
+def _handle_step_error(r: dict, seg: dict, t: dict, e: Exception) -> str:
+    error = (
+        str(e)
+        if isinstance(e, (Limited, OSError))
+        else "Invalid OLX response: " + type(e).__name__
+    )
+    seg.update(state="error", last=time.time(), reason=error)
+    if isinstance(e, Limited):
+        r["todo"].insert(0, t)
+        return error
+    # Do not let one bad page prevent a watch from ever starting.
+    # During a complete outage keep the baseline pending.
+    seg["failures"] = seg.get("failures", 0) + 1
+    if seg["failures"] >= 3 and any(
+        s.get("reported") is not None for s in r["segments"].values()
+    ):
+        seg.update(state="unresolved", offset=t.get("offset"))
+    else:
+        r["todo"].append(t)
+    return error
+
+
+def _finish_run_if_done(db, p: int, plan: dict, r: dict, rid: int) -> None:
+    if r["todo"]:
+        return
+    # Commit the final page, baseline transition and summary together.
+    current = plan_row(db, p)
+    if r["mode"] == "full" and current["revision"] == plan["revision"]:
+        if current["baseline"] and current["state"] == "active":
+            completed = status(db, p, rid)["run"]
+            emit(
+                db,
+                p,
+                "summary",
+                dict(
+                    run=rid,
+                    unique=completed["coverage"]["search_ids"],
+                    gaps=completed["gaps"],
+                    open="results",
+                ),
+            )
+        if current["state"] in ("once", "active"):
+            db.execute(
+                "update plans set full=?,baseline=0 where id=?",
+                (time.time(), p),
+            )
+
+
+def sync(
+    db, p: int, budget: int = 8, mode: str = "resume", worker: bool = False
+) -> dict:
     with lock("collector.lock"):
         plan = plan_row(db, p)
         if worker and plan["state"] != "active":
             return status(db, p)
         if plan["state"] == "deleted":
             raise ValueError("Deleted plan")
-        previous = status(db, p)["run"]
-        if (
-            mode == "resume"
-            and previous
-            and previous["unfinished_full"]
-            and (
-                not previous["todo"]
-                or (
-                    worker
-                    and previous["mode"] == "fresh"
-                    and previous["error"] not in (None, "request budget")
-                    and all(
-                        task_key(t) in previous["segments"] for t in previous["todo"]
-                    )
-                )
-            )
-        ):
-            previous = status(db, p, previous["unfinished_full"])["run"]
-        if (
-            mode == "resume"
-            and previous
-            and previous["todo"]
-            and previous["revision"] == plan["revision"]
-            and (not plan["baseline"] or previous["mode"] == "full")
-        ):
-            r = previous
-        else:
-            mode = "full" if mode == "resume" or plan["baseline"] else mode
-            rid = new_run(db, plan, mode)
-            db.commit()
-            r = status(db, p, rid)["run"]
+        r = _select_run(db, p, plan, mode, worker)
         rid = r["id"]
         r["error"] = None
         for attempt in range(budget):
@@ -247,9 +321,8 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                 break
             t = r["todo"].pop(0)
             detail = t.get("detail")
-            key = task_key(t)
             seg = r["segments"].setdefault(
-                key, dict(started=time.time(), requests=0, unique=0)
+                task_key(t), dict(started=time.time(), requests=0, unique=0)
             )
             seg.pop("reason", None)
             seg.update(requests=seg["requests"] + 1, state="pending")
@@ -284,27 +357,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                     seg.update(state="observed", unique=1, last=now)
                 else:
                     advance(db, p, r, t, page, seg, now)
-                    if (
-                        not r["todo"]
-                        and r["mode"] == "full"
-                        and all(
-                            s["state"] in ("observed", "split")
-                            for s in r["segments"].values()
-                        )
-                    ):
-                        r["todo"] = [
-                            dict(detail=x[0])
-                            for x in db.execute(
-                                """select items.id from items join offers using(id)
-                            where plan=? and scope=? and items.last_seen <= ? and json_extract(body,'$.status') is not 'unavailable'
-                            and not exists(select 1 from hits where run=? and hits.id=items.id)""",
-                                (p, plan["revision"], r["started"], rid),
-                            )
-                        ]
-                        db.executemany(
-                            "update items set missing=? where plan=? and id=?",
-                            ((now, p, job["detail"]) for job in r["todo"]),
-                        )
+                    _queue_missing_details(db, p, plan, r, rid, now)
                 seg.pop("failures", None)
                 db.execute("update plans set checked=? where id=?", (now, p))
             except (
@@ -319,24 +372,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                 RecursionError,
             ) as e:
                 db.rollback()
-                r["error"] = (
-                    str(e)
-                    if isinstance(e, (Limited, OSError))
-                    else "Invalid OLX response: " + type(e).__name__
-                )
-                seg.update(state="error", last=time.time(), reason=r["error"])
-                if isinstance(e, Limited):
-                    r["todo"].insert(0, t)
-                else:
-                    # Do not let one bad page prevent a watch from ever starting.
-                    # During a complete outage keep the baseline pending.
-                    seg["failures"] = seg.get("failures", 0) + 1
-                    if seg["failures"] >= 3 and any(
-                        s.get("reported") is not None for s in r["segments"].values()
-                    ):
-                        seg.update(state="unresolved", offset=t.get("offset"))
-                    else:
-                        r["todo"].append(t)
+                r["error"] = _handle_step_error(r, seg, t, e)
             if r["todo"] and not r["error"] and attempt == budget - 1:
                 r["error"] = "request budget"
             db.execute(
@@ -350,28 +386,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
                     rid,
                 ),
             )
-            if not r["todo"]:
-                # Commit the final page, baseline transition and summary together.
-                current = plan_row(db, p)
-                if r["mode"] == "full" and current["revision"] == plan["revision"]:
-                    if current["baseline"] and current["state"] == "active":
-                        completed = status(db, p, rid)["run"]
-                        emit(
-                            db,
-                            p,
-                            "summary",
-                            dict(
-                                run=rid,
-                                unique=completed["coverage"]["search_ids"],
-                                gaps=completed["gaps"],
-                                open="results",
-                            ),
-                        )
-                    if current["state"] in ("once", "active"):
-                        db.execute(
-                            "update plans set full=?,baseline=0 where id=?",
-                            (time.time(), p),
-                        )
+            _finish_run_if_done(db, p, plan, r, rid)
             db.commit()
             if r["error"]:
                 break

@@ -5,8 +5,10 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
@@ -32,11 +34,11 @@ PRAGMA user_version=2;
 """
 
 
-def dump(value):
+def dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def home():
+def home() -> Path:
     root = os.environ.get("TABERNA_HOME")
     if root is None:
         return Path.home() / ".local/share/taberna"
@@ -46,7 +48,7 @@ def home():
 
 
 @contextmanager
-def lock(name, exclusive=True):
+def lock(name: str, exclusive: bool = True) -> Generator[None]:
     root = home()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / name).open("a") as f:
@@ -60,7 +62,7 @@ def lock(name, exclusive=True):
 
 
 @contextmanager
-def connect():
+def connect() -> Generator[sqlite3.Connection]:
     with (
         lock("database.lock", False),
         closing(sqlite3.connect(home() / "data.sqlite", timeout=10)) as db,
@@ -90,20 +92,27 @@ def connect():
             yield db
 
 
-def one(db, sql, *args):
+def one(db: sqlite3.Connection, sql: str, *args: Any) -> dict[str, Any]:
     row = db.execute(sql, args).fetchone()
     if row is None:
         raise ValueError("Not found")
     return dict(row)
 
 
-def plan_row(db, p):
+def plan_row(db: sqlite3.Connection, p: int) -> dict[str, Any]:
     row = one(db, "select * from plans where id=?", p)
     row["config"] = json.loads(row["config"])
     return row
 
 
-def emit(db, p, kind, data, i=None, v=None):
+def emit(
+    db: sqlite3.Connection,
+    p: int,
+    kind: str,
+    data: Any,
+    i: int | None = None,
+    v: int | None = None,
+) -> None:
     db.execute(
         "insert or ignore into events(plan,at,kind,id,version,payload) values(?,?,?,?,?,?)",
         (p, time.time(), kind, i, v, dump(data)),

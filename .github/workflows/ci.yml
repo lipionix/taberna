@@ -54,10 +54,14 @@ jobs:
       - name: Type check
         run: uv run --locked --no-sync ty check
 
+      - name: Lint shell scripts
+        if: matrix.python-version == '3.13'
+        run: shellcheck scripts/*.sh
+
       - name: Run tests with coverage
         run: |
           rm -f .coverage .coverage.*
-          uv run --locked --no-sync coverage run -m unittest discover -q
+          uv run --locked --no-sync coverage run -m pytest
           uv run --locked --no-sync coverage combine
           uv run --locked --no-sync coverage report
 

@@ -60,8 +60,8 @@
 Снимки и индивидуальные метки хранятся локально вне Git. Для первых двух выборок пары файлов — 0/blind и next/holdout. Для проверки отключённых сомнительных сигналов добавьте --matches-only.
 
 ```bash
-uv run --locked --offline python -m scripts.measure --windows .private/trial/{0,1,2,delayed}.jsonl
-uv run --locked --offline python -m scripts.replay .private/trial/final.jsonl --labels .private/trial/last.json
+uv run --locked --offline python -m scripts.measure --windows "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}"/trial/{0,1,2,delayed}.jsonl
+uv run --locked --offline python -m scripts.replay "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}"/trial/final.jsonl --labels "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}"/trial/last.json
 ```
 
 ## Предыдущий аудит версии 0db158f
@@ -90,7 +90,7 @@ uv run --locked --offline python -m scripts.replay .private/trial/final.jsonl --
 
 При пустой исходной сводке повтор страниц дал 309 событий new вместо прежних 337. Среди 24 размеченных пришло 19 сигналов, включая все 4 подходящих и 3 лишних. С alert_checks=false пришло 7 сигналов на 367 ID. Среди размеченных сигнал получили 3 из 4 подходящих и 1 спорный. Поэтому по умолчанию check остаётся включённым. В обычном первом проходе формируется одна сводка.
 
-Для повтора с локальным приватным снимком запустите `uv run python -m scripts.replay .private/field1/sample.jsonl` и повторите с `--matches-only`. Снимок не входит в Git. Выборка мала и использовалась при доработке. Для решения о релизе остаются независимая разметка, замеры на повторных опросах с разрешённым доступом и проверка реальных решений покупателя. В этом аудите новых обращений к OLX не было.
+Для повтора с локальным приватным снимком запустите `uv run python -m scripts.replay "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}/field1/sample.jsonl"` и повторите с `--matches-only`. Снимок хранится вне репозитория (не входит в Git). Выборка мала и использовалась при доработке. Для решения о релизе остаются независимая разметка, замеры на повторных опросах с разрешённым доступом и проверка реальных решений покупателя. В этом аудите новых обращений к OLX не было.
 
 ## Исходная проверка через MCP
 
@@ -165,6 +165,6 @@ A нашёл 26 из 178 контрольных ID (14,6%). Внутри A за�
 Локальное воспроизведение из корня проекта при наличии закрытого файла замера
 
 ```bash
-uv run python -m scripts.measure .private/field1/sample.jsonl
-uv run python -m scripts.replay .private/field1/sample.jsonl
+uv run python -m scripts.measure "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}/field1/sample.jsonl"
+uv run python -m scripts.replay "${TABERNA_PRIVATE:-$HOME/.local/share/taberna-private}/field1/sample.jsonl"
 ```

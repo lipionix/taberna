@@ -26,7 +26,7 @@ def pool(db: Connection, plan: dict, offer_id: int | None = None) -> Iterator[di
       coalesce(missing>items.last_seen,0) pending_detail,
       exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
       from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
-      and reviews.version=offers.version and reviews.revision=? where items.plan=? and {predicate}""",
+      and reviews.version=offers.version and reviews.revision=? where items.plan=? and {predicate}""",  # noqa: S608
         (
             plan["revision"],
             plan["id"],

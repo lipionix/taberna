@@ -17,9 +17,11 @@ class Storage(Case):
 
     def test_backup_is_private_and_never_publishes_an_invalid_copy(self):
         self.create()
-        with patch("taberna.ops.checked", side_effect=ValueError("failed")):
-            with self.assertRaisesRegex(ValueError, "failed"):
-                ops.command("backup", self.backup)
+        with (
+            patch("taberna.ops.checked", side_effect=ValueError("failed")),
+            self.assertRaisesRegex(ValueError, "failed"),
+        ):
+            ops.command("backup", self.backup)
         self.assertFalse(self.backup.exists())
         ops.command("backup", self.backup)
         self.assertEqual(self.backup.stat().st_mode & 0o777, 0o600)

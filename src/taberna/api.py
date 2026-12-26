@@ -82,6 +82,8 @@ def plan(config: Config, replace: PositiveInt | None = None) -> dict:
             p = replace
         else:
             p = db.execute("insert into plans(config) values(?)", (cfg,)).lastrowid
+            if p is None:
+                raise ValueError("Failed to create plan")
         return plan_row(db, p)
 
 

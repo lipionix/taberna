@@ -98,7 +98,17 @@ def worker(once=False):
             tick()
 
 
-TABLES = "plans offers history updates items reviews runs hits events".split()
+TABLES = [
+    "plans",
+    "offers",
+    "history",
+    "updates",
+    "items",
+    "reviews",
+    "runs",
+    "hits",
+    "events",
+]
 
 
 def checked(db):
@@ -137,7 +147,7 @@ def checked(db):
             shape = "array" if field == "todo" else "object"
             if db.execute(
                 f"""select 1 from {table} where
-                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",
+                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",  # noqa: S608
                 (shape,),
             ).fetchone():
                 raise ValueError(f"Invalid JSON: {table}.{field}")
@@ -215,14 +225,17 @@ def command(action, arg):
                 curl=shutil.which("curl"),
                 access=dict(db.execute("select * from settings")),
                 counts={
-                    t: db.execute(f"select count(*) from {t}").fetchone()[0]
+                    t: db.execute(f"select count(*) from {t}").fetchone()[0]  # noqa: S608
                     for t in TABLES
                 },
             )
         db.execute("begin")
         export = {}
         for table in TABLES:
-            export[table] = [dict(r) for r in db.execute(f"select * from {table}")]
+            export[table] = [
+                dict(r)
+                for r in db.execute(f"select * from {table}")  # noqa: S608
+            ]
             for row in export[table]:
                 for key in ("config", "body", "payload", "todo", "segments", "result"):
                     if key in row:

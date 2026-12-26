@@ -67,130 +67,53 @@ def _analysis(offer: dict, plan: dict) -> dict:
     )
 
 
-def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
-    """Compare observed full asking prices. Missing facts never become exact matches.
-
-    `bargain` is a hypothetical percentage reduction in purchase price. Shipping
-    and costs are amounts in KZT. A resale basis must be supplied to show profit.
-    """
-    now = int(time.time())
-    result = {
-        "count": 0,
-        "examples": [],
-        "median": None,
-        "range": None,
-        "discount_pct": None,
-        "reason": "",
-        "calculated_at": now,
-        "criteria": "",
-        "warnings": [],
-        "shipping_limit": None,
-        "break_even_resale": None,
-        "break_even_purchase": None,
-        "max_purchase": None,
-        "profit": None,
-        "bargain_profit": None,
-        "net_savings": None,
-    }
-    analysis = _analysis(target, plan)
-    facts = analysis["facts"]
-    kind = facts.get("kind", "generic")
-    required = {
-        "ram": ("ddr", "modules", "module_gb", "price_unit"),
-        "camera": ("brand", "model", "lens"),
-        "speakers": ("brand", "model", "speaker_type", "speaker_count"),
-        "shirt": ("brand", "size"),
-    }.get(kind, ("model",))
-    # Compare all known material characteristics, including condition and ECC.
-    comparable = set(required) | {"condition", "brand", "model"}
-    if kind == "ram":
-        comparable.update(("form_factor", "ecc", "total_gb", "speed"))
-    elif kind == "camera":
-        comparable.update(("camera_type", "lens_range"))
-    result["criteria"] = ", ".join(sorted(comparable))
-    if (
-        analysis.get("decision") != "match"
-        or target.get("pending_detail")
-        or target.get("status") in UNAVAILABLE
-        or (
-            target.get("last_seen") is not None
-            and now - target["last_seen"] > 90 * 86400
+def _resale_metrics(result: dict, target_price: float, plan: dict) -> None:
+    resale = plan.get("resale_price")
+    costs = plan.get("costs", 0)
+    shipping = plan.get("shipping")
+    if not (_amount(costs) and (shipping is None or _amount(shipping))):
+        return
+    known_cost = costs + (shipping or 0)
+    result["break_even_resale"] = round(target_price + known_cost, 2)
+    if shipping is None:
+        result["warnings"].append("Доставка неизвестна и не включена в расчёт")
+    if _amount(resale) and resale > 0 and str(plan.get("resale_basis") or "").strip():
+        result["break_even_purchase"] = round(resale - known_cost, 2)
+        result["max_purchase"] = round(
+            resale - known_cost - plan.get("minimum_profit", 0), 2
         )
-        or target.get("review_state") == "stale"
-        or target.get("duplicate_of") is not None
-    ):
-        result["reason"] = "Исключено, дубликат или требуется повторный разбор"
-        return result
-    if (
-        kind == "ram"
-        and facts.get("modules") not in (None, 1)
-        and facts.get("price_unit") == "piece"
-    ):
-        result["reason"] = "Цена за одну планку, нужна стоимость комплекта"
-        return result
-    if analysis.get("unit") in (None, "unknown", ""):
-        result["reason"] = "Нужно уточнить единицу продажи"
-        return result
-    if analysis.get("conflict") or any(
-        facts.get(k) in (None, "unknown", "") for k in required
-    ):
-        result["reason"] = (
-            "Недостаточно непротиворечивых характеристик для точного сравнения"
-        )
-        return result
-    if plan.get("mode") == "resale" and not is_almaty(target.get("city")):
-        result["reason"] = "Для перепродажи требуется подтверждённый город Алматы"
-        return result
-    target_price = market_price(target)
-    if target_price is None:
-        result["reason"] = "Неизвестна полная положительная цена в KZT"
-        return result
-
-    if plan.get("mode") == "resale":
-        resale = plan.get("resale_price")
-        costs = plan.get("costs", 0)
-        shipping = plan.get("shipping")
-        if _amount(costs) and (shipping is None or _amount(shipping)):
-            known_cost = costs + (shipping or 0)
-            result["break_even_resale"] = round(target_price + known_cost, 2)
-            if shipping is None:
-                result["warnings"].append("Доставка неизвестна и не включена в расчёт")
-            if (
-                _amount(resale)
-                and resale > 0
-                and str(plan.get("resale_basis") or "").strip()
-            ):
-                result["break_even_purchase"] = round(resale - known_cost, 2)
-                result["max_purchase"] = round(
-                    resale - known_cost - plan.get("minimum_profit", 0), 2
-                )
-                result["profit"] = round(resale - target_price - known_cost, 2)
-                bargain = plan.get("bargain", 0)
-                if _amount(bargain) and 0 < bargain <= 100:
-                    result["bargain_profit"] = round(
-                        resale - target_price * (1 - bargain / 100) - known_cost, 2
-                    )
-    if kind == "camera" and facts.get("lens"):
-        result["warnings"].append("Проверьте одинаковую модель и состояние объективов")
-    if facts.get("condition") in (None, "unknown", ""):
-        result["warnings"].append(
-            "Состояние не подтверждено, сопоставимость ограничена"
-        )
-    if result["break_even_resale"] is not None:
-        result["assumptions"] = {
-            k: plan.get(k)
-            for k in (
-                "resale_price",
-                "resale_basis",
-                "costs",
-                "shipping",
-                "bargain",
-                "minimum_profit",
+        result["profit"] = round(resale - target_price - known_cost, 2)
+        bargain = plan.get("bargain", 0)
+        if _amount(bargain) and 0 < bargain <= 100:
+            result["bargain_profit"] = round(
+                resale - target_price * (1 - bargain / 100) - known_cost, 2
             )
-            if k in plan
-        }
-    examples = []
-    sellers = {}
+    result["assumptions"] = {
+        k: plan.get(k)
+        for k in (
+            "resale_price",
+            "resale_basis",
+            "costs",
+            "shipping",
+            "bargain",
+            "minimum_profit",
+        )
+        if k in plan
+    }
+
+
+def _collect_examples(
+    target: dict,
+    pool: Iterable[dict],
+    plan: dict,
+    analysis: dict,
+    facts: dict,
+    kind: str,
+    comparable: set[str],
+    now: int,
+) -> tuple[list[_Example], int]:
+    examples: list[_Example] = []
+    sellers: dict[object, _Example] = {}
     seen_ids = set()
     target_id = target.get("id")
     for offer in pool:
@@ -239,7 +162,109 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
             sellers[seller] = example
     examples.extend(sellers.values())
     examples.sort(key=lambda e: (e["price"], str(e["id"])))
-    if len(examples) > len(sellers):
+    return examples, len(sellers)
+
+
+def _target_rejection(
+    target: dict,
+    analysis: dict,
+    facts: dict,
+    kind: str,
+    required: tuple[str, ...],
+    plan: dict,
+    now: int,
+) -> str | None:
+    if (
+        analysis.get("decision") != "match"
+        or target.get("pending_detail")
+        or target.get("status") in UNAVAILABLE
+        or (
+            target.get("last_seen") is not None
+            and now - target["last_seen"] > 90 * 86400
+        )
+        or target.get("review_state") == "stale"
+        or target.get("duplicate_of") is not None
+    ):
+        return "Исключено, дубликат или требуется повторный разбор"
+    if (
+        kind == "ram"
+        and facts.get("modules") not in (None, 1)
+        and facts.get("price_unit") == "piece"
+    ):
+        return "Цена за одну планку, нужна стоимость комплекта"
+    if analysis.get("unit") in (None, "unknown", ""):
+        return "Нужно уточнить единицу продажи"
+    if analysis.get("conflict") or any(
+        facts.get(k) in (None, "unknown", "") for k in required
+    ):
+        return "Недостаточно непротиворечивых характеристик для точного сравнения"
+    if plan.get("mode") == "resale" and not is_almaty(target.get("city")):
+        return "Для перепродажи требуется подтверждённый город Алматы"
+    return None
+
+
+def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
+    """Compare observed full asking prices. Missing facts never become exact matches.
+
+    `bargain` is a hypothetical percentage reduction in purchase price. Shipping
+    and costs are amounts in KZT. A resale basis must be supplied to show profit.
+    """
+    now = int(time.time())
+    result = {
+        "count": 0,
+        "examples": [],
+        "median": None,
+        "range": None,
+        "discount_pct": None,
+        "reason": "",
+        "calculated_at": now,
+        "criteria": "",
+        "warnings": [],
+        "shipping_limit": None,
+        "break_even_resale": None,
+        "break_even_purchase": None,
+        "max_purchase": None,
+        "profit": None,
+        "bargain_profit": None,
+        "net_savings": None,
+    }
+    analysis = _analysis(target, plan)
+    facts = analysis["facts"]
+    kind = facts.get("kind", "generic")
+    required = {
+        "ram": ("ddr", "modules", "module_gb", "price_unit"),
+        "camera": ("brand", "model", "lens"),
+        "speakers": ("brand", "model", "speaker_type", "speaker_count"),
+        "shirt": ("brand", "size"),
+    }.get(kind, ("model",))
+    # Compare all known material characteristics, including condition and ECC.
+    comparable = set(required) | {"condition", "brand", "model"}
+    if kind == "ram":
+        comparable.update(("form_factor", "ecc", "total_gb", "speed"))
+    elif kind == "camera":
+        comparable.update(("camera_type", "lens_range"))
+    result["criteria"] = ", ".join(sorted(comparable))
+    rejection = _target_rejection(target, analysis, facts, kind, required, plan, now)
+    if rejection:
+        result["reason"] = rejection
+        return result
+    target_price = market_price(target)
+    if target_price is None:
+        result["reason"] = "Неизвестна полная положительная цена в KZT"
+        return result
+
+    if plan.get("mode") == "resale":
+        _resale_metrics(result, target_price, plan)
+    if kind == "camera" and facts.get("lens"):
+        result["warnings"].append("Проверьте одинаковую модель и состояние объективов")
+    if facts.get("condition") in (None, "unknown", ""):
+        result["warnings"].append(
+            "Состояние не подтверждено, сопоставимость ограничена"
+        )
+    examples, known_sellers = _collect_examples(
+        target, pool, plan, analysis, facts, kind, comparable, now
+    )
+    if len(examples) > known_sellers:
         result["warnings"].append(
             "Не у всех аналогов известен продавец, независимость не подтверждена"
         )
@@ -270,8 +295,10 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
                 result["net_savings"] = round(
                     midpoint - target_price - shipping - costs, 2
                 )
-    if not is_almaty(target.get("city")) and plan.get("shipping") is not None:
-        result["warnings"].append("Согласие продавца на доставку требует проверки")
-    if not is_almaty(target.get("city")) and plan.get("shipping") is None:
-        result["warnings"].append("Доставка и согласие продавца требуют проверки")
+    if not is_almaty(target.get("city")):
+        result["warnings"].append(
+            "Согласие продавца на доставку требует проверки"
+            if plan.get("shipping") is not None
+            else "Доставка и согласие продавца требуют проверки"
+        )
     return result

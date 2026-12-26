@@ -25,3 +25,16 @@ class Admin(Case):
         with self.assertRaises(sqlite3.DatabaseError):
             ops.command("restore", self.path)
         self.assertEqual(len(api.results(1)["items"]), 9)
+
+    def test_command_validation(self):
+        with self.assertRaisesRegex(ValueError, "worker"):
+            ops.command("worker", "invalid")
+        with self.assertRaisesRegex(ValueError, "backup path"):
+            ops.command("backup", None)
+        with self.assertRaisesRegex(ValueError, "backup path"):
+            ops.command("restore", None)
+
+    def test_worker_once_command(self):
+        self.create()
+        api.watch(1, "start")
+        self.assertEqual(ops.command("worker", "once"), {"ok": True})
