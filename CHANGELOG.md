@@ -3,6 +3,25 @@
 Все заметные изменения в Taberna фиксируются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Добавлено
+- Декларативные правила `Config.rules` (включая `scope`, фильтры параметров и категорий `exclude_title`/`exclude_text`/`require_text`/`extract`/`compare_keys`/`unit_default`) вместо встроенных эвристик категорий.
+- Пакетные инструменты `offers` и `review_batch`, режим `sync(mode="retry")` для повтора `unresolved`-сегментов, фильтры и сортировка в `results` (`min_price`, `max_price`, `category_id`, `exclude_arranged`, `text`, `sort`), компактный режим `compact=true` по умолчанию.
+- MCP-ресурсы (`taberna://plans`, `taberna://plan/{plan_id}`, `taberna://status/{plan_id}`, `taberna://guide/*`) и промпты через `guides.py`.
+- Автогенерация `docs/MCP_REFERENCE.md` и снапшота `tests/mcp_contract.snapshot.json` (`scripts/gen_mcp_docs.py`, `make docs-sync`, `make docs-check`, `.githooks/pre-commit`).
+- Проверка `shellcheck` в `Makefile` и CI, бэклог аудита `docs/FALSE_NEGATIVES_BACKLOG.md` и исторический отчёт `docs/LIVE_AUDIT.md`.
+
+### Изменено
+- Схема SQLite WAL обновлена до v3 (индексы `offers_seller`, `items_plan_scope`, `runs_plan_rev_mode`, `events_plan_seq`; авто-миграция v1→v2→v3).
+- Модуль `api.py` разделён на тонкий фасад `api.py`, схемы `schemas.py`, разборы `reviews.py` и выдачу `catalog.py`; доменная логика вынесена в универсальный пакет `market/`.
+- Усилены универсальные сигналы, интерливинг городов, обнаружение репостов и сообщения об ошибках MCP (`ToolError`, `ResourceNotFoundError`) и `plan(replace=...)`.
+- Ужесточены выходные схемы MCP и обратные anti-drift проверки.
+
+### Исправлено
+- Схема `OfferSummary` (`photos`, `seller_id`) для живых ответов OLX.kz.
+- Проверка запрещённых символов в `scripts/service.sh` под `shellcheck`.
+
 ## [0.1.0] - 2026-12-26
 
 ### Добавлено

@@ -13,7 +13,7 @@ uv sync --locked --python 3.13
 - `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 - `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
 - `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
-- `docs/` — ТЗ (`SPEC.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`) и заметки об API (`OLX-KZ-API.md`).
+- `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), исторический аудит (`LIVE_AUDIT.md`) и бэклог false negatives (`FALSE_NEGATIVES_BACKLOG.md`).
 
 ## Проверки
 

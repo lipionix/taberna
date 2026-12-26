@@ -102,6 +102,7 @@ Backup требует новый путь на файловой системе �
 
 ```bash
 uv lock --check
+uv run --locked python -m scripts.gen_mcp_docs --check
 uv run --locked ruff check src scripts tests
 uv run --locked ruff format --check src scripts tests
 uv run --locked ty check

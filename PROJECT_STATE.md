@@ -6,7 +6,7 @@
 - **Статус**: кандидат `0.1.0`. Локальная приёмка Ф1–Ф6 пройдена из установленного wheel.
 - **CI**: `.github/workflows/ci.yml` (Python 3.13, 3.14, 3.15, pinned SHA, без systemd).
 - **Быстрая проверка**: `make test-fast`.
-- **Полная проверка**: `make check` (`lock-check`, `lint`, `format-check`, `typecheck`, `test` ≥90% с ветвями, `build`, `smoke`) и локально `make smoke-systemd`.
+- **Полная проверка**: `make check` (`lock-check`, `docs-check`, `lint`, `format-check`, `typecheck`, `shellcheck`, `test` ≥90% с ветвями, `build`, `smoke`) и локально `make smoke-systemd`.
 - **База**: v3 (добавлены индексы для `offers.seller_id`, `items(plan,scope)`, `runs(plan,revision,mode,id)`, `events(plan,seq)`; авто-миграция v1→v2→v3, до первого открытия старой базы сделать backup).
 - **Сравнение и сигналы**: `results(new_to_plan)` сравнивает ID текущих редакций; аналоги берутся из всего читаемого плана. `alert_checks=false` теряет 13 из 35 подходящих на сохранённых выборках.
 - **Запросы и сбои**: системный `curl` (путь в `doctor`). После 3 ошибок страницы при частичном успехе сегмент `unresolved`; повтор через `sync mode="retry"` (или `full`). Запрет доступа и 429 не пропускаются.
