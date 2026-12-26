@@ -54,7 +54,7 @@
 ```bash
 make docs-sync      # Обновить docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
 make docs-check     # Проверить синхронность MCP-справочника и снапшота
-make test-fast      # Быстрая проверка (market, pilot, queue, release, contract)
+make test-fast      # Быстрая проверка (market, photos, pilot, queue, release, contract)
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check

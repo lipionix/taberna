@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- Инструмент `offer_photos` (MCP и CLI) для выборочной загрузки и осмотра фотографий объявлений (`ImageContent` в MCP, метаданные без base64 в CLI) с проверкой HTTPS-доменов `apollo.olxcdn.com`, `Content-Type`, magic bytes (`image/jpeg`, `image/png`, `image/webp`) и лимитов размера, без сохранения бинарников в SQLite.
+
 ## [0.2.0] - 2026-12-27
 
 ### При обновлении с 0.1.0

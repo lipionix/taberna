@@ -27,7 +27,7 @@ git config core.hooksPath .githooks  # опционально: запускат�
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
-make test-fast      # Контракты, рынок, пилот, очередь и сборка
+make test-fast      # Контракты, рынок, фото, пилот, очередь и сборка
 make test           # pytest с покрытием (порог 90% с ветвями)
 make build          # сборка sdist и wheel через uv build --no-sources
 make smoke          # чистая установка wheel из sdist, CLI/MCP и backup/restore
