@@ -87,9 +87,9 @@ Stable local snapshot. Filters and sort apply after peer pricing so comparables 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
 | `plan_id` | `integer` | да | — | Target plan ID. |
-| `group` | `all` \| `match` \| `unpriced` \| `check` \| `exclude` \| `pending` \| `favorite` \| `hidden` \| `remote` | нет | `"all"` | Result bucket. pending = unreviewed by host; match = priced matches (>=3 peers); fewer peers go to unpriced. |
+| `group` | `all` \| `match` \| `unpriced` \| `check` \| `exclude` \| `pending` \| `favorite` \| `hidden` \| `remote` | нет | `"all"` | Start with pending for a diverse queue of active listings without a current review (15 by default, automatic exclusions last). match requires a price comparison. |
 | `text` | `string` | нет | `""` | Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries). |
-| `limit` | `integer` \| `null` | нет | `null` | Items per page (defaults to 10 or cursor's page_size). |
+| `limit` | `integer` \| `null` | нет | `null` | Items per page (15 for pending, otherwise 10, or the saved cursor page size). |
 | `cursor` | `string` \| `null` | нет | `null` | Pagination cursor from previous response. Omit filters or repeat the exact same filters. |
 | `new_to_plan` | `integer` \| `null` | нет | `null` | On a control plan, return only IDs absent from this main plan ID. |
 | `min_price` | `number` \| `null` | нет | `null` | Minimum listing price in KZT (applied after peer pricing). |
@@ -97,7 +97,7 @@ Stable local snapshot. Filters and sort apply after peer pricing so comparables 
 | `category_id` | `integer` \| `null` | нет | `null` | Filter by OLX category ID (applied after peer pricing). |
 | `exclude_arranged` | `boolean` | нет | `false` | Exclude listings with arranged/negotiable price_type. |
 | `sort` | `default` \| `price_asc` \| `price_desc` \| `newest` \| `discount` | нет | `"default"` | Sort order applied after peer pricing. |
-| `compact` | `boolean` | нет | `true` | true (default) returns coverage_summary; false returns full coverage and gaps. |
+| `compact` | `boolean` | нет | `true` | true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps. |
 
 ### `review`
 

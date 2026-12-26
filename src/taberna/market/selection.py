@@ -18,7 +18,7 @@ from .evidence import (
     requested_facts,
 )
 
-_GENERIC_STOP = {
+GENERIC_STOP = {
     "для",
     "себя",
     "найди",
@@ -162,6 +162,44 @@ def _check_require_rules(
     return None
 
 
+def _intent(offer: dict, title: str, text: str) -> tuple[str, str, str] | None:
+    sale = contains(text, SALE)
+    exchange = offer.get("price_type") == "exchange"
+    if exchange or (
+        not offer.get("price") and contains(text, r"\bтолько\s+обмен\b") and not sale
+    ):
+        if (
+            sale
+            or offer.get("price")
+            or any(price_mentions(offer))
+            or not contains(text, r"\b(?:обмен\w*|меняю|айырбас\w*|exchange|swap)\b")
+            or contains(text, r"\b(?:торг\w*|цена\s*[:–-]?\s*\d+|за\s+деньги)\b")
+        ):
+            return (
+                "check",
+                "Указан обмен, но возможна продажа",
+                "Возможна покупка за деньги?",
+            )
+        return ("exclude", "Объявление об обмене", "")
+    if (
+        contains(title, NEGATIVE)
+        or contains(title, r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
+    ) and not sale:
+        if not contains(
+            title,
+            r"^\s*(?:срочно\s+)?(?:куплю|покупаю|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wtb)\b",
+        ):
+            return ("check", "Неясно намерение продавца", "Это продажа товара?")
+        return ("exclude", "Объявление о покупке", "")
+    if contains(title, RENTAL) and not contains(title, SALE):
+        if sale or contains(text, r"\bвыкуп\w*"):
+            return ("check", "Возможен выкуп", "Какова полная цена выкупа?")
+        if contains(title, r"\b(?:без|не)\s+(?:в\s+)?(?:аренд\w*|прокат\w*)"):
+            return ("check", "Упоминание аренды", "Это продажа товара?")
+        return ("exclude", "Аренда или прокат товара", "")
+    return None
+
+
 def _check_rules(
     offer: dict,
     sources: list[tuple[str, str]],
@@ -174,22 +212,9 @@ def _check_rules(
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
     title = sources[0][1] if sources and sources[0][0] == "title" else ""
-    exchange = offer.get("price_type") == "exchange"
-    exchange_sale = exchange and (contains(text, SALE) or any(price_mentions(offer)))
-    if (exchange and not exchange_sale) or (
-        not exchange
-        and offer.get("price") in (None, 0)
-        and contains(text, r"\bтолько\s+обмен\b")
-        and not contains(text, SALE)
-    ):
-        return ("exclude", "Объявление об обмене", "")
-    if (
-        contains(title, NEGATIVE)
-        or contains(title, r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
-    ) and not contains(text, SALE):
-        return ("exclude", "Объявление о покупке", "")
-    if contains(title, RENTAL) and not contains(title, SALE):
-        return ("exclude", "Аренда или прокат товара", "")
+    intent = _intent(offer, title, text)
+    if intent and intent[0] == "exclude":
+        return intent
     if facts.get("condition") == "faulty":
         return ("exclude", "Продавец указывает неисправность", "")
     cat_id = _category_id(offer)
@@ -201,11 +226,13 @@ def _check_rules(
         excluded = _check_exclude_rules(cat_id, pmap, title, listing_text, rules)
         if excluded is not None:
             return excluded
-    if exchange_sale:
+    if intent:
+        return intent
+    if any(e["value"] == "possible_fault" for e in evidence.get("condition", [])):
         return (
             "check",
-            "Указан обмен, но в тексте есть продажа или цена",
-            "Возможна покупка за деньги?",
+            "Упоминание возможного дефекта",
+            "К чему относится упоминание неисправности?",
         )
     if not contains(text, SALE) and any(
         source == "description" and contains(value, NEGATIVE)
@@ -313,7 +340,7 @@ def _match_target(
         goal = _join_units(goal)
         text = _join_units(text)
         tokens = [
-            w for w in WORD.findall(goal) if len(w) >= 3 and w not in _GENERIC_STOP
+            w for w in WORD.findall(goal) if len(w) >= 3 and w not in GENERIC_STOP
         ]
         words = WORD.findall(text)
         numbers = set(re.findall(r"\b\d+", goal))
@@ -369,6 +396,14 @@ def assess(offer: dict, plan: dict) -> dict:
         if early is not None
         else _match_target(target, facts, evidence, rules, goal, text)
     )
+    if decision == "match" and contains(
+        text, r"\b(?:под\s+замену|требу\w*\s+замен\w*|трещин\w*)\b"
+    ):
+        decision, reason, question = (
+            "check",
+            "Возможны повреждения или замена деталей",
+            "Что нужно заменить?",
+        )
     if decision == "match" and rules:
         for pat in rules.get("flag_text") or ():
             if contains(text, pat):

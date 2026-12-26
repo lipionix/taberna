@@ -9,6 +9,12 @@ Read these resources when needed instead of guessing contracts:
 - `taberna://plan/{plan_id}` and `taberna://status/{plan_id}` — single plan config and live status templates (JSON).
 Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`.
 
+## Coverage first
+- Preserve all plausible candidates, including sparse, old and miscategorized listings. Explicit exclude rules are hard constraints. Prefer flag_text for uncertain wording and avoid speculative exclusions. Keep alert_checks enabled unless requested otherwise.
+- Start triage with results(group="pending") after sync. The default 15 compact cards mix relevant, discounted, ambiguous, uncertain, fresh and long-waiting listings. Automatic exclusions remain at the tail for audit. Priority is a reading order, never proof of value or condition.
+- Inspect weak signal quotes in context. Open only promising or ambiguous IDs via offers or offer before reviewing. Use compact=false for full result cards. Do not infer a defect from warranty, testing, trade-in or an accessory alone.
+- Continue the same snapshot with cursor. After saving reviews, refresh pending without a cursor to reflect current decisions. Report unreviewed counts separately from search gaps. Sample exclusions and cross-check alternative queries.
+
 ## Search planning
 - Clarify only decisive attributes.
 - Keep optional preferences out of `goal` and `criteria` (hard filters).

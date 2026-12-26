@@ -81,6 +81,26 @@ def task(filters):
 
 def new_run(db, plan, mode):
     todo = [task(f) for f in scopes(plan["config"])]
+    # Repeated short polls must not spend every budget on the same prefix.
+    # Rotate only new fresh runs. Resume keeps the saved FIFO exactly.
+    if mode == "fresh" and len(todo) > 1:
+        last = db.execute(
+            """select todo from runs where plan=? and revision=? and mode='fresh'
+               order by id desc limit 1""",
+            (plan["id"], plan["revision"]),
+        ).fetchone()
+        if last:
+            untried = next((t for t in json.loads(last[0]) if not t["pages"]), None)
+            if untried:
+                start = next(
+                    (
+                        j
+                        for j, t in enumerate(todo)
+                        if t["filters"] == untried["filters"]
+                    ),
+                    0,
+                )
+                todo = todo[start:] + todo[:start]
     return db.execute(
         "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
         (plan["id"], plan["revision"], time.time(), mode, dump(todo)),

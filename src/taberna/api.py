@@ -349,7 +349,7 @@ def results(
             "remote",
         ],
         Field(
-            description="Result bucket. pending = unreviewed by host; match = priced matches (>=3 peers); fewer peers go to unpriced."
+            description="Start with pending for a diverse queue of active listings without a current review (15 by default, automatic exclusions last). match requires a price comparison."
         ),
     ] = "all",
     text: Annotated[
@@ -363,7 +363,7 @@ def results(
         Field(
             ge=1,
             le=50,
-            description="Items per page (defaults to 10 or cursor's page_size).",
+            description="Items per page (15 for pending, otherwise 10, or the saved cursor page size).",
         ),
     ] = None,
     cursor: Annotated[
@@ -401,7 +401,7 @@ def results(
     compact: Annotated[
         bool,
         Field(
-            description="true (default) returns coverage_summary; false returns full coverage and gaps."
+            description="true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps."
         ),
     ] = True,
 ) -> ResultsOut:

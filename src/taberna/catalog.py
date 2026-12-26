@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from . import crawl, market
 from .db import dump, plan_row
+from .market.queue import BATCH, brief, order_pending
 from .schemas import (
     OFFER_LIST_LIMIT,
     OFFER_REVIEWS_LIMIT,
@@ -195,7 +196,18 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         for key, entries in analysis.get("evidence", {}).items()
         if item["review_state"] != "current" and analysis["facts"].get(key) is None
     }
+    signal = None
+    if item["review_state"] != "current":
+        for entry in analysis.get("evidence", {}).get("condition", []):
+            if entry["value"] == "possible_fault":
+                signal = {
+                    "source": entry["source"],
+                    "quote": entry["quote"][:135],
+                    "certainty": "weak",
+                }
+                break
     return {
+        **({"signal": signal} if signal else {}),
         **{k: item[k] for k in fields},
         "category_id": _category_id(item),
         "group": label,
@@ -215,6 +227,12 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
     }
 
 
+def _pending(item: dict) -> bool:
+    return (
+        item["review_state"] != "current" and item["status"] not in market.UNAVAILABLE
+    )
+
+
 def _visible(item: dict, group: str) -> bool:
     if group == "favorite":
         return bool(item["favorite"])
@@ -223,7 +241,7 @@ def _visible(item: dict, group: str) -> bool:
     if item["hidden"]:
         return False
     if group == "pending":
-        return item["review_state"] != "current"
+        return _pending(item)
     if group == "exclude":
         return item["analysis"]["decision"] == "exclude"
     if group in ("match", "unpriced", "remote"):
@@ -329,7 +347,7 @@ def _cards(
         decision = analysis["decision"]
         if not item["hidden"]:
             counts[decision] = counts.get(decision, 0) + 1
-            pending += item["review_state"] != "current"
+            pending += _pending(item)
         if not _visible(item, group):
             continue
         comparison: dict = (
@@ -356,7 +374,10 @@ def _cards(
             sellers[item["id"]] = item["seller_id"]
         cards.append(card)
 
-    cards.sort(key=lambda card: _sort_key(card, target, sort))
+    if group == "pending" and sort == "default":
+        cards = order_pending(cards, rows, config, target)
+    else:
+        cards.sort(key=lambda card: _sort_key(card, target, sort))
     _annotate_sellers(cards, sellers)
     return cards, counts, pending
 
@@ -732,7 +753,7 @@ def results_page(
     else:
         token = secrets.token_hex(12)
         start = 0
-        page_size = limit or 10
+        page_size = limit or (BATCH if group == "pending" else 10)
         data = snapshot(
             db,
             plan_id,
@@ -765,6 +786,8 @@ def results_page(
     data["truncated"] = remaining_items > 0
     data["cursor"] = f"{token}:{end}" if remaining_items > 0 else None
     if compact:
+        if data["group"] == "pending":
+            data["items"] = [brief(card) for card in items]
         coverage = data.pop("coverage", None)
         gaps = data.pop("gaps", [])
         data["coverage_summary"] = (

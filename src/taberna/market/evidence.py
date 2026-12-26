@@ -123,7 +123,50 @@ _PLAIN_MODEL = re.compile(
 )
 
 
-def _extract_universal_fields(text: str) -> list[tuple[str, object, str]]:
+# Only direct assertions are evidence of a fault. Preserve context for triage
+# when a mention can describe a test, warranty, other item or optional use.
+_DIRECT_FAULT = re.compile(
+    r"не\s+работа(?:ет|ют)|не\s*рабоч(?:ий|ая|ее|ие)|неисправ(?:ен|на|но|ны)|"
+    r"сломан[аыо]?|требует\s+ремонта|жұмыс\s+істемейді|жарамсыз|сынған|"
+    r"broken|faulty|defective|not\s+working"
+)
+_INDIRECT = re.compile(
+    r"\b(?:ваш\w*|выкуп\w*|принима\w*|забер\w*|сдач\w*|гаранти\w*|"
+    r"провери\w*|проверк\w*|подар\w*|если|вдруг|возможно|можно|trade[\s-]?in)\b"
+)
+
+
+def _fault_signals(text: str, headline: bool):
+    for match in re.finditer(_FAULT, text):
+        before = text[max(0, match.start() - 72) : match.start()]
+        after = text[match.end() : match.end() + 40]
+        quote = (before + match.group() + after).strip()
+        direct = (
+            _DIRECT_FAULT.fullmatch(match.group())
+            or (
+                headline
+                and match.group() in ("на запчасти", "под ремонт", "под восстановление")
+            )
+            or (match.group() == "неисправности" and before.endswith("с учетом "))
+            or (match.group() == "не рабочем" and after.startswith(" состоянии"))
+            or re.search(
+                r"\b(?:только|исключительно|продаю|продам|отдам)\s+(?:на запчасти|под ремонт)\b",
+                before + match.group(),
+            )
+        )
+        if (
+            direct
+            and not _INDIRECT.search(before)
+            and not re.match(r"[^.!\n]{0,22}\?", after)
+        ):
+            yield "condition", "faulty", match.group()
+        else:
+            yield "condition", "possible_fault", quote
+
+
+def _extract_universal_fields(
+    text: str, headline: bool = False
+) -> list[tuple[str, object, str]]:
     out: list[tuple[str, object, str]] = [
         ("price_unit", "kit", m.group()) for m in re.finditer(_PRICE_KIT, text)
     ]
@@ -141,7 +184,7 @@ def _extract_universal_fields(text: str) -> list[tuple[str, object, str]]:
         " ",
         text,
     )
-    out.extend(("condition", "faulty", m.group()) for m in re.finditer(_FAULT, text))
+    out.extend(_fault_signals(text, headline))
     clean = re.sub(_FAULT, " ", text)
     out.extend(("condition", "working", m.group()) for m in re.finditer(_WORK, clean))
     # Generic generation normalization (e.g. "A7 Mark 4", "R6 марк 2", "X5 M3")
@@ -243,7 +286,7 @@ def extract(
     use_model = rules is None or ("model" in compare_keys and not has_custom_model)
     for source, text in sources:
         fn = _short_universal if len(text) <= 160 else _extract_universal_fields
-        for key, value, quote in fn(text):
+        for key, value, quote in fn(text, source == "title"):
             if key == "model" and not use_model:
                 continue
             item = {"source": source, "value": value, "quote": quote}
@@ -293,6 +336,15 @@ def extract(
             evidence["model"] = _prefer_title_model(evidence["model"])
         if not evidence["model"]:
             del evidence["model"]
+    return _summarize(evidence, rules)
+
+
+def _summarize(evidence: dict, rules: dict | None) -> tuple[dict, dict, bool]:
+    # A second, weaker mention of the same fault does not contradict a direct
+    # assertion. Keep real contradictions (working and faulty) for review.
+    condition = evidence.get("condition", [])
+    if {e["value"] for e in condition} == {"faulty", "possible_fault"}:
+        evidence["condition"] = [e for e in condition if e["value"] == "faulty"]
     facts: dict = {"kind": "generic"}
     conflict = False
     for key, entries in evidence.items():
@@ -302,6 +354,8 @@ def extract(
             conflict = True
     unit_default = (rules or {}).get("unit_default") or "unknown"
     facts.setdefault("price_unit", unit_default)
+    if facts.get("condition") == "possible_fault":
+        facts["condition"] = "unknown"
     facts.setdefault("condition", "unknown")
     return facts, evidence, conflict
 
@@ -337,7 +391,7 @@ _MONTHLY = re.compile(
     re.I,
 )
 _BACKGROUND = re.compile(
-    r"\b(?:покупал[аи]?|брал[аи]?|новый\s+стоит|в\s+магазине|чек|торг|скину|"
+    r"\b(?:(?:покупал[аи]?|брал[аи]?)(?:\s+\d+\s+\w+\s+назад)?|новый\s+стоит|в\s+магазине|чек|торг|скину|"
     r"скидк\w*|доставк\w*|рассрочк\w*|пробег|ресурс)"
     r"(?:\s+(?:за|на|от|по|стоит))?\s*[:–-]?\s*$",
     re.I,
