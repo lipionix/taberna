@@ -416,6 +416,12 @@ class OfferSummary(TypedDict):
     photos: Annotated[
         list[PhotoInfo], Field(description="Photo metadata objects (capped to 20).")
     ]
+    photos_total: Annotated[
+        int,
+        Field(
+            description="Total number of photos on the listing (photos list is capped to 20)."
+        ),
+    ]
     analysis: Annotated[
         dict[str, Any],
         Field(
@@ -428,6 +434,15 @@ class StatusOut(TypedDict):
     plan: PlanRow
     run: RunInfo | None
     categories_seen: list[CategorySeen]
+    items_in_scope: Annotated[
+        int, Field(description="Total listings in the current plan revision.")
+    ]
+    pending_reviews: Annotated[
+        int,
+        Field(
+            description="Active, non-hidden listings in the current revision without a current review."
+        ),
+    ]
     access: AccessState
 
 
@@ -748,7 +763,7 @@ class Config(BaseModel):
         default=0,
         ge=0,
         lt=100,
-        description="Expected negotiation discount percent (0 to <100).",
+        description="Expected negotiation discount percent (0 to <100, not a KZT amount).",
     )
     alert_checks: bool = Field(
         default=True,
@@ -827,7 +842,7 @@ class ResaleScenario(BaseModel):
         default=0,
         ge=0,
         lt=100,
-        description="Expected negotiation discount percent (0 to <100).",
+        description="Expected negotiation discount percent (0 to <100, not a KZT amount).",
     )
     minimum_profit: NonNegativeFloat = Field(
         default=0, description="Target minimum net profit in KZT."

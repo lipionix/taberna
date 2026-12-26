@@ -11,9 +11,9 @@ Taberna `0.2.0` · инструменты, ресурсы и промпты MCP.
 |---|---|---|
 | `events` | read-only | Local notification queue. Pass last seq as after. Use offer for history. |
 | `mark` | idempotent write | Change only specified personal fields for this search. |
-| `offer` | read-only | Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
+| `offer` | read-only | Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
 | `offer_photos` | read-only (external) | Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64. |
-| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists). |
+| `offers` | read-only | Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists). |
 | `plan` | state change | Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
 | `plans` | read-only | List saved plans including paused and archived searches. |
 | `results` | read-only | Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price. |
@@ -47,13 +47,13 @@ Change only specified personal fields for this search.
 
 ### `offer`
 
-Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
+Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
 | `plan_id` | `integer` | да | — | Target plan ID. |
 | `offer_id` | `integer` | да | — | Target listing ID. |
-| `scenario` | `ResaleScenario` \| `null` | нет | `null` | One-off resale scenario in KZT (resale plans only); does not modify the plan. |
+| `scenario` | `ResaleScenario` \| `null` | нет | `null` | One-off resale scenario (config.mode='resale' only); requires resale_price (KZT), non-empty resale_basis, and costs (KZT). bargain is a percent 0..<100 (not KZT). Does not modify the plan. |
 | `include_history` | `boolean` | нет | `false` | Include full version snapshots in history; false returns history_count only. |
 
 ### `offer_photos`
@@ -70,7 +70,7 @@ Fetch validated OLX listing images on demand for visual inspection (call selecti
 
 ### `offers`
 
-Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).
+Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -183,7 +183,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | URI Template | Имя | MIME | Описание |
 |---|---|---|---|
 | `taberna://plan/{plan_id}` | `plan-detail` | `application/json` | Saved configuration and state for a single plan ID (JSON). |
-| `taberna://status/{plan_id}` | `plan-status` | `application/json` | Current run status, coverage, gaps, and categories_seen for a plan ID (JSON). |
+| `taberna://status/{plan_id}` | `plan-status` | `application/json` | Current run status, coverage, gaps, categories_seen, items_in_scope, and pending_reviews for a plan ID (JSON). |
 
 ## Схемы входных объектов (`$defs`)
 
@@ -203,7 +203,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `costs` | `number` | нет | `0` | Additional non-shipping expenses in KZT (inspection, accessories, fees). |
 | `resale_price` | `number` \| `null` | нет | `null` | Assumed resale exit price in KZT (resale mode). |
 | `resale_basis` | `string` | нет | `""` | Evidence or rationale backing resale_price. |
-| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100). |
+| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100, not a KZT amount). |
 | `alert_checks` | `boolean` | нет | `true` | Also notify on uncertain matches. Disabling can miss relevant listings. All remain in results. |
 | `alerts` | array[`new` \| `drop` \| `edit`] | нет | `["new", "drop", "edit"]` | Event kinds emitted by monitoring. |
 | `interval` | `integer` | нет | `300` | Fresh check interval in seconds (>=60). |
@@ -242,7 +242,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `resale_basis` | `string` | да | — | Explicit rationale or comparable basis for resale_price. |
 | `costs` | `number` | да | — | Full non-shipping costs in KZT. |
 | `shipping` | `number` \| `null` | нет | `null` | Shipping cost in KZT; set 0 for pickup. |
-| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100). |
+| `bargain` | `number` | нет | `0` | Expected negotiation discount percent (0 to <100, not a KZT amount). |
 | `minimum_profit` | `number` | нет | `0` | Target minimum net profit in KZT. |
 
 ### `ReviewBatchItem`

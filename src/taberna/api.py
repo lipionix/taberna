@@ -309,7 +309,11 @@ def offer(
     scenario: Annotated[
         ResaleScenario | None,
         Field(
-            description="One-off resale scenario in KZT (resale plans only); does not modify the plan."
+            description=(
+                "One-off resale scenario (config.mode='resale' only); requires resale_price (KZT), "
+                "non-empty resale_basis, and costs (KZT). bargain is a percent 0..<100 (not KZT). "
+                "Does not modify the plan."
+            )
         ),
     ] = None,
     include_history: Annotated[
@@ -319,7 +323,7 @@ def offer(
         ),
     ] = False,
 ) -> OfferOut:
-    """Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
+    """Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
     with connect() as db:
         return catalog.offer_detail(db, plan_id, offer_id, scenario, include_history)
 
@@ -353,7 +357,7 @@ def offers(
         Field(description="Include description and params (true by default)."),
     ] = True,
 ) -> OffersOut:
-    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists)."""
+    """Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists)."""
     with connect() as db:
         return catalog.offers_batch(db, plan_id, offer_ids, include_details)
 

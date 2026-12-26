@@ -462,3 +462,53 @@ class Release(Case):
         self.assertEqual(filtered[0]["comparison"], base_cmp)
         self.assertEqual(filtered[0]["comparison"]["median"], 25000)
         self.assertEqual(filtered[0]["comparison"]["discount_pct"], 40.0)
+
+    def test_offer_summary_photos_total_and_status_counts(self):
+        self.create()
+        pre_sync = api.status(1)
+        self.assertEqual(pre_sync["items_in_scope"], 0)
+        self.assertEqual(pre_sync["pending_reviews"], 0)
+
+        photos = [
+            {
+                "id": idx,
+                "link": f"https://ireland.apollo.olxcdn.com/v1/files/p{idx}/image;s={{width}}x{{height}}",
+                "width": 800,
+                "height": 600,
+            }
+            for idx in range(25)
+        ]
+        items = [
+            {**lot(1, 15000, "DDR4 2x16 рабочая за комплект"), "photos": photos},
+            {**lot(2, 16000, "DDR4 2x16 рабочая за комплект")},
+            {**lot(3, 17000, "DDR4 2x16 рабочая за комплект")},
+            {**lot(4, 18000, "DDR4 2x16 рабочая за комплект"), "status": "removed"},
+        ]
+        self.feed({"жедел жад": {"0": {"data": items}}, "458": {"0": {"data": []}}})
+        synced = api.sync(1)
+        self.assertEqual(synced["items_in_scope"], 4)
+        self.assertEqual(synced["pending_reviews"], 3)
+
+        detail = api.offer(1, 1)
+        self.assertEqual(detail["photos_total"], 25)
+        self.assertEqual(detail["offer"]["photos_total"], 25)
+        self.assertEqual(len(detail["offer"]["photos"]), 20)
+
+        # Hiding one and reviewing one must match results(group="pending")["pending_reviews"].
+        api.mark(1, 2, hidden=True)
+        api.review(
+            plan_id=1,
+            offer_id=1,
+            version=detail["offer"]["version"],
+            revision=detail["revision"],
+            decision="match",
+            reason="checked",
+            facts={"price_unit": "kit"},
+            evidence={"price_unit": "за комплект"},
+            unit="kit",
+        )
+        after = api.status(1)
+        pending = api.results(1, group="pending")
+        self.assertEqual(after["items_in_scope"], 4)
+        self.assertEqual(after["pending_reviews"], 1)
+        self.assertEqual(after["pending_reviews"], pending["pending_reviews"])

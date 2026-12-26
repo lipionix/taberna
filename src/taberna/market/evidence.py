@@ -228,6 +228,8 @@ _short_universal = lru_cache(maxsize=2048)(_extract_universal_fields)
 
 
 def _scope_matches(scope: str, source: str) -> bool:
+    if source == "plan":
+        return True
     if scope == "title":
         return source == "title"
     if scope == "params":
@@ -371,8 +373,43 @@ def plan_goal(plan: dict) -> str:
     return normalize(goal)
 
 
-def requested_facts(plan: dict) -> dict:
-    return extract([("plan", plan_goal(plan))], plan.get("rules"))[0]
+def _plan_sources(plan: dict) -> list[tuple[str, str]]:
+    texts: list[str] = []
+    goal = " ".join(str(plan.get(k) or "") for k in ("goal", "criteria")).strip()
+    if goal:
+        texts.append(normalize(goal))
+    texts.extend(
+        normalize(q)
+        for q in plan.get("queries") or ()
+        if isinstance(q, str) and q.strip()
+    )
+    texts.extend(
+        normalize(rq["query"])
+        for rq in plan.get("ranked") or ()
+        if isinstance(rq, dict)
+        and isinstance(rq.get("query"), str)
+        and rq["query"].strip()
+    )
+    return [("plan", text) for text in dict.fromkeys(t for t in texts if t)]
+
+
+def requested_facts(plan: dict) -> dict[str, tuple[object, ...]]:
+    sources = _plan_sources(plan)
+    if not sources:
+        return {}
+    _, evidence, _ = extract(sources, plan.get("rules"))
+    out: dict[str, tuple[object, ...]] = {}
+    for key, entries in evidence.items():
+        if key in ("kind", "condition", "price_unit"):
+            continue
+        values = tuple(
+            dict.fromkeys(
+                e["value"] for e in entries if e["value"] not in (None, "unknown")
+            )
+        )
+        if values:
+            out[key] = values
+    return out
 
 
 _NUMBER = r"(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})"

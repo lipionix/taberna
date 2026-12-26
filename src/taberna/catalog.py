@@ -625,7 +625,7 @@ def offer_detail(
 
     photos = x.get("photos") or []
     photos_total = len(photos)
-    x = {**x, "category_id": offer_category_id(x)}
+    x = {**x, "category_id": offer_category_id(x), "photos_total": photos_total}
     if photos_total > OFFER_LIST_LIMIT:
         x["photos"] = photos[:OFFER_LIST_LIMIT]
 

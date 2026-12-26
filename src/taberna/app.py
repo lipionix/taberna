@@ -1,12 +1,13 @@
 import argparse
 import base64
 import functools
+import inspect
 import json
 import os
 import sqlite3
 import sys
 from importlib.resources import files
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 from pydantic import validate_call
 
@@ -219,7 +220,7 @@ def _register_resources(server) -> None:
     @server.resource(
         "taberna://status/{plan_id}",
         name="plan-status",
-        description="Current run status, coverage, gaps, and categories_seen for a plan ID (JSON).",
+        description="Current run status, coverage, gaps, categories_seen, items_in_scope, and pending_reviews for a plan ID (JSON).",
         mime_type="application/json",
     )
     def read_status(plan_id: str) -> str:
@@ -252,15 +253,53 @@ def _register_prompts(server) -> None:
 
 def _build_server():
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    class _StrictMCPServer(MCPServer):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._allowed_args: dict[str, frozenset[str]] = {}
+
+        async def list_tools(self):
+            tools = await super().list_tools()
+            return [
+                t.model_copy(
+                    update={
+                        "input_schema": {
+                            **(t.input_schema or {}),
+                            "additionalProperties": False,
+                        }
+                    }
+                )
+                for t in tools
+            ]
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            context: Any = None,
+        ):
+            allowed = self._allowed_args.get(name)
+            if allowed is not None and isinstance(arguments, dict):
+                unknown = sorted(set(arguments) - allowed)
+                if unknown:
+                    allowed_label = ", ".join(sorted(allowed)) or "(none)"
+                    raise ToolError(
+                        f"Error executing tool {name}: Unexpected argument(s): "
+                        f"{', '.join(unknown)}. Allowed: {allowed_label}"
+                    )
+            return await super().call_tool(name, arguments, context)
 
     annotations = _tool_annotations()
-    server = MCPServer(
+    server = _StrictMCPServer(
         "Taberna",
         version=__version__,
         instructions=INSTRUCTIONS,
         log_level="WARNING",
     )
     for fn in TOOLS:
+        server._allowed_args[fn.__name__] = frozenset(inspect.signature(fn).parameters)
         if fn.__name__ == "sync":
             _register_sync(server, annotations["sync"], fn.__doc__ or "")
             continue

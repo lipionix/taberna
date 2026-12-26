@@ -49,6 +49,14 @@ def _question(keys) -> str:
     return f"Уточните, пожалуйста, характеристики товара ({names})."
 
 
+def target_values(value: object) -> tuple[object, ...]:
+    if value is None or value == "unknown":
+        return ()
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return tuple(v for v in value if v not in (None, "unknown"))
+    return (value,)
+
+
 def result_order(
     card: dict, target: dict, *, profile: MarketProfile = OLX_KZ_PROFILE
 ) -> tuple:
@@ -58,12 +66,15 @@ def result_order(
     incompatible = False
     if card["group"] == "check":
         for key, value in target.items():
-            if key == "kind" or value in (None, "unknown"):
+            if key == "kind":
+                continue
+            expected = target_values(value)
+            if not expected:
                 continue
             actual = facts.get(key)
-            if actual == value:
+            if actual in expected:
                 exact += 1
-            elif value in variants.get(key, ()):
+            elif any(v in variants.get(key, ()) for v in expected):
                 possible += 1
             elif actual not in (None, "unknown"):
                 incompatible = True
@@ -308,15 +319,15 @@ def _match_target(
     mismatches = {
         key
         for key in required_rule_keys
-        if target.get(key) is not None
-        and facts.get(key) not in (None, "unknown", target[key])
+        if (expected := target_values(target.get(key)))
+        and facts.get(key) not in (None, "unknown", *expected)
     }
     uncertain = []
     for key in sorted(keys):
-        expected = target.get(key)
+        expected = target_values(target.get(key))
         actual = facts.get(key)
-        if expected is not None:
-            if actual == expected:
+        if expected:
+            if actual in expected:
                 continue
             if actual not in (None, "unknown"):
                 sources = {entry["source"] for entry in evidence.get(key, [])}
@@ -325,11 +336,15 @@ def _match_target(
                 )
                 if inferred:
                     # Different numbers in one explicit series (e.g. T14 vs T15).
-                    series = re.fullmatch(r"([A-Z]+)\d+", expected)
                     decisive = (
                         "title" in sources
-                        and series
-                        and re.fullmatch(series[1] + r"\d+", actual)
+                        and isinstance(actual, str)
+                        and any(
+                            isinstance(exp, str)
+                            and (series := re.fullmatch(r"([A-Z]+)\d+", exp))
+                            and re.fullmatch(series[1] + r"\d+", actual)
+                            for exp in expected
+                        )
                     )
                 else:
                     decisive = sources != {"description"} or len(mismatches) > 1
@@ -427,7 +442,8 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
         else _match_target(target, facts, evidence, rules, goal, text, profile=profile)
     )
     if decision == "match" and contains(
-        text, r"\b(?:под\s+замену|требу\w*\s+замен\w*|трещин\w*)\b"
+        text,
+        r"\b(?:под\s+замену|требу\w*\s+замен\w*|трещин\w*|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b",
     ):
         decision, reason, question = (
             "check",

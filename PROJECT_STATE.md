@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активные планы**: нет (выполненный план `sparse-listings-triage.md` удалён).
-- **Последний подтверждённый этап**: сигналы и триаж плохо оформленных объявлений (`photos_total`, `description_len`, компактные `price_mentions`, полоса `sparse` в `pending`, `_sortable_price()` поверх `MarketProfile`, контекстные цены без валюты в `market/evidence.py`, обновление `instructions.md` и `guides.py`).
-- **Следующий шаг**: при необходимости — живая полевая проверка или замер `scripts.measure_queue` на независимой выборке.
-- **Непроверенный скоуп**: независимая выборка пилота, `make smoke-systemd` и реальное распределение `offer_type` на живом OLX.kz.
+- **Активный план**: нет (`docs/plans/field-eval-fixes.md` реализован и удалён).
+- **Последний подтверждённый этап**: исправления P0–P2 по итогам полевой оценки `field-eval` (multi-value цели и `target_values`, мягкий `check` при фразах дефекта, строгие верхнеуровневые аргументы MCP и `additionalProperties: false`, `OfferSummary.photos_total`, `StatusOut.items_in_scope`/`pending_reviews`, уточнения `instructions.md`, `guides.py` и `api.py`).
+- **Следующий шаг**: перезапустить MCP-сервер `taberna` в IDE перед ручной проверкой; при необходимости провести независимую пилотную выборку и `make smoke-systemd`.
+- **Непроверенный скоуп**: независимая выборка пилота и `make smoke-systemd`.

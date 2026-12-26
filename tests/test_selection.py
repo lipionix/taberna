@@ -860,3 +860,241 @@ class UxSimulationRegressionTest(Case):
                 self.assertEqual(
                     list(price_mentions({"description": bg}, sale_only=True)), []
                 )
+
+    def test_multi_value_goals_extract_rules_and_queue_ranking(self):
+        from taberna.market import assess, quote, requested_facts, result_order
+        from taberna.market.queue import order_pending
+
+        # 1. Multi-value goal with two constant ExtractRules (scope="title_first").
+        plan_const = {
+            "goal": "Model Alpha or Beta",
+            "mode": "personal",
+            "other_cities": True,
+            "rules": {
+                "compare_keys": ["model"],
+                "extract": [
+                    {
+                        "key": "model",
+                        "pattern": r"\balpha\b",
+                        "value": "alpha",
+                        "scope": "title_first",
+                    },
+                    {
+                        "key": "model",
+                        "pattern": r"\bbeta\b",
+                        "value": "beta",
+                        "scope": "title_first",
+                    },
+                    {
+                        "key": "model",
+                        "pattern": r"\bgamma\b",
+                        "value": "gamma",
+                        "scope": "title_first",
+                    },
+                ],
+            },
+        }
+        target_const = requested_facts(plan_const)
+        self.assertEqual(target_const["model"], ("alpha", "beta"))
+        self.assertEqual(
+            assess({"title": "Model Alpha", "description": "good"}, plan_const)[
+                "decision"
+            ],
+            "match",
+        )
+        self.assertEqual(
+            assess({"title": "Model Beta", "description": "good"}, plan_const)[
+                "decision"
+            ],
+            "match",
+        )
+        self.assertEqual(
+            assess({"title": "Model Gamma", "description": "good"}, plan_const)[
+                "decision"
+            ],
+            "exclude",
+        )
+
+        # 2. Elliptical goal with phrase patterns and queries + scope="title".
+        plan_elliptic = {
+            "goal": "Brand Alpha or Beta",
+            "queries": ["brand alpha", "brand beta"],
+            "mode": "personal",
+            "other_cities": True,
+            "rules": {
+                "compare_keys": ["model"],
+                "extract": [
+                    {
+                        "key": "model",
+                        "pattern": r"\bbrand\s+alpha\b",
+                        "value": "alpha",
+                        "scope": "title",
+                    },
+                    {
+                        "key": "model",
+                        "pattern": r"\bbrand\s+beta\b",
+                        "value": "beta",
+                        "scope": "title",
+                    },
+                    {
+                        "key": "model",
+                        "pattern": r"\bbrand\s+gamma\b",
+                        "value": "gamma",
+                        "scope": "title",
+                    },
+                ],
+            },
+        }
+        self.assertEqual(requested_facts(plan_elliptic)["model"], ("alpha", "beta"))
+        self.assertEqual(
+            assess({"title": "Brand Alpha", "description": ""}, plan_elliptic)[
+                "decision"
+            ],
+            "match",
+        )
+        self.assertEqual(
+            assess({"title": "Brand Beta", "description": ""}, plan_elliptic)[
+                "decision"
+            ],
+            "match",
+        )
+        self.assertEqual(
+            assess({"title": "Brand Gamma", "description": ""}, plan_elliptic)[
+                "decision"
+            ],
+            "exclude",
+        )
+
+        # 3. Multi-value capture group and compare_keys isolation.
+        plan_cap = {
+            "goal": "Device Gen1 / Gen2",
+            "mode": "personal",
+            "other_cities": True,
+            "rules": {
+                "compare_keys": ["model"],
+                "unit_default": "piece",
+                "extract": [
+                    {
+                        "key": "model",
+                        "pattern": r"\b(gen1|gen2|gen3)\b",
+                        "scope": "title_first",
+                    }
+                ],
+            },
+        }
+        self.assertEqual(requested_facts(plan_cap)["model"], ("GEN1", "GEN2"))
+        alpha_items = [
+            {
+                "id": i,
+                "seller_id": i,
+                "city": "Алматы",
+                "city_id": 1,
+                "price": 10000 + i * 1000,
+                "currency": "KZT",
+                "title": "Device Gen1",
+                "description": "",
+                "analysis": assess({"title": "Device Gen1"}, plan_cap),
+                "review_state": "unreviewed",
+                "pending_detail": False,
+            }
+            for i in (1, 2, 3)
+        ]
+        beta_item = {
+            "id": 4,
+            "seller_id": 4,
+            "city": "Алматы",
+            "city_id": 1,
+            "price": 50000,
+            "currency": "KZT",
+            "title": "Device Gen2",
+            "description": "",
+            "analysis": assess({"title": "Device Gen2"}, plan_cap),
+            "review_state": "unreviewed",
+            "pending_detail": False,
+        }
+        self.assertEqual(beta_item["analysis"]["decision"], "match")
+        self.assertEqual(
+            assess({"title": "Device Gen3"}, plan_cap)["decision"], "exclude"
+        )
+        # Beta must NOT be compared against Gen1 peers.
+        cmp_beta = quote(beta_item, alpha_items, plan_cap)
+        self.assertEqual(cmp_beta["count"], 0)
+        # Alpha matches against its own peers (excluding itself: 2 peers -> count 0 with min 3, or add 4th).
+        fourth = {**alpha_items[0], "id": 5, "seller_id": 5, "price": 14000}
+        cmp_alpha = quote(alpha_items[0], [*alpha_items, fourth, beta_item], plan_cap)
+        self.assertEqual(cmp_alpha["count"], 3)
+
+        # 4. result_order and order_pending rank multi-value target matches ahead.
+        target = {"model": ("GEN1", "GEN2")}
+        card_hit = {
+            "id": 10,
+            "title": "Device Gen2",
+            "city": "Алматы",
+            "price": 20000,
+            "currency": "KZT",
+            "price_type": "price",
+            "unit": "piece",
+            "group": "check",
+            "decision": "check",
+            "facts": {"model": "GEN2"},
+            "variants": {},
+            "comparison": {"discount_pct": None, "warnings": []},
+            "review_state": "unreviewed",
+            "pending_detail": False,
+            "first_seen": 100.0,
+        }
+        card_miss = {
+            **card_hit,
+            "id": 11,
+            "title": "Device Other",
+            "facts": {"model": "GEN9"},
+        }
+        self.assertLess(result_order(card_hit, target), result_order(card_miss, target))
+        rows = [
+            {
+                "id": 10,
+                "seller_id": 10,
+                "title": "Device Gen2",
+                "description": "",
+                "city": "Алматы",
+                "city_id": 1,
+                "price": 20000,
+                "currency": "KZT",
+                "review_state": "unreviewed",
+                "hidden": False,
+                "pending_detail": False,
+                "analysis": {"decision": "check"},
+            },
+            {
+                "id": 11,
+                "seller_id": 11,
+                "title": "Device Other",
+                "description": "",
+                "city": "Алматы",
+                "city_id": 1,
+                "price": 20000,
+                "currency": "KZT",
+                "review_state": "unreviewed",
+                "hidden": False,
+                "pending_detail": False,
+                "analysis": {"decision": "check"},
+            },
+        ]
+        ordered = order_pending([card_miss, card_hit], rows, plan_cap, target)
+        self.assertEqual(ordered[0]["id"], 10)
+
+    def test_defect_phrases_route_match_to_check_when_working_not_required(self):
+        from taberna.market import assess
+
+        plan = {
+            "goal": "Widget X1",
+            "mode": "personal",
+            "other_cities": True,
+            "rules": {"require_working": False},
+        }
+        for bad in ("есть дефект экрана", "из минусов потертости", "есть нюанс"):
+            with self.subTest(bad=bad):
+                res = assess({"title": "Widget X1", "description": bad}, plan)
+                self.assertEqual(res["decision"], "check")
+        clean = assess({"title": "Widget X1", "description": "без дефектов"}, plan)
+        self.assertEqual(clean["decision"], "match")

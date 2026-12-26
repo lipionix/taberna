@@ -63,7 +63,7 @@
       "uri_template": "taberna://plan/{plan_id}"
     },
     {
-      "description": "Current run status, coverage, gaps, and categories_seen for a plan ID (JSON).",
+      "description": "Current run status, coverage, gaps, categories_seen, items_in_scope, and pending_reviews for a plan ID (JSON).",
       "mime_type": "application/json",
       "name": "plan-status",
       "uri_template": "taberna://status/{plan_id}"
@@ -106,6 +106,7 @@
       },
       "description": "Local notification queue. Pass last seq as after. Use offer for history.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "after": {
             "default": 0,
@@ -161,6 +162,7 @@
       },
       "description": "Change only specified personal fields for this search.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "favorite": {
             "anyOf": [
@@ -275,7 +277,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
+      "description": "Local read only (0 HTTP requests). Open full source fields, photo metadata/templates, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Use offer_photos selectively on finalists/uncertain lots to inspect actual images. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
       "input_schema": {
         "$defs": {
           "ResaleScenario": {
@@ -293,7 +295,7 @@
             "properties": {
               "bargain": {
                 "default": 0,
-                "description": "Expected negotiation discount percent (0 to <100).",
+                "description": "Expected negotiation discount percent (0 to <100, not a KZT amount).",
                 "exclusiveMaximum": 100,
                 "minimum": 0,
                 "type": "number"
@@ -343,6 +345,7 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
         "properties": {
           "include_history": {
             "default": false,
@@ -369,7 +372,7 @@
               }
             ],
             "default": null,
-            "description": "One-off resale scenario in KZT (resale plans only); does not modify the plan."
+            "description": "One-off resale scenario (config.mode='resale' only); requires resale_price (KZT), non-empty resale_basis, and costs (KZT). bargain is a percent 0..<100 (not KZT). Does not modify the plan."
           }
         },
         "required": [
@@ -709,6 +712,10 @@
                 },
                 "type": "array"
               },
+              "photos_total": {
+                "description": "Total number of photos on the listing (photos list is capped to 20).",
+                "type": "integer"
+              },
               "price": {
                 "anyOf": [
                   {
@@ -792,6 +799,7 @@
               "pending_detail",
               "review_state",
               "photos",
+              "photos_total",
               "analysis"
             ],
             "title": "OfferSummary",
@@ -976,6 +984,7 @@
       },
       "description": "Fetch validated OLX listing images on demand for visual inspection (call selectively on finalists/uncertain lots, not the whole pending queue). MCP returns metadata plus ImageContent blocks; CLI prints metadata only without base64.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "indices": {
             "anyOf": [
@@ -1205,8 +1214,9 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).",
+      "description": "Local read only (0 HTTP requests). Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs; use offer_photos to inspect images of finalists).",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "include_details": {
             "default": true,
@@ -1301,7 +1311,7 @@
               },
               "bargain": {
                 "default": 0,
-                "description": "Expected negotiation discount percent (0 to <100).",
+                "description": "Expected negotiation discount percent (0 to <100, not a KZT amount).",
                 "exclusiveMaximum": 100,
                 "minimum": 0,
                 "type": "number"
@@ -1696,6 +1706,7 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
         "properties": {
           "config": {
             "$ref": "#/$defs/Config",
@@ -1793,6 +1804,7 @@
       },
       "description": "List saved plans including paused and archived searches.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {},
         "type": "object"
       },
@@ -1892,6 +1904,7 @@
       },
       "description": "Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "category_id": {
             "anyOf": [
@@ -2348,6 +2361,7 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
         "properties": {
           "conflict": {
             "default": false,
@@ -2833,6 +2847,7 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
         "properties": {
           "items": {
             "description": "Up to 25 reviews. Invalid items report errors without rolling back valid ones.",
@@ -2898,6 +2913,7 @@
       },
       "description": "Last observation, request counts, scope, failures and remaining work.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "plan_id": {
             "description": "Target plan ID.",
@@ -3200,6 +3216,14 @@
             },
             "type": "array"
           },
+          "items_in_scope": {
+            "description": "Total listings in the current plan revision.",
+            "type": "integer"
+          },
+          "pending_reviews": {
+            "description": "Active, non-hidden listings in the current revision without a current review.",
+            "type": "integer"
+          },
           "plan": {
             "$ref": "#/$defs/PlanRow"
           },
@@ -3218,6 +3242,8 @@
           "plan",
           "run",
           "categories_seen",
+          "items_in_scope",
+          "pending_reviews",
           "access"
         ],
         "title": "StatusOut",
@@ -3233,6 +3259,7 @@
       },
       "description": "Fetch public OLX offers. Inspect todo and gaps in the returned run.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "budget": {
             "default": 8,
@@ -3540,6 +3567,14 @@
             },
             "type": "array"
           },
+          "items_in_scope": {
+            "description": "Total listings in the current plan revision.",
+            "type": "integer"
+          },
+          "pending_reviews": {
+            "description": "Active, non-hidden listings in the current revision without a current review.",
+            "type": "integer"
+          },
           "plan": {
             "$ref": "#/$defs/PlanRow"
           },
@@ -3558,6 +3593,8 @@
           "plan",
           "run",
           "categories_seen",
+          "items_in_scope",
+          "pending_reviews",
           "access"
         ],
         "title": "StatusOut",
@@ -3573,6 +3610,7 @@
       },
       "description": "Explicitly enable, pause, resume or remove monitoring. History survives deletion.",
       "input_schema": {
+        "additionalProperties": false,
         "properties": {
           "action": {
             "description": "State transition: start (once->active), pause (active->paused), resume (paused->active), delete (archive).",

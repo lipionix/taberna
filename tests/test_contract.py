@@ -672,3 +672,64 @@ class ContractTest(unittest.TestCase):
                 os.environ, {"TABERNA_HOME": tmp, "TABERNA_FIXTURE": str(fix)}
             ):
                 asyncio.run(run_check())
+
+    def test_mcp_rejects_unknown_top_level_arguments(self) -> None:
+        import asyncio
+
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        server = _build_server()
+        tools = asyncio.run(server.list_tools())
+        for tool in tools:
+            with self.subTest(schema_tool=tool.name):
+                self.assertIs(tool.input_schema.get("additionalProperties"), False)
+
+        cases = [
+            (
+                "sync",
+                {"plan_id": 1, "max_requests": 6, "pages": 1},
+                ("max_requests", "pages", "budget", "mode", "plan_id"),
+            ),
+            (
+                "results",
+                {"plan_id": 1, "group": "pending", "offset": 50},
+                ("offset", "cursor"),
+            ),
+            (
+                "plan",
+                {"title": "x", "mode": "resale", "config": {}},
+                ("mode", "title", "config", "replace"),
+            ),
+            (
+                "plans",
+                {"unexpected": 1},
+                ("unexpected", "(none)"),
+            ),
+        ]
+        for tool_name, args, expected_tokens in cases:
+            with self.subTest(call_tool=tool_name):
+                with self.assertRaises(ToolError) as ctx:
+                    asyncio.run(server.call_tool(tool_name, args))
+                msg = str(ctx.exception)
+                for token in expected_tokens:
+                    self.assertIn(token, msg)
+
+    def test_instructions_and_guides_document_sparse_scenario_and_local_reads(
+        self,
+    ) -> None:
+        from taberna import guides
+
+        self.assertIn('priority="sparse"', INSTRUCTIONS)
+        self.assertNotIn("sparse lane", INSTRUCTIONS)
+        self.assertIn("resale_basis", INSTRUCTIONS)
+        self.assertIn("0..<100", INSTRUCTIONS)
+        self.assertIn("0 HTTP requests", INSTRUCTIONS)
+        self.assertIn('priority="sparse"', guides.WORKFLOWS_GUIDE)
+        self.assertIn("resale_basis", guides.WORKFLOWS_GUIDE)
+        self.assertIn("0..<100", guides.WORKFLOWS_GUIDE)
+        for text in (
+            guides.prompt_search_personal("x"),
+            guides.prompt_evaluate_resale("x"),
+            guides.prompt_triage_queue("1"),
+        ):
+            self.assertIn("priority='sparse'", text)

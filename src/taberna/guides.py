@@ -34,9 +34,11 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 
 - **Built-in fact keys (`condition`, `price_unit`)**: Taberna automatically extracts `condition` (`"working"`) and `price_unit`. Do **not** override `condition` with a broad regex capture (e.g. matching `"new"` inside `"new price"` in a used listing), or items will be flagged `conflict: true`.
 - **Use fixed `value` for synonyms/inflections**: an `extract` rule without `value` captures raw matched text. Different word forms or synonyms in the title vs description produce conflicting values and route the listing to `check`. Prefer separate rules with the same canonical `value`.
-- **`compare_keys` and `required: true` filter against `goal`/`criteria`**: if `goal` or `criteria` specifies a value for a key in `compare_keys` or `required: true` and a listing extracts a different non-unknown value, the listing is automatically excluded (`"Не совпадает характеристика «…»"`). Keep `compare_keys` minimal (broad comparable classes, not synonym-heavy sizes or dimensions).
+- **`compare_keys` and `required: true` filter against `goal`/`criteria`/`queries`**: Taberna extracts multi-value target sets from `goal`, `criteria`, `queries`, and `ranked` (e.g. `"Brand Alpha or Beta"` accepts both). If a listing extracts a different non-unknown value for a key in `compare_keys` or `required: true`, it is automatically excluded (`"Не совпадает характеристика «…»"`). Do not write negations (`"не X"`) inside `goal`/`criteria` (use `exclude_*`). Keep `compare_keys` minimal (broad comparable classes, not synonym-heavy sizes or dimensions).
 - Prefer flag_text over speculative exclusions. Only use hard filters for explicit constraints.
 - **Avoid bare negated words in `exclude_text`**: words that often appear negated (e.g. `"icloud clean"`, `"no down payment"`) will falsely exclude clean listings. Match explicit negative phrasing instead.
+- **Avoid bare accessory/part words in `exclude_title`/`exclude_text`**: do not exclude bare nouns like `коробка`, `чехол`, `камера`, `зарядка`, `кабель` (sellers write *"with box and charger"*). Match contextual phrasing (`только ...`, `... для ...`) or put them in `flag_text`.
+- **Short alphanumeric tokens in `extract`**: use `scope: "title_first"` (or `"title"`) and negative context so short tokens do not match unrelated specs (e.g. prevent `\b(m2|м2)\b` from matching `M2-SSD` / `NVMe M.2`).
 - **Duplicate Latin and Cyrillic variants**: include both scripts in negative lookaheads and `extract` patterns (e.g. `pro|про`, `max|макс`, `plus|плюс`).
 - **Exclude accessory phrasing via `exclude_title`**: target phrases like `for <product>` (`для <товара>`), cases, bags, or spare parts so accessories do not match the main device keyword.
 - **Capture all values of a spec to catch mismatches**: extract every numeric value of a key (not only target values) so discrepancies between `params` and description surface as conflicts.
@@ -115,12 +117,12 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 4. Selectively inspect photos of finalists or uncertain listings with `offer_photos(plan_id=..., offer_id=..., indices=..., limit=..., max_dim=...)` — do not call it on the whole `pending` queue. Use `photos_total` from `offers()` and `photos[]` metadata (`{width}x{height}` `link` template, `width`, `height`) from `offer()` to choose frames and resolution (up to `max_dim=1600` for small labels).
 5. Save decisions in batch via `review_batch(plan_id=..., items=[...])`. Refresh pending for the updated queue. Use a cursor only for continuing a frozen snapshot.
 6. The default order mixes relevance, comparable discounts, uncertain signals, sparse photo-backed listings, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
-7. **Raw/sparse listings tactic**: a short title, small `description_len`, `photos_total > 0`, a solo seller (no `same_seller_count`), and a low price or `price_mentions` point to poorly described offers worth checking (`sparse` lane). Open the card and call `offer_photos` to read labels, stickers, or spec screens — keep `photo_checked: true` strictly for photos actually viewed.
+7. **Raw/sparse listings tactic**: compact cards expose `priority`, `reason`, `photos_total`, `description_len`, `same_seller_count` (when >1), `price_mentions`, `signal`, and `price_type`. Entries with `priority="sparse"` (field is `priority`, not `lane`) point to poorly described photo-backed private offers worth checking. Open the card and call `offer_photos` to read labels, stickers, or spec screens — keep `photo_checked: true` strictly for photos actually viewed.
 
 ## 4. Resale evaluation (Almaty only)
 1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
 2. Inspect photos of top candidates with `offer_photos(...)` before finalizing purchase assumptions.
-3. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan. Scenario metrics (`break_even_resale`, `break_even_purchase`, `max_purchase`, `profit`, `bargain_profit`, `assumptions`) are returned inside `comparison`.
+3. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan. Requires `config.mode="resale"`, non-empty `resale_basis`, `resale_price` (KZT), and `costs` (KZT); `bargain` is a **percent `0..<100`** (not a KZT amount). Scenario metrics (`break_even_resale`, `break_even_purchase`, `max_purchase`, `profit`, `bargain_profit`, `assumptions`) are returned inside `comparison`.
 4. Report break-even resale, break-even purchase, max purchase, downside, and clearly label asking prices as unverified ask data.
 
 ## 5. Monitoring (only when requested)
@@ -157,7 +159,7 @@ def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
         "ranked queries, broad categories, and declarative rules with unit_default when clear.\n"
         "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
         "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
-        "5. Start with results(group='pending') and triage selected listings (including `sparse` photo-backed offers) with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract). When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
+        "5. Start with results(group='pending') and triage selected listings (including priority='sparse' photo-backed offers with small description_len and photos_total > 0) with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract). When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
         "6. Report matches, unpriced/remote options, gaps, remaining_items, and concrete seller questions. "
         "Do not call watch unless asked."
     )
@@ -174,7 +176,7 @@ def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
         "1. Create a plan with mode='resale', other_cities=false, RU/KK queries, ranked queries, "
         "categories, and declarative rules with unit_default when clear (see taberna://guide/rules).\n"
         "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
-        "3. Start with results(group='pending'). Triage selected listings (including `sparse` photo-backed offers) with offers + review_batch. When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
+        "3. Start with results(group='pending'). Triage selected listings (including priority='sparse' photo-backed offers with small description_len and photos_total > 0) with offers + review_batch. When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
         "4. For top candidates, inspect photos with offer_photos(...) if needed, then call offer(scenario=...) with grounded resale_price, resale_basis, "
         "costs, shipping, and minimum_profit without editing the plan.\n"
         "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."
@@ -185,7 +187,7 @@ def prompt_triage_queue(plan_id: str) -> str:
     return (
         f"Triage the pending review queue for Taberna plan {plan_id}.\n"
         "1. Read taberna://guide/review-contract.\n"
-        f"2. Call results(plan_id={plan_id}, group='pending', limit=15) — pay attention to `sparse` listings with small `description_len` and `photos_total > 0`, and check results(group='check', sort='price_asc', min_price=...) if remaining_items > 0.\n"
+        f"2. Call results(plan_id={plan_id}, group='pending', limit=15) — pay attention to priority='sparse' listings (small description_len, photos_total > 0, priority/reason/price_mentions/same_seller_count), and check results(group='check', sort='price_asc', min_price=...) if remaining_items > 0.\n"
         "3. For selected candidates load full text and params via offers(plan_id=..., offer_ids=[...]).\n"
         "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history; use offer_photos(...) selectively on finalists/uncertain items before setting photo_checked=true.\n"
         "5. Save decisions in batch via review_batch(plan_id=..., items=[...]) with exact quotes in evidence.\n"

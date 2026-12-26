@@ -6,7 +6,7 @@ from collections import Counter, deque
 from .evidence import WORD, is_home_city_offer, normalize, plan_goal
 from .pricing import market_price
 from .profile import OLX_KZ_PROFILE, MarketProfile
-from .selection import GENERIC_STOP
+from .selection import GENERIC_STOP, target_values
 
 # Interleave lanes even for clients requesting fewer than 15 cards.
 SPARSE_DESC_MAX = 120
@@ -71,10 +71,9 @@ def _priority(card, row, goal, queries, target, learned, profile=OLX_KZ_PROFILE)
     )
     facts = card["facts"]
     matched = sum(
-        facts.get(key) == value
+        bool(exp := target_values(value)) and facts.get(key) in exp
         for key, value in target.items()
         if key not in ("kind", "condition", "price_unit")
-        and value not in (None, "unknown")
     )
     discount = card["comparison"]["discount_pct"] or 0
     # Title hits count more than description-only mentions. A discount or

@@ -7,6 +7,7 @@ from typing import Any
 
 from .db import dump, emit, lock, plan_row
 from .ingest import MalformedListing, mark_unavailable, save
+from .market import UNAVAILABLE
 from .providers import OLX_KZ, MalformedResponse, MarketplaceProvider
 from .source import Limited, fetch
 
@@ -77,9 +78,32 @@ def categories_seen(db, plan_id: int, revision: int, limit: int = 5) -> list[dic
     return [{"category_id": r[0], "count": r[1]} for r in rows]
 
 
+def _scope_counts(
+    db: sqlite3.Connection, plan_id: int, revision: int
+) -> tuple[int, int]:
+    placeholders = ",".join("?" for _ in UNAVAILABLE)
+    row = db.execute(
+        f"""select
+            count(*) items_in_scope,
+            coalesce(sum(case
+                when i.hidden = 0
+                 and r.id is null
+                 and coalesce(json_extract(o.body, '$.status'), '') not in ({placeholders})
+                then 1 else 0 end), 0) pending_reviews
+        from items i
+        join offers o on o.id = i.id
+        left join reviews r
+          on r.plan = i.plan and r.id = i.id and r.revision = ? and r.version = o.version
+        where i.plan = ? and i.scope = ?""",  # noqa: S608
+        (*sorted(UNAVAILABLE), revision, plan_id, revision),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
+
 def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, Any]:
     plan = plan_row(db, p)
     cats = categories_seen(db, p, plan["revision"])
+    items_in_scope, pending_reviews = _scope_counts(db, p, plan["revision"])
     row = db.execute(
         """select * from runs where plan=? and ((? is null and revision=?) or id=?)
         order by coalesce(ended,started) desc, id desc limit 1""",
@@ -92,6 +116,8 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
             plan=plan,
             run=None,
             categories_seen=cats,
+            items_in_scope=items_in_scope,
+            pending_reviews=pending_reviews,
             access=dict(db.execute("select * from settings")),
         )
     r = dict(row)
@@ -138,6 +164,8 @@ def status(db: sqlite3.Connection, p: int, run: int | None = None) -> dict[str, 
         plan=plan,
         run=r,
         categories_seen=cats,
+        items_in_scope=items_in_scope,
+        pending_reviews=pending_reviews,
         access=dict(db.execute("select * from settings")),
     )
 
