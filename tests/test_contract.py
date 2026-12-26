@@ -277,6 +277,22 @@ class ContractTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(status_raw)["plan"]["id"], plan_id)
 
+            from mcp.server.mcpserver.exceptions import (
+                ResourceNotFoundError,
+                ToolError,
+            )
+
+            with self.assertRaisesRegex(ResourceNotFoundError, "Not found"):
+                asyncio.run(server.read_resource("taberna://plan/999"))
+            with self.assertRaisesRegex(ResourceNotFoundError, "Not found"):
+                asyncio.run(server.read_resource("taberna://status/999"))
+            with self.assertRaisesRegex(ToolError, "Not found: offer 999"):
+                asyncio.run(
+                    server.call_tool("offer", {"plan_id": plan_id, "offer_id": 999})
+                )
+            with self.assertRaisesRegex(ToolError, "Not found"):
+                asyncio.run(server.call_tool("sync", {"plan_id": 999}))
+
     def test_mcp_resources_and_prompts_readable(self) -> None:
         import asyncio
         import os

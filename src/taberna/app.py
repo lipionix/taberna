@@ -1,4 +1,5 @@
 import argparse
+import functools
 import json
 import os
 import sqlite3
@@ -62,9 +63,23 @@ def _tool_annotations():
     }
 
 
+def _wrap_tool(fn):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    return wrapped
+
+
 def _register_sync(server, annotation, doc: str) -> None:
     import anyio
     from mcp.server.mcpserver import Context
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from . import crawl
 
@@ -78,11 +93,14 @@ def _register_sync(server, annotation, doc: str) -> None:
             anyio.from_thread.run(ctx.report_progress, done, total, message)
 
         def run() -> StatusOut:
-            with connect() as db:
-                return cast(
-                    "StatusOut",
-                    crawl.sync(db, plan_id, budget, mode, progress=report),
-                )
+            try:
+                with connect() as db:
+                    return cast(
+                        "StatusOut",
+                        crawl.sync(db, plan_id, budget, mode, progress=report),
+                    )
+            except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
+                raise ToolError(str(exc)) from exc
 
         return await anyio.to_thread.run_sync(run)
 
@@ -126,8 +144,13 @@ def _register_resources(server) -> None:
         mime_type="application/json",
     )
     def read_plan(plan_id: str) -> str:
-        with connect() as db:
-            return dump(plan_row(db, int(plan_id)))
+        from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+
+        try:
+            with connect() as db:
+                return dump(plan_row(db, int(plan_id)))
+        except ValueError as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
 
     @server.resource(
         "taberna://status/{plan_id}",
@@ -136,7 +159,12 @@ def _register_resources(server) -> None:
         mime_type="application/json",
     )
     def read_status(plan_id: str) -> str:
-        return dump(status(int(plan_id)))
+        from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+
+        try:
+            return dump(status(int(plan_id)))
+        except ValueError as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
 
 
 def _register_prompts(server) -> None:
@@ -176,7 +204,7 @@ def _build_server():
             name=fn.__name__,
             annotations=annotations[fn.__name__],
             structured_output=True,
-        )(fn)
+        )(_wrap_tool(fn))
     _register_resources(server)
     _register_prompts(server)
     return server
