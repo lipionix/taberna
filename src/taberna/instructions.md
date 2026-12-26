@@ -13,6 +13,9 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 - Clarify only decisive attributes.
 - Keep optional preferences out of `goal` and `criteria` (hard filters).
 - Taberna core is category-agnostic. For any category, pass optional declarative `rules` in `plan(config=...)` (`exclude_title`, `exclude_text`, `require_text`, `flag_text`, `require_categories`, `exclude_categories`, `require_params`, `exclude_params`, `require_working`, `extract` regexes with optional `scope`, `compare_keys`, `unit_default`) instead of expecting built-in category heuristics.
+- Set `rules.unit_default` to `piece` for single items or `kit` for sets when the selling unit is clear. Leave ambiguous units unknown. Always inspect `unpriced` and `check` even when `match` is empty. Reassess stale reviews against the current version.
+- Use `exclude_text` for title and description only. Use `exclude_params` for structured fields.
+- For personal searches with `other_cities=true`, disclose national median warnings when fewer than three comparable offers are available in Almaty.
 - Expand `goal` into separate RU/KK queries, brands, transliterations, typos and broad categories.
 - Prioritize broad `ranked` queries alongside recent searches to find older offers.
 - Inspect `check` variants in `offer`; never combine separate variants into one product.

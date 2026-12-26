@@ -377,3 +377,68 @@ class QuoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BacklogRegressions(unittest.TestCase):
+    def test_mixed_scripts_and_condition_context(self):
+        from taberna.market import normalize
+
+        self.assertEqual(normalize("рабочaя рaбoчая АB12"), "рабочая рабочая ab12")
+        plan = {"goal": "Товар", "rules": {"require_working": True}}
+        for text in (
+            "рабочaя, дату покупки не знаю",
+            "рабочая, без проверки не отдам",
+            "работает только от сети",
+        ):
+            self.assertEqual(assess({"title": text}, plan)["decision"], "match", text)
+        for text in (
+            "не знаю, работает ли",
+            "рабочая без проверки",
+            "работает только иногда",
+        ):
+            self.assertEqual(assess({"title": text}, plan)["decision"], "check", text)
+
+    def test_exclude_text_does_not_read_params(self):
+        rules = {"exclude_title": ["аренда"], "exclude_text": ["used"]}
+        item = {
+            "title": " ",
+            "description": "аренда невозможна",
+            "params": {"state": {"key": "used", "label": "б/у"}},
+        }
+        plan = {"goal": "товар", "rules": rules}
+        self.assertEqual(assess(item, plan)["decision"], "match")
+        self.assertEqual(
+            assess(dict(item, description="used"), plan)["decision"], "exclude"
+        )
+        rules["exclude_params"] = {"state": ["used"]}
+        self.assertEqual(assess(item, plan)["decision"], "exclude")
+
+    def test_numbers_with_units_without_rules(self):
+        for title in ("16ГБ", "16GB", "16 gb"):
+            self.assertEqual(
+                assess({"title": title}, {"goal": "16 ГБ"})["decision"], "match"
+            )
+        for title in ("память 116ГБ", "память 160GB", "память 16MB", "другое 16GB"):
+            self.assertEqual(
+                assess({"title": title}, {"goal": "память 16 ГБ"})["decision"], "check"
+            )
+
+    def test_national_fallback_preserves_local_priority_and_sellers(self):
+        plan = {**RAM, "mode": "personal", "other_cities": True}
+        peers = [
+            offer(2, 18000),
+            offer(3, 20000),
+            offer(4, 25000, city="Астана", seller_id=4),
+            offer(5, 22000, city="Астана", seller_id=4),
+            offer(6, 100, city=""),
+        ]
+        result = quote(offer(1), iter(peers), plan)
+        self.assertEqual(
+            (result["count"], result["median"], result["discount_pct"]), (3, 20000, 25)
+        )
+        self.assertTrue(any("по РК" in w for w in result["warnings"]))
+        for local in (RAM, dict(plan, other_cities=False)):
+            self.assertIsNone(quote(offer(1), peers, local)["discount_pct"])
+        result = quote(offer(1), peers + [offer(7, 17000)], plan)
+        self.assertEqual(result["median"], 18000)
+        self.assertFalse(any("по РК" in w for w in result["warnings"]))

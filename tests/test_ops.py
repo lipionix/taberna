@@ -82,6 +82,19 @@ class Admin(Case):
             "revision": 1,
             "config": {"interval": 300, "full_interval": 86400},
         }
+        details = {
+            "revision": 1,
+            "mode": "full",
+            "unfinished_full": 1,
+            "ended": 1000.0,
+            "todo": [{"detail": 42}],
+        }
+        self.assertEqual(
+            ops._decide_tick(
+                base_row, details, {}, 1350.0, restart=False, latest_run_started=1000.0
+            ),
+            ("resume", False, "sleep"),
+        )
         self.assertEqual(
             ops._decide_tick(
                 {**base_row, "state": "paused"}, {}, {}, 1500.0, restart=False

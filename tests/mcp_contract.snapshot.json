@@ -1356,7 +1356,7 @@
                 "type": "object"
               },
               "exclude_text": {
-                "description": "Case-insensitive regexes excluding listings by full text.",
+                "description": "Case-insensitive regexes excluding listings by title and description only. Use exclude_params for structured fields.",
                 "items": {
                   "maxLength": 200,
                   "minLength": 1,

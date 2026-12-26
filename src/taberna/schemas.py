@@ -515,7 +515,7 @@ class Rules(BaseModel):
     exclude_text: list[Pattern] = Field(
         default_factory=list,
         max_length=50,
-        description="Case-insensitive regexes excluding listings by full text.",
+        description="Case-insensitive regexes excluding listings by title and description only. Use exclude_params for structured fields.",
     )
     require_text: list[Pattern] = Field(
         default_factory=list,

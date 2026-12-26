@@ -5,10 +5,23 @@ import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
 
-# Only fold confusable Cyrillic inside mixed-script tokens, preserving ordinary words.
+# Preserve Cyrillic words with Latin typos, keeping model codes Latin.
+_TO_CYRILLIC = str.maketrans("abekmhopctyxi", "авекмнорстухі")
 _LOOKALIKES = str.maketrans("авекмнорстухі", "abekmhopctyxi")
 WORD = re.compile(r"[\w]+", re.UNICODE)
 _MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[а-яі])\w+")
+
+
+def _fold_mixed(match: re.Match[str]) -> str:
+    token = match.group()
+    latin = re.findall("[a-z]", token)
+    if (
+        len(latin) < len(re.findall("[а-яі]", token))
+        and not any(c.isdigit() for c in token)
+        and all(ord(c) in _TO_CYRILLIC for c in latin)
+    ):
+        return token.translate(_TO_CYRILLIC)
+    return token.translate(_LOOKALIKES)
 
 
 def normalize(value: str) -> str:
@@ -18,7 +31,7 @@ def normalize(value: str) -> str:
         .replace("\u0307", "")
         .replace("ё", "е")
     )
-    return _MIXED.sub(lambda m: m.group().translate(_LOOKALIKES), text)
+    return _MIXED.sub(_fold_mixed, text)
 
 
 def near(a: str, b: str) -> bool:

@@ -52,6 +52,8 @@ def _decide_tick(
     ):
         return None, False, ""
     cause = "restart" if restart else str(run.get("error") or "sleep")
+    if incomplete and "detail" in run["todo"][0]:
+        return "resume", gap, cause
     if run.get("unfinished_full") and not row["baseline"]:
         # Interleave fresh polls with long reconciliations, always giving
         # the full pass at least one batch between fresh runs.

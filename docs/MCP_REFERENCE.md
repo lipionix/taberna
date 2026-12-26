@@ -254,7 +254,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | Поле | Тип | Обязательное | По умолчанию | Описание |
 |---|---|---|---|---|
 | `exclude_title` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by title. |
-| `exclude_text` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by full text. |
+| `exclude_text` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by title and description only. Use exclude_params for structured fields. |
 | `require_text` | array[`string`] | нет | — | Regexes that must all match the listing text. |
 | `flag_text` | array[`string`] | нет | — | Soft risk regexes: matching listings are held in check instead of excluded. |
 | `require_categories` | array[`integer`] | нет | — | If non-empty, listings outside these OLX category IDs are held in check. |

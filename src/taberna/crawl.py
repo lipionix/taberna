@@ -12,6 +12,8 @@ from .source import Limited, MalformedResponse, fetch
 
 PAGE_LIMIT = 50
 MAX_OFFSET = 1000
+FRESH_PAGE_LIMIT = 5
+PAGE_OVERLAP = 5
 MAX_SEGMENT_FAILURES = 3
 PRICE_RANGE_GAP = "exchange or missing prices outside ranges"
 
@@ -204,11 +206,11 @@ def task_from_segment(key: str, seg: dict) -> dict | None:
     }
 
 
-def _save_rows(db, p, run_id, key, rows, now) -> int:
-    skipped = 0
+def _save_rows(db, p, run_id, key, rows, now) -> tuple[int, int]:
+    skipped = new = 0
     for index, raw in enumerate(rows):
         try:
-            save(db, p, raw, run_id, key, now)
+            new += save(db, p, raw, run_id, key, now)
         except MalformedListing:
             # normalize() failed before any writes. Conflicting copies of an ID
             # on one page must roll back together to preserve its known version.
@@ -220,19 +222,10 @@ def _save_rows(db, p, run_id, key, rows, now) -> int:
             skipped += 1
     if rows and skipped == len(rows):
         raise MalformedResponse("No valid listings")
-    return skipped
+    return skipped, new
 
 
-def advance(db, p, r, t, page, seg, now):
-    f = t["filters"]
-    key = urlencode(f)
-    rows = page.get("data")
-    if not isinstance(rows, list):
-        raise MalformedResponse("Malformed results")
-    skipped = _save_rows(db, p, r["id"], key, rows, now)
-    count = db.execute(
-        "select count(*) from hits where run=? and segment=?", (r["id"], key)
-    ).fetchone()[0]
+def _pagination(page, offset, row_count):
     meta = page.get("metadata") or {}
     if not isinstance(meta, dict):
         raise MalformedResponse("Invalid metadata")
@@ -244,19 +237,42 @@ def advance(db, p, r, t, page, seg, now):
         if type(reported) is not int or reported < 0:
             raise MalformedResponse("Invalid count")
         total = max(total, reported)
-    link = ((page.get("links") or {}).get("next") or {}).get("href")
-    offset = t["offset"]
-    organic = (meta.get("source") or {}).get("organic")
+    links = page.get("links") or {}
+    if not isinstance(links, dict) or not isinstance(links.get("next") or {}, dict):
+        raise MalformedResponse("Invalid links")
+    link = (links.get("next") or {}).get("href")
+    source = meta.get("source") or {}
+    if not isinstance(source, dict):
+        raise MalformedResponse("Invalid source")
+    organic = source.get("organic")
     if organic is not None and not isinstance(organic, list):
         raise MalformedResponse("Invalid organic positions")
-    step = min(PAGE_LIMIT, len(organic) if organic else len(rows)) or PAGE_LIMIT
+    step = min(PAGE_LIMIT, len(organic) if organic else row_count) or PAGE_LIMIT
     if link:
+        if not isinstance(link, str):
+            raise MalformedResponse("Invalid next link")
         try:
             next_offset = int(parse_qs(urlsplit(link).query)["offset"][0])
         except (KeyError, IndexError, ValueError, TypeError) as exc:
             raise MalformedResponse("Invalid next link") from exc
     else:
-        next_offset = offset + step
+        # Small tails need to advance past the last result even without totals.
+        next_offset = offset + (step - PAGE_OVERLAP if step > PAGE_OVERLAP else step)
+    return total, bool(link), step, next_offset
+
+
+def advance(db, p, r, t, page, seg, now):
+    f = t["filters"]
+    key = urlencode(f)
+    rows = page.get("data")
+    if not isinstance(rows, list):
+        raise MalformedResponse("Malformed results")
+    offset = t["offset"]
+    total, link, step, next_offset = _pagination(page, offset, len(rows))
+    skipped, new = _save_rows(db, p, r["id"], key, rows, now)
+    count = db.execute(
+        "select count(*) from hits where run=? and segment=?", (r["id"], key)
+    ).fetchone()[0]
     if skipped:
         seg["skipped_malformed"] = seg.get("skipped_malformed", 0) + skipped
         seg.setdefault("malformed_offset", offset)
@@ -266,7 +282,7 @@ def advance(db, p, r, t, page, seg, now):
     if (
         not link
         and seg.get("skipped_malformed")
-        and (not rows or (seg["reported"] and next_offset >= seg["reported"]))
+        and (not rows or (seg["reported"] and offset + step >= seg["reported"]))
     ):
         seg.update(
             state="unresolved",
@@ -274,12 +290,15 @@ def advance(db, p, r, t, page, seg, now):
             offset=seg["malformed_offset"],
         )
     elif not link and (
-        (not rows and count >= seg["reported"])
+        (not rows and (offset < MAX_OFFSET or count >= seg["reported"]))
         or (seg["reported"] > 0 and count >= seg["reported"])
     ):
         seg["state"] = "observed"
     elif r["mode"] == "fresh" and (
-        t["pages"] >= 2 or next_offset <= offset or next_offset > MAX_OFFSET
+        t["pages"] >= FRESH_PAGE_LIMIT
+        or (rows and not new and not skipped)
+        or next_offset <= offset
+        or next_offset > MAX_OFFSET
     ):
         seg.update(state="fresh only", offset=next_offset)
     elif next_offset <= offset or t["stalled"] >= 2 or next_offset > MAX_OFFSET:
@@ -327,6 +346,24 @@ def _select_run(
     if mode == "retry":
         if not previous or previous["revision"] != plan["revision"]:
             raise ValueError("No run found for current revision")
+        # A completed retry supersedes earlier gaps. Fresh polls do not.
+        if previous["mode"] == "fresh":
+            base = db.execute(
+                """select id from runs where plan=? and revision=? and mode in ('full','retry')
+                   order by id desc limit 1""",
+                (p, plan["revision"]),
+            ).fetchone()
+            if base:
+                candidate = status(db, p, base[0])["run"]
+                if candidate["mode"] == "retry" and candidate["todo"]:
+                    return candidate
+                if any(
+                    s["state"] == "unresolved" and s.get("reason") != PRICE_RANGE_GAP
+                    for s in candidate["segments"].values()
+                ):
+                    previous = candidate
+        elif previous["mode"] == "retry" and previous["todo"]:
+            return previous
         retry_tasks = [
             job
             for key, seg in previous["segments"].items()
@@ -338,7 +375,13 @@ def _select_run(
             return previous
         rid = db.execute(
             "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
-            (p, plan["revision"], time.time(), "retry", dump(retry_tasks)),
+            (
+                p,
+                plan["revision"],
+                time.time(),
+                "retry",
+                dump(sorted(retry_tasks, key=lambda job: "detail" not in job)),
+            ),
         ).lastrowid
         db.commit()
         return status(db, p, rid)["run"]
@@ -412,8 +455,9 @@ def _handle_step_error(r: dict, seg: dict, t: dict, e: Exception) -> str:
     # Do not let one bad page prevent a watch from ever starting.
     # During a complete outage keep the baseline pending.
     seg["failures"] = seg.get("failures", 0) + 1
-    if seg["failures"] >= MAX_SEGMENT_FAILURES and any(
-        s.get("reported") is not None for s in r["segments"].values()
+    if seg["failures"] >= MAX_SEGMENT_FAILURES and (
+        "detail" in t
+        or any(s.get("reported") is not None for s in r["segments"].values())
     ):
         seg.update(state="unresolved", offset=t.get("offset"))
     else:
@@ -469,6 +513,8 @@ def sync(
             raise ValueError("Deleted plan")
         r = _select_run(db, p, plan, mode, worker)
         rid = r["id"]
+        if mode == "retry" and r["mode"] != "retry":
+            return status(db, p, rid)
         r["error"] = None
         for attempt in range(budget):
             if not r["todo"]:

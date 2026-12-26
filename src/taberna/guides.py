@@ -7,7 +7,7 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 ## Fields
 
 - `exclude_title`: list of case-insensitive regexes (max 50, <=200 chars each) excluding listings by title.
-- `exclude_text`: list of case-insensitive regexes (max 50) excluding listings by full text (title + description + params).
+- `exclude_text`: list of case-insensitive regexes (max 50) excluding listings by title and description only.
 - `require_text`: list of regexes (max 30) that must **all** match the listing text.
 - `flag_text`: list of soft risk regexes (max 30); matching listings are held in `check` instead of excluded.
 - `require_categories`: list of OLX category IDs; listings outside them are held in `check` (never silently excluded).
@@ -22,7 +22,7 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
   - `scope`: optional source scope (`"all"` default, `"title"`, `"params"`, `"title_params"`, or `"title_first"`). Use `"title"` or `"title_first"` for model/type keys so comparison mentions in descriptions do not trigger conflicts.
 - `compare_keys`: list of fact keys (max 20) used alongside `unit` to group comparable price peers.
 - `compare_same_category`: boolean (`false` default). If `true`, price comparison peers must share the same OLX `category_id` (prevents e.g. components from being priced against full PCs or laptops).
-- `unit_default`: fallback selling unit (`unknown`, `piece`, `kit`, `pair`, `body`).
+- `unit_default`: fallback selling unit (`unknown`, `piece`, `kit`, `pair`, `body`). Set `piece` for single items and `kit` for sets when clear. Unknown units prevent price comparisons. Always inspect `unpriced` and `check`.
 - `require_unit`: optional required unit (`piece`, `kit`, `pair`, `body`); mismatched units are held or excluded.
 
 ## Regex constraints
@@ -95,7 +95,7 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
 2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`run.todo`, `run.gaps`, `run.coverage.segment_states`, `categories_seen`).
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
-4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
+4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. For personal searches with other cities enabled, disclose warnings when a Kazakhstan-wide median replaces a sparse Almaty sample. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
 5. Pass `compact=false` to `results` for top-level `coverage` and `gaps` (in `status`, they live inside `run`). Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
 
 ## 2. Control plan cross-check
@@ -145,7 +145,7 @@ def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
         f"Find personal-use OLX.kz listings for: {goal}.{budget_note}\n"
         "1. Clarify only decisive attributes.\n"
         "2. Read taberna://guide/rules if needed, then create a plan with RU/KK queries, "
-        "ranked queries, broad categories, and declarative rules.\n"
+        "ranked queries, broad categories, and declarative rules with unit_default when clear.\n"
         "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
         "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
         "5. Triage pending/check listings with offers + review_batch (read taberna://guide/review-contract).\n"
@@ -163,9 +163,9 @@ def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
     return (
         f"Evaluate resale opportunities in Almaty on OLX.kz for: {goal}.{profit_note}\n"
         "1. Create a plan with mode='resale', other_cities=false, RU/KK queries, ranked queries, "
-        "categories, and declarative rules (see taberna://guide/rules).\n"
+        "categories, and declarative rules with unit_default when clear (see taberna://guide/rules).\n"
         "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
-        "3. Triage pending listings with offers + review_batch.\n"
+        "3. Inspect unpriced and check groups. Triage pending listings with offers + review_batch.\n"
         "4. For top candidates, call offer(scenario=...) with grounded resale_price, resale_basis, "
         "costs, shipping, and minimum_profit without editing the plan.\n"
         "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."

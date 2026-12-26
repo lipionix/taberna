@@ -325,3 +325,114 @@ class Collection(Case):
             self.assertRaises(KeyError),
         ):
             crawl.sync(db, 1, budget=1, mode="full")
+
+    def test_empty_tail_closes_overreported_search(self):
+        p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
+        self.feed(
+            {
+                "one": {
+                    "0": {
+                        "data": [lot(i) for i in range(1, 31)],
+                        "metadata": {"visible_total_count": 40},
+                        "links": {"next": {"href": "?offset=30"}},
+                    },
+                    "30": {"data": [], "links": {}},
+                }
+            }
+        )
+        run = api.sync(p)["run"]
+        assert run is not None
+        self.assertEqual((run["requests"], run["unique"], run["gaps"]), (2, 30, []))
+        self.assertEqual(run["coverage"]["segment_states"], {"observed": 1})
+
+    def test_fallback_offset_overlaps_shifted_page(self):
+        p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
+
+        def shifted(_db, params, _detail):
+            offset = params["offset"]
+            start = offset + (2 if offset else 0)
+            return {"data": [lot(i) for i in range(start + 1, min(start + 50, 60) + 1)]}
+
+        with patch("taberna.crawl.fetch", side_effect=shifted) as request:
+            run = api.sync(p)["run"]
+        assert run is not None
+        self.assertEqual(request.call_args_list[1].args[1]["offset"], 45)
+        self.assertEqual((run["unique"], run["gaps"]), (60, []))
+
+    def test_retry_after_fresh_does_not_revive_repaired_gap(self):
+        p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
+        self.feed(
+            {
+                "one": {
+                    "0": {
+                        "data": [lot(1), dict(lot(2), params=[{}])],
+                        "metadata": {"total_elements": 2},
+                    }
+                }
+            }
+        )
+        full = api.sync(p)["run"]
+        assert full is not None and full["gaps"]
+        self.feed(
+            {
+                "one": {
+                    "0": {"data": [lot(1), lot(2)], "metadata": {"total_elements": 2}}
+                }
+            }
+        )
+        api.sync(p, mode="fresh")
+        retry = api.sync(p, mode="retry")["run"]
+        assert retry is not None
+        self.assertEqual(
+            (retry["mode"], retry["unique"], retry["gaps"]), ("retry", 2, [])
+        )
+        api.sync(p, mode="fresh")
+        with patch("taberna.crawl.fetch") as request:
+            api.sync(p, mode="retry")
+            request.assert_not_called()
+
+    def test_detail_failures_remain_visible_and_recoverable(self):
+        p = api.plan(
+            api.Config(
+                goal="test", queries=["one"], rules=api.Rules(unit_default="kit")
+            )
+        )["id"]
+        self.feed({"one": {"0": {"data": [lot(1)]}}})
+        api.sync(p)
+        self.feed({})
+        queued = api.sync(p, budget=1)["run"]
+        assert queued is not None
+        self.assertEqual(queued["todo"], [{"detail": 1}])
+        with patch("taberna.crawl.fetch", side_effect=OSError("offline")):
+            for mode in ("resume", "retry"):
+                for _ in range(3):
+                    run = api.sync(p, mode=mode)["run"]
+                assert run is not None
+                self.assertEqual(run["todo"], [])
+                self.assertEqual(run["segments"]["detail/1"]["state"], "unresolved")
+                card = api.results(p, "check")["items"][0]
+                self.assertTrue(card["pending_detail"])
+                self.assertIn("detail/1", card["reason"])
+        self.feed({"details": {"1": {"data": lot(1)}}})
+        api.sync(p, mode="retry")
+        self.assertFalse(api.offer(p, 1)["offer"]["pending_detail"])
+
+    def test_fresh_stops_at_known_page_or_cap(self):
+        p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
+        self.feed({"one": {"0": {"data": [lot(4)]}}})
+        api.sync(p)
+        for start, expected in [(1, 4), (10, 5)]:
+            pages = {
+                str(i): {
+                    "data": [lot(start + i)],
+                    "links": {"next": {"href": f"?offset={i + 1}"}},
+                }
+                for i in range(6)
+            }
+            self.feed({"one": pages})
+            run = api.sync(p, mode="fresh")["run"]
+            assert run is not None
+            self.assertEqual(
+                (run["requests"], run["unique"], run["todo"]), (expected, expected, [])
+            )
+            self.assertEqual(run["coverage"]["segment_states"], {"fresh only": 1})

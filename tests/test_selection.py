@@ -248,6 +248,19 @@ class Selection(Case):
         self.assertEqual(e["kind"], "edit")
         self.assertEqual(e["payload"]["unit"], "piece")
 
+    def test_stale_review_is_first_in_check_even_after_cosmetic_edit(self):
+        item = lot(2)
+        self.search([lot(1, 100, RAM), item])
+        api.review(1, 2, 1, 1, **api.offer(1, 2)["offer"]["analysis"])
+        item["description"] += " "
+        self.feed({"ram": {"0": {"data": [lot(1, 100, RAM), item]}}})
+        api.sync(1)
+        cards = api.results(1, "check")["items"]
+        self.assertEqual([card["id"] for card in cards], [2, 1])
+        self.assertEqual(cards[0]["review_state"], "stale")
+        self.assertIn("устарел", cards[0]["reason"])
+        self.assertIsNone(cards[0]["comparison"]["median"])
+
     def test_repeated_reads_use_current_reviews_marks_and_content(self):
         self.search([lot(1)])
         first = api.results(1)["items"][0]

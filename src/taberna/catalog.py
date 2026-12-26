@@ -48,6 +48,7 @@ def pool(
             plan["revision"] if offer_id is None else offer_id,
         ),
     )
+    unresolved_details = None
     for row in rows:
         x = json.loads(row["body"])
         x.update(
@@ -78,15 +79,34 @@ def pool(
         if x["review_state"] == "stale":
             a.update(
                 decision="check",
-                reason="Изменились условия или карточка",
+                reason="Разбор устарел после изменения карточки или условий поиска",
                 question="Повторно проверить характеристики",
             )
-        if x["pending_detail"] and a["decision"] == "match":
-            a.update(
-                decision="check",
-                reason="Лот исчез из поиска, карточка пока не проверена",
-                question="Объявление ещё актуально?",
-            )
+        if x["pending_detail"] and a["decision"] != "exclude":
+            if unresolved_details is None:
+                unresolved_details = {
+                    key
+                    for (key,) in db.execute(
+                        """select distinct segment.key from runs, json_each(runs.segments) segment
+                           where runs.plan=? and runs.revision=? and runs.mode in ('full','retry')
+                           and runs.id >= (select max(id) from runs where plan=? and revision=? and mode='full')
+                           and segment.key like 'detail/%' and json_extract(segment.value,'$.state')='unresolved'""",
+                        (plan["id"], plan["revision"], plan["id"], plan["revision"]),
+                    )
+                }
+            key = f"detail/{x['id']}"
+            if key in unresolved_details:
+                a.update(
+                    decision="check",
+                    reason=f"Не удалось проверить карточку {key}. Повторите sync в режиме retry",
+                    question="Объявление ещё актуально?",
+                )
+            elif a["decision"] == "match":
+                a.update(
+                    decision="check",
+                    reason="Лот исчез из поиска, карточка пока не проверена",
+                    question="Объявление ещё актуально?",
+                )
         market.apply_location(a, x, cfg)
         if a.get("duplicate_of"):
             a.update(decision="exclude", reason="Подтверждённый дубль")

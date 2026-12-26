@@ -121,6 +121,8 @@ def _collect_examples(
     comparable: set[str],
     target_cat: int | None,
     now: int,
+    *,
+    include_remote: bool = False,
 ) -> tuple[list[_Example], int, bool]:
     examples: list[_Example] = []
     sellers: dict[object, _Example] = {}
@@ -136,8 +138,12 @@ def _collect_examples(
             or offer.get("duplicate_of") is not None
             or offer.get("review_state") == "stale"
             or offer.get("pending_detail")
-            or not is_almaty_offer(offer)
         ):
+            continue
+        unknown_city = (
+            offer.get("city_id") is None and not (offer.get("city") or "").strip()
+        )
+        if unknown_city or (not include_remote and not is_almaty_offer(offer)):
             continue
         if target_cat is not None and _category_id(offer) != target_cat:
             continue
@@ -286,9 +292,32 @@ def quote(
 
     if plan.get("mode") == "resale":
         _resale_metrics(result, target_price, plan)
-    examples, known_sellers, peer_unknown_cond = _collect_examples(
-        target, pool, plan, analysis, facts, kind, comparable, target_cat, now
-    )
+    national = plan.get("mode") == "personal" and plan.get("other_cities")
+    # The fallback may need a second pass over a single-use iterator.
+    pool = list(pool) if national and not isinstance(pool, list) else pool
+
+    def collect(include_remote: bool):
+        return _collect_examples(
+            target,
+            pool,
+            plan,
+            analysis,
+            facts,
+            kind,
+            comparable,
+            target_cat,
+            now,
+            include_remote=include_remote,
+        )
+
+    examples, known_sellers, peer_unknown_cond = collect(False)
+    if national and len(examples) < 3:
+        all_cities = collect(True)
+        if len(all_cities[0]) >= 3:
+            examples, known_sellers, peer_unknown_cond = all_cities
+            result["warnings"].append(
+                "Медиана рассчитана по РК из-за нехватки аналогов в Алматы"
+            )
     if facts.get("condition") in (None, "unknown", "") or peer_unknown_cond:
         result["warnings"].append(
             "Состояние не подтверждено, сопоставимость ограничена"

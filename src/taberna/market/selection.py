@@ -70,6 +70,7 @@ def result_order(card: dict, target: dict) -> tuple:
     return (
         ("match", "remote", "unpriced", "check", "exclude").index(card["group"]),
         -(card["comparison"].get("discount_pct") or 0),
+        card["group"] == "check" and card.get("review_state") != "stale",
         incompatible,
         -(exact + possible),
         -exact,
@@ -194,7 +195,10 @@ def _check_rules(
     cat_id = _category_id(offer)
     pmap = _param_map(sources) if rules else {}
     if rules:
-        excluded = _check_exclude_rules(cat_id, pmap, title, text, rules)
+        listing_text = " ".join(
+            value for source, value in sources if source in ("title", "description")
+        )
+        excluded = _check_exclude_rules(cat_id, pmap, title, listing_text, rules)
         if excluded is not None:
             return excluded
     if exchange_sale:
@@ -221,6 +225,17 @@ def _check_rules(
     if rules:
         return _check_require_rules(cat_id, pmap, text, rules)
     return None
+
+
+_BYTE_UNITS = str.maketrans("гмтб", "gmtb")
+
+
+def _join_units(text: str) -> str:
+    return re.sub(
+        r"\b(\d+)\s*(гб|мб|тб|gb|mb|tb)\b",
+        lambda m: m[1] + m[2].translate(_BYTE_UNITS),
+        text,
+    )
 
 
 def _match_target(
@@ -295,18 +310,24 @@ def _match_target(
             _question(["price_unit"]),
         )
     if not rules:
+        goal = _join_units(goal)
+        text = _join_units(text)
         tokens = [
             w for w in WORD.findall(goal) if len(w) >= 3 and w not in _GENERIC_STOP
         ]
         words = WORD.findall(text)
-        numbers = set(re.findall(r"\b\d+\b", goal))
-        if not numbers.issubset(re.findall(r"\b\d+\b", text)):
+        numbers = set(re.findall(r"\b\d+", goal))
+        if not numbers.issubset(re.findall(r"\b\d+", text)) or any(
+            re.fullmatch(r"\d+[gmt]b", token) and token not in words for token in tokens
+        ):
             return (
                 "check",
                 "Числовые характеристики запроса не подтверждены",
                 "Уточните модель и характеристики товара.",
             )
-        if not tokens or not any(near(a, b) for a in tokens for b in words):
+        # A common capacity alone cannot confirm a named item.
+        names = [token for token in tokens if not re.fullmatch(r"\d+[gmt]b", token)]
+        if not tokens or not any(near(a, b) for a in (names or tokens) for b in words):
             return (
                 "check",
                 "Совпадение с запросом не подтверждено",
@@ -339,7 +360,7 @@ def assess(offer: dict, plan: dict) -> dict:
         )
     if facts.get("condition") == "working" and contains(
         text,
-        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested|работает\s+только|работа\w*\s+(?:через\s+раз|с\s+перебо\w*|с\s+нюанс\w*|нестабильн\w*)|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b|\bрабоч\w*\s*\?",
+        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*\b(?!\s+не\s+(?:отда|прода)\w*)|предположительно|вроде|не\s+знаю[,\s]+(?:работа|исправ|жив|включа|состояни)\w*|не\s+уверен\w*|untested|работает\s+только(?!\s+от\s+сети\b)|работа\w*\s+(?:через\s+раз|с\s+перебо\w*|с\s+нюанс\w*|нестабильн\w*)|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b|\bрабоч\w*\s*\?",
     ):
         facts["condition"] = "unknown"
     early = _check_rules(offer, sources, text, rules, facts, evidence, conflict)

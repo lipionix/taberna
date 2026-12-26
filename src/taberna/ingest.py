@@ -93,7 +93,8 @@ def _price_fields(raw: dict) -> dict:
     )
 
 
-def save(db: Connection, p: int, raw: dict, run: int, source: str, seen: float) -> None:
+def save(db: Connection, p: int, raw: dict, run: int, source: str, seen: float) -> bool:
+    """Return whether the listing joined the current plan revision."""
     obj = normalize(raw)
     i = obj["id"]
     old = db.execute("select * from offers where id=?", (i,)).fetchone()
@@ -135,6 +136,7 @@ def save(db: Connection, p: int, raw: dict, run: int, source: str, seen: float) 
     )
     if (changed or new) and obj["status"] not in UNAVAILABLE:
         _alerts(db, obj, before, v, seen, p if new else None)
+    return bool(new)
 
 
 def _alerts(
