@@ -10,7 +10,7 @@ flowchart LR
     API --> CRAWL["crawl.py (сегменты, бюджет)"]
     CRAWL --> SRC["source.py (fixture / curl)"]
     CRAWL --> ING["ingest.py (версии, FTS5, events)"]
-    ING --> DB["db.py (SQLite WAL v2)"]
+    ING --> DB["db.py (SQLite WAL v3)"]
     API --> CAT["catalog.py (выдача, курсоры)"]
     CAT --> DB
     CAT --> MKT["market/ (evidence, selection, pricing)"]
@@ -33,7 +33,7 @@ flowchart LR
 - **`ops.py`** — фоновый `worker` (чередует `fresh` и `full`), `doctor`, `export`, `backup`, `restore`.
 - **`db.py`** — единственная точка подключения к SQLite, миграции `user_version`, блокировки `database.lock` (shared) и `collector.lock` (exclusive в `crawl.py`).
 
-## Схема SQLite (v2)
+## Схема SQLite (v3)
 
 | Таблица | Назначение |
 |---|---|
@@ -54,5 +54,5 @@ flowchart LR
 
 1. `plan` создаёт запись с `state='once'`, `revision=1`.
 2. `sync` берёт `collector.lock`, продолжает незавершённый проход (`resume`) или стартует новый (`full`/`fresh`).
-3. При частичном успехе после 3 ошибок одной страницы сегмент помечается `unresolved`; ошибки доступа (`403`/`429`) не расходуют эти попытки.
+3. При частичном успехе после 3 ошибок одной страницы сегмент помечается `unresolved`; ошибки доступа (`403`/`429`) не расходуют эти попытки. Повторить только `unresolved`-сегменты можно через `sync(mode="retry")`.
 4. `watch(action='start')` переводит план в `active`; `worker` вызывает `tick()`, чередуя `fresh`-проверки и незаконченный `full`-обход.

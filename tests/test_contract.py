@@ -35,6 +35,7 @@ EXPECTED_TOOLS = {
         },
     ),
     "offer": ({"plan_id", "offer_id"}, {"scenario", "include_history"}),
+    "offers": ({"plan_id", "offer_ids"}, {"include_details"}),
     "review": (
         {
             "plan_id",
@@ -49,6 +50,7 @@ EXPECTED_TOOLS = {
         },
         {"question", "conflict", "photo_checked", "duplicate_of"},
     ),
+    "review_batch": ({"plan_id", "items"}, set()),
     "mark": ({"plan_id", "offer_id"}, {"note", "favorite", "hidden"}),
     "events": ({"plan_id"}, {"after", "limit"}),
 }
@@ -103,13 +105,18 @@ class ContractTest(unittest.TestCase):
                         prop.get("description"),
                         f"Missing description on {name}.{param_name}",
                     )
-        for ro in ("plans", "status", "results", "offer", "events"):
+        for ro in ("plans", "status", "results", "offer", "offers", "events"):
             self.assertTrue(by_name[ro].annotations.read_only_hint)
         self.assertTrue(by_name["sync"].annotations.open_world_hint)
         for dest in ("plan", "watch"):
             self.assertTrue(by_name[dest].annotations.destructive_hint)
-        for idem in ("mark", "review"):
+        for idem in ("mark", "review", "review_batch"):
             self.assertTrue(by_name[idem].annotations.idempotent_hint)
+        # Ensure MCP progress Context injection does not leak into sync input_schema.
+        self.assertEqual(
+            set(by_name["sync"].input_schema["properties"]),
+            {"plan_id", "budget", "mode"},
+        )
         ev_schema = by_name["review"].input_schema["properties"]["evidence"]
         self.assertIsInstance(ev_schema.get("additionalProperties"), dict)
 

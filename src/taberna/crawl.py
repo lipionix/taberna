@@ -159,8 +159,36 @@ def status(db, p, run=None):
     )
 
 
+_INT_FILTER_KEYS = {
+    "city_id",
+    "category_id",
+    "photos",
+    "filter_float_price:from",
+    "filter_float_price:to",
+}
+
+
 def task_key(t):
     return "detail/" + str(t["detail"]) if "detail" in t else urlencode(t["filters"])
+
+
+def task_from_segment(key: str, seg: dict) -> dict | None:
+    if key.startswith("detail/"):
+        raw_id = key.partition("/")[2]
+        return {"detail": int(raw_id)} if raw_id.isdecimal() else None
+    parsed = parse_qs(key, keep_blank_values=False)
+    if not parsed:
+        return None
+    filters: dict[str, int | str] = {}
+    for k, vals in parsed.items():
+        v = vals[0]
+        filters[k] = int(v) if k in _INT_FILTER_KEYS and v.isdecimal() else v
+    return {
+        "filters": filters,
+        "offset": int(seg.get("offset") or 0),
+        "pages": 0,
+        "stalled": 0,
+    }
 
 
 def advance(db, p, r, t, page, seg, now):
@@ -242,6 +270,23 @@ def check_detail(db, p, r, i, page, now):
 
 def _select_run(db, p: int, plan: dict, mode: str, worker: bool) -> dict:
     previous = status(db, p)["run"]
+    if mode == "retry":
+        if not previous or previous["revision"] != plan["revision"]:
+            raise ValueError("No run found for current revision")
+        retry_tasks = [
+            job
+            for key, seg in previous["segments"].items()
+            if seg.get("state") == "unresolved"
+            and (job := task_from_segment(key, seg)) is not None
+        ]
+        if not retry_tasks:
+            return previous
+        rid = db.execute(
+            "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
+            (p, plan["revision"], time.time(), "retry", dump(retry_tasks)),
+        ).lastrowid
+        db.commit()
+        return status(db, p, rid)["run"]
     if (
         mode == "resume"
         and previous
@@ -343,7 +388,12 @@ def _finish_run_if_done(db, p: int, plan: dict, r: dict, rid: int) -> None:
 
 
 def sync(
-    db, p: int, budget: int = 8, mode: str = "resume", worker: bool = False
+    db,
+    p: int,
+    budget: int = 8,
+    mode: str = "resume",
+    worker: bool = False,
+    progress=None,
 ) -> dict:
     with lock("collector.lock"):
         plan = plan_row(db, p)
@@ -426,6 +476,12 @@ def sync(
             )
             _finish_run_if_done(db, p, plan, r, rid)
             db.commit()
+            if progress is not None:
+                label = f"detail/{detail}" if detail else f"page {attempt + 1}/{budget}"
+                msg = f"{label}: {len(r['todo'])} queued"
+                if r["error"]:
+                    msg = f"{label}: error ({r['error']})"
+                progress(attempt + 1, budget, msg)
             if r["error"]:
                 break
         return status(db, p, rid)

@@ -108,6 +108,7 @@ class OfferOut(TypedDict):
     same_seller: list[dict[str, Any]]
     same_seller_total: int
     possible_reposts: list[dict[str, Any]]
+    possible_reposts_total: int
     sources: list[dict[str, Any]]
     updates: list[dict[str, Any]]
     updates_total: int
@@ -115,6 +116,19 @@ class OfferOut(TypedDict):
     unavailable_after_seconds: float | None
     gaps: list[dict[str, Any]]
     history: NotRequired[list[dict[str, Any]]]
+
+
+class OffersOut(TypedDict):
+    revision: int
+    offers: list[dict[str, Any]]
+    missing: list[int]
+
+
+class ReviewBatchOut(TypedDict):
+    saved: list[dict[str, Any]]
+    errors: list[dict[str, Any]]
+    saved_count: int
+    error_count: int
 
 
 class ResultsOut(TypedDict):
@@ -429,19 +443,19 @@ def plans() -> PlansOut:
 
 
 def sync(
-    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
     budget: Annotated[
         int,
-        Field(ge=1, le=100, description="Maximum HTTP requests to spend in this call."),
+        Field(ge=1, le=100, description="Max HTTP requests in this call."),
     ] = 8,
     mode: Annotated[
-        Literal["resume", "full", "fresh"],
+        Literal["resume", "full", "fresh", "retry"],
         Field(
-            description="resume continues unfinished pages; full restarts from front; fresh checks overlapping first pages only."
+            description="resume unfinished; full restart; fresh overlapping first pages; retry unresolved segments."
         ),
     ] = "resume",
 ) -> StatusOut:
-    """Fetch public offers. Resume unfinished pages by default. Full restarts, fresh only checks overlapping first pages. Read todo and gaps."""
+    """Fetch public OLX offers. Inspect todo and gaps in the returned run."""
     with connect() as db:
         return cast("StatusOut", crawl.sync(db, plan_id, budget, mode))
 
@@ -538,60 +552,22 @@ def _validate_review(
         raise ValueError("Unit conflicts with price_unit")
 
 
-def review(
-    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
-    offer_id: Annotated[PositiveInt, Field(description="Target listing ID.")],
-    version: Annotated[PositiveInt, Field(description="Listing version from offer().")],
-    revision: Annotated[PositiveInt, Field(description="Plan revision from offer().")],
-    decision: Annotated[
-        Literal["match", "exclude", "check"],
-        Field(description="Host verdict. Must be 'check' when conflict=true."),
-    ],
-    reason: Annotated[
-        Text, Field(description="Non-empty explanation supporting the decision.")
-    ],
-    facts: Annotated[
-        dict[str, FactValue],
-        Field(
-            description="Normalized facts. If 'price_unit' is set to a known unit, it must match 'unit'."
-        ),
-    ],
-    evidence: Annotated[
-        dict[str, EvidenceValue],
-        Field(
-            description="Maps fact keys to source quote strings, {quote, source?, value?} objects, or lists thereof."
-        ),
-    ],
-    unit: Annotated[
-        Unit,
-        Field(
-            description="Selling unit for the listed price (must agree with facts.price_unit if specified)."
-        ),
-    ],
-    question: Annotated[
-        str,
-        Field(description="Concrete seller question; required when decision='check'."),
-    ] = "",
-    conflict: Annotated[
-        bool,
-        Field(
-            description="True if listing sources disagree; requires decision='check'."
-        ),
-    ] = False,
-    photo_checked: Annotated[
-        bool,
-        Field(
-            description="True only after inspecting listing photos (rejected if listing has no photos)."
-        ),
-    ] = False,
-    duplicate_of: Annotated[
-        PositiveInt | None,
-        Field(
-            description="Canonical original listing ID in the same plan revision (no chains or self-links)."
-        ),
-    ] = None,
-) -> ReviewOut:
-    """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
+def _save_review(
+    db: Any,
+    plan_id: int,
+    offer_id: int,
+    version: int,
+    revision: int,
+    decision: str,
+    reason: str,
+    facts: dict[str, FactValue],
+    evidence: dict[str, EvidenceValue],
+    unit: str,
+    question: str,
+    conflict: bool,
+    photo_checked: bool,
+    duplicate_of: int | None,
+) -> dict[str, Any]:
     _validate_review(decision, reason, facts, evidence, unit, question, conflict)
     result = dict(
         decision=decision,
@@ -604,44 +580,169 @@ def review(
         photo_checked=photo_checked,
         duplicate_of=duplicate_of,
     )
+    row = one(
+        db,
+        "select version,body,scope from items join offers using(id) where plan=? and id=?",
+        plan_id,
+        offer_id,
+    )
+    if (row["version"], plan_row(db, plan_id)["revision"]) != (version, revision):
+        raise ValueError("Version conflict. Reopen offer and reassess.")
+    if row["scope"] != revision:
+        raise ValueError("Outside current search")
+    if photo_checked and not json.loads(row["body"])["photos"]:
+        raise ValueError("No photos")
+    if duplicate_of:
+        if duplicate_of == offer_id:
+            raise ValueError("Self duplicate")
+        one(
+            db,
+            "select id from items where plan=? and id=? and scope=?",
+            plan_id,
+            duplicate_of,
+            revision,
+        )
+        if db.execute(
+            """select 1 from reviews r join offers o using(id,version)
+            where r.plan=? and r.revision=? and (
+                (r.id=? and json_extract(r.result,'$.duplicate_of') is not null)
+                or json_extract(r.result,'$.duplicate_of')=?
+            ) limit 1""",
+            (plan_id, revision, duplicate_of, offer_id),
+        ).fetchone():
+            raise ValueError("Link duplicates directly to one original")
+    db.execute(
+        "insert or replace into reviews values(?,?,?,?,?,?)",
+        (plan_id, offer_id, revision, version, time.time(), dump(result)),
+    )
+    return result
+
+
+class ReviewBatchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    offer_id: PositiveInt = Field(description="Listing ID.")
+    version: PositiveInt = Field(description="Version from offer/offers.")
+    revision: PositiveInt = Field(description="Revision from offer/offers.")
+    decision: Literal["match", "exclude", "check"] = Field(
+        description="Verdict; must be 'check' when conflict=true."
+    )
+    reason: Text = Field(description="Explanation.")
+    facts: dict[str, FactValue] = Field(
+        description="Facts; known price_unit must match unit."
+    )
+    evidence: dict[str, EvidenceValue] = Field(
+        description="Fact key -> quote string, {quote, source?, value?}, or list."
+    )
+    unit: Unit = Field(description="Selling unit.")
+    question: str = Field(default="", description="Required if decision='check'.")
+    conflict: bool = Field(default=False, description="True if sources disagree.")
+    photo_checked: bool = Field(default=False, description="True if photos inspected.")
+    duplicate_of: PositiveInt | None = Field(
+        default=None, description="Original listing ID in same revision."
+    )
+
+
+def review(
+    plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
+    offer_id: Annotated[PositiveInt, Field(description="Listing ID.")],
+    version: Annotated[PositiveInt, Field(description="Version from offer.")],
+    revision: Annotated[PositiveInt, Field(description="Revision from offer.")],
+    decision: Annotated[
+        Literal["match", "exclude", "check"],
+        Field(description="Verdict; must be 'check' when conflict=true."),
+    ],
+    reason: Annotated[Text, Field(description="Explanation.")],
+    facts: Annotated[
+        dict[str, FactValue],
+        Field(description="Facts; known price_unit must match unit."),
+    ],
+    evidence: Annotated[
+        dict[str, EvidenceValue],
+        Field(
+            description="Fact key -> quote string, {quote, source?, value?}, or list."
+        ),
+    ],
+    unit: Annotated[Unit, Field(description="Selling unit.")],
+    question: Annotated[str, Field(description="Required if decision='check'.")] = "",
+    conflict: Annotated[bool, Field(description="True if sources disagree.")] = False,
+    photo_checked: Annotated[
+        bool, Field(description="True if photos inspected.")
+    ] = False,
+    duplicate_of: Annotated[
+        PositiveInt | None,
+        Field(description="Original listing ID in same revision."),
+    ] = None,
+) -> ReviewOut:
+    """Save versioned host analysis with quoted evidence."""
     with connect() as db:
         db.execute("begin immediate")
-        row = one(
+        result = _save_review(
             db,
-            "select version,body,scope from items join offers using(id) where plan=? and id=?",
             plan_id,
             offer_id,
-        )
-        if (row["version"], plan_row(db, plan_id)["revision"]) != (version, revision):
-            raise ValueError("Version conflict. Reopen offer and reassess.")
-        if row["scope"] != revision:
-            raise ValueError("Outside current search")
-        if photo_checked and not json.loads(row["body"])["photos"]:
-            raise ValueError("No photos")
-        if duplicate_of:
-            if duplicate_of == offer_id:
-                raise ValueError("Self duplicate")
-            one(
-                db,
-                "select id from items where plan=? and id=? and scope=?",
-                plan_id,
-                duplicate_of,
-                revision,
-            )
-            if db.execute(
-                """select 1 from reviews r join offers o using(id,version)
-                where r.plan=? and r.revision=? and (
-                    (r.id=? and json_extract(r.result,'$.duplicate_of') is not null)
-                    or json_extract(r.result,'$.duplicate_of')=?
-                ) limit 1""",
-                (plan_id, revision, duplicate_of, offer_id),
-            ).fetchone():
-                raise ValueError("Link duplicates directly to one original")
-        db.execute(
-            "insert or replace into reviews values(?,?,?,?,?,?)",
-            (plan_id, offer_id, revision, version, time.time(), dump(result)),
+            version,
+            revision,
+            decision,
+            reason,
+            facts,
+            evidence,
+            unit,
+            question,
+            conflict,
+            photo_checked,
+            duplicate_of,
         )
         return cast("ReviewOut", result)
+
+
+def review_batch(
+    plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
+    items: Annotated[
+        list[ReviewBatchItem],
+        Field(
+            min_length=1,
+            max_length=25,
+            description="Up to 25 reviews. Invalid items report errors without rolling back valid ones.",
+        ),
+    ],
+) -> ReviewBatchOut:
+    """Save multiple versioned host reviews in one call."""
+    saved: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    with connect() as db:
+        db.execute("begin immediate")
+        for idx, item in enumerate(items):
+            sp = f"rb_{idx}"
+            db.execute(f"savepoint {sp}")
+            try:
+                _save_review(
+                    db,
+                    plan_id,
+                    item.offer_id,
+                    item.version,
+                    item.revision,
+                    item.decision,
+                    item.reason,
+                    item.facts,
+                    item.evidence,
+                    item.unit,
+                    item.question,
+                    item.conflict,
+                    item.photo_checked,
+                    item.duplicate_of,
+                )
+                db.execute(f"release savepoint {sp}")
+                saved.append({"offer_id": item.offer_id, "decision": item.decision})
+            except ValueError as exc:
+                db.execute(f"rollback to savepoint {sp}")
+                db.execute(f"release savepoint {sp}")
+                errors.append({"offer_id": item.offer_id, "error": str(exc)})
+    return {
+        "saved": saved,
+        "errors": errors,
+        "saved_count": len(saved),
+        "error_count": len(errors),
+    }
 
 
 class ResaleScenario(BaseModel):
@@ -717,6 +818,23 @@ def offer(
             offer_id,
             _OFFER_LIST_LIMIT,
         )
+        repost_total = db.execute(
+            """select count(*) from offers
+            where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?""",
+            (x["seller_id"], offer_id, x["title"]),
+        ).fetchone()[0]
+        reposts = [
+            dict(r, basis="same seller and title")
+            for r in read(
+                """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
+                where json_extract(body,'$.seller_id')=? and id!=? and json_extract(body,'$.title')=?
+                order by last_seen desc, id desc limit ?""",
+                x["seller_id"],
+                offer_id,
+                x["title"],
+                _OFFER_LIST_LIMIT,
+            )
+        ]
 
         reviews_total = db.execute(
             "select count(*) from reviews where id=? and plan=?",
@@ -767,11 +885,8 @@ def offer(
             ),
             same_seller=seller,
             same_seller_total=seller_total,
-            possible_reposts=[
-                dict(s, basis="same seller and title")
-                for s in seller
-                if s["title"] == x["title"]
-            ],
+            possible_reposts=reposts,
+            possible_reposts_total=repost_total,
             sources=read(
                 "select segment,min(seen) first_seen from hits join runs on hits.run=runs.id where hits.id=? and plan=? group by segment",
                 offer_id,
@@ -790,6 +905,64 @@ def offer(
         if include_history:
             payload["history"] = history
         return cast("OfferOut", payload)
+
+
+def offers(
+    plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
+    offer_ids: Annotated[
+        list[PositiveInt],
+        Field(min_length=1, max_length=25, description="Up to 25 listing IDs."),
+    ],
+    include_details: Annotated[
+        bool,
+        Field(description="Include description and params (true by default)."),
+    ] = True,
+) -> OffersOut:
+    """Compact batch view of multiple offers for reviewing queues."""
+    unique_ids = list(dict.fromkeys(offer_ids))
+    found: list[dict[str, Any]] = []
+    missing: list[int] = []
+    with connect() as db:
+        db.execute("begin")
+        plan = plan_row(db, plan_id)
+        config = plan["config"]
+        matches = [
+            item
+            for item in catalog.pool(db, plan)
+            if item["analysis"]["decision"] == "match"
+        ]
+        for oid in unique_ids:
+            x = next(catalog.pool(db, plan, oid), None)
+            if not x:
+                missing.append(oid)
+                continue
+            category = x.get("category")
+            entry: dict[str, Any] = {
+                "id": x["id"],
+                "version": x["version"],
+                "revision": plan["revision"],
+                "title": x["title"],
+                "price": x["price"],
+                "currency": x["currency"],
+                "price_type": x.get("price_type"),
+                "city": x["city"],
+                "url": x["url"],
+                "category_id": category.get("id")
+                if isinstance(category, dict)
+                else None,
+                "photos_total": len(x.get("photos") or []),
+                "review_state": x["review_state"],
+                "in_scope": x["in_scope"],
+                "pending_detail": x["pending_detail"],
+                "missing": x["missing"],
+                "analysis": x["analysis"],
+                "comparison": market.quote(x, matches, config),
+            }
+            if include_details:
+                entry["description"] = x["description"]
+                entry["params"] = x["params"]
+            found.append(entry)
+        return {"revision": plan["revision"], "offers": found, "missing": missing}
 
 
 def results(
@@ -954,4 +1127,17 @@ def results(
         return cast("ResultsOut", data)
 
 
-TOOLS = [plan, plans, watch, sync, status, results, offer, review, mark, events]
+TOOLS = [
+    plan,
+    plans,
+    watch,
+    sync,
+    status,
+    results,
+    offer,
+    offers,
+    review,
+    review_batch,
+    mark,
+    events,
+]

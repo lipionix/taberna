@@ -5,11 +5,12 @@ import sqlite3
 import sys
 from importlib.metadata import version as pkg_version
 from importlib.resources import files
+from typing import Annotated, Literal, cast
 
-from pydantic import validate_call
+from pydantic import Field, PositiveInt, validate_call
 
-from .api import TOOLS
-from .db import dump
+from .api import TOOLS, StatusOut
+from .db import connect, dump
 
 INSTRUCTIONS = (
     files("taberna").joinpath("instructions.md").read_text(encoding="utf-8").strip()
@@ -48,13 +49,55 @@ def _tool_annotations():
         "status": read_only,
         "results": read_only,
         "offer": read_only,
+        "offers": read_only,
         "events": read_only,
         "mark": idempotent_write,
         "review": idempotent_write,
+        "review_batch": idempotent_write,
         "plan": destructive_write,
         "watch": destructive_write,
         "sync": external_sync,
     }
+
+
+def _register_sync(server, annotation, doc: str) -> None:
+    import anyio
+    from mcp.server.mcpserver import Context
+
+    from . import crawl
+
+    async def sync_tool(
+        plan_id: Annotated[PositiveInt, Field(description="Plan ID.")],
+        ctx: Context,
+        budget: Annotated[
+            int,
+            Field(ge=1, le=100, description="Max HTTP requests in this call."),
+        ] = 8,
+        mode: Annotated[
+            Literal["resume", "full", "fresh", "retry"],
+            Field(
+                description="resume unfinished; full restart; fresh overlapping first pages; retry unresolved segments."
+            ),
+        ] = "resume",
+    ) -> StatusOut:
+        def report(done: int, total: int, message: str) -> None:
+            anyio.from_thread.run(ctx.report_progress, done, total, message)
+
+        def run() -> StatusOut:
+            with connect() as db:
+                return cast(
+                    "StatusOut",
+                    crawl.sync(db, plan_id, budget, mode, progress=report),
+                )
+
+        return await anyio.to_thread.run_sync(run)
+
+    sync_tool.__doc__ = doc
+    server.tool(
+        name="sync",
+        annotations=annotation,
+        structured_output=True,
+    )(sync_tool)
 
 
 def _build_server():
@@ -68,6 +111,9 @@ def _build_server():
         log_level="WARNING",
     )
     for fn in TOOLS:
+        if fn.__name__ == "sync":
+            _register_sync(server, annotations["sync"], fn.__doc__ or "")
+            continue
         server.tool(
             name=fn.__name__,
             annotations=annotations[fn.__name__],

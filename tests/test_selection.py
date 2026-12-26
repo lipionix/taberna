@@ -87,9 +87,10 @@ class Selection(Case):
         repeated["user"] = {"id": 1}
         self.search([lot(1), repeated, lot(3, 18000)])
         page = api.results(1, limit=1)
-        self.assertEqual(
-            api.results(1, cursor=page["cursor"])["items"][0]["same_seller_as"], 1
-        )
+        self.assertEqual(page["items"][0]["same_seller_count"], 2)
+        second = api.results(1, cursor=page["cursor"])["items"][0]
+        self.assertEqual(second["same_seller_as"], 1)
+        self.assertEqual(second["same_seller_count"], 2)
         analysis = api.offer(1, 2)["offer"]["analysis"]
         api.review(1, 2, 1, 1, duplicate_of=1, **analysis)
         self.assertEqual(api.results(1, group="exclude")["items"][0]["duplicate_of"], 1)

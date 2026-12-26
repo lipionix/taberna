@@ -260,6 +260,79 @@ class Admin(Case):
         self.assertEqual(capped["photos_total"], 25)
         self.assertEqual(len(capped["offer"]["photos"]), 20)
         self.assertIn("reviews_total", capped)
+        # Older repost beyond top-20 same_seller is still found by separate SQL query
+        with connect() as db:
+            old_repost = {
+                **base,
+                "id": 4999,
+                "url": "https://olx.kz/4999",
+                "photos": [],
+            }
+            db.execute(
+                "insert into offers values(?,?,?,?,?)",
+                (4999, 1, 0.5, 0.5, dump(old_repost)),
+            )
+        with_repost = api.offer(p, 1)
+        self.assertGreaterEqual(with_repost["possible_reposts_total"], 1)
+        self.assertIn(4999, [r["id"] for r in with_repost["possible_reposts"]])
+        # Batch offers and review_batch
+        batch_view = api.offers(p, [1, 999999], include_details=False)
+        self.assertEqual(batch_view["missing"], [999999])
+        self.assertEqual(len(batch_view["offers"]), 1)
+        self.assertNotIn("description", batch_view["offers"][0])
+        batch_review = api.review_batch(
+            p,
+            [
+                api.ReviewBatchItem(
+                    offer_id=1,
+                    version=batch_view["offers"][0]["version"],
+                    revision=batch_view["revision"],
+                    decision="match",
+                    reason="Verified in batch",
+                    facts={"model": "X"},
+                    evidence={"title": "test"},
+                    unit="kit",
+                ),
+                api.ReviewBatchItem(
+                    offer_id=1,
+                    version=99,
+                    revision=batch_view["revision"],
+                    decision="match",
+                    reason="Stale version",
+                    facts={},
+                    evidence={"title": "test"},
+                    unit="kit",
+                ),
+            ],
+        )
+        self.assertEqual(batch_review["saved_count"], 1)
+        self.assertEqual(batch_review["error_count"], 1)
+        self.assertIn("Version conflict", batch_review["errors"][0]["error"])
+        # retry mode with no unresolved segments returns previous run cleanly
+        retried = api.sync(p, mode="retry")
+        self.assertIn("run", retried)
+        # retry mode re-queues unresolved segment only
+        import json
+
+        with connect() as db:
+            run_row = db.execute(
+                "select id,segments from runs where plan=? order by id desc limit 1",
+                (p,),
+            ).fetchone()
+            segs = json.loads(run_row["segments"])
+            segs["city_id=1&query=ddr4"] = {
+                "state": "unresolved",
+                "offset": 0,
+                "requests": 3,
+                "unique": 0,
+            }
+            db.execute(
+                "update runs set segments=?, todo='[]' where id=?",
+                (dump(segs), run_row["id"]),
+            )
+        requeued = api.sync(p, budget=1, mode="retry")["run"]
+        self.assertEqual(requeued["mode"], "retry")
+        self.assertGreaterEqual(requeued["requests"], 1)
         # Pause preserves checked timestamp
         api.watch(p, "start")
         api.sync(p, budget=1)

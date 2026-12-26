@@ -1,6 +1,7 @@
 """Assemble a consistent local view. Filters never shrink the pool of price peers."""
 
 import json
+from collections import Counter
 from collections.abc import Iterator
 from functools import lru_cache
 from itertools import islice
@@ -52,7 +53,7 @@ def pool(db: Connection, plan: dict, offer_id: int | None = None) -> Iterator[di
         )
         if row["result"]:
             a = json.loads(row["result"])
-        elif offer_id is None and len(row["body"]) + len(config) <= 16384:
+        elif offer_id is None and len(row["body"]) + len(config) <= 65536:
             a = json.loads(_assessment(row["body"], config))
         else:
             a = market.assess(x, cfg)
@@ -223,6 +224,19 @@ def _sort_key(card: dict, target: dict, sort: str) -> tuple:
     return market.result_order(card, target)
 
 
+def _annotate_sellers(cards: list[dict], sellers: dict[int, object]) -> None:
+    seller_counts = Counter(sellers.values())
+    first_by_seller: dict[object, int] = {}
+    for card in cards:
+        sid = sellers.get(card["id"])
+        if sid is not None:
+            first = first_by_seller.setdefault(sid, card["id"])
+            if first != card["id"]:
+                card["same_seller_as"] = first
+            if seller_counts[sid] > 1:
+                card["same_seller_count"] = seller_counts[sid]
+
+
 def _cards(
     rows: list[dict],
     config: dict,
@@ -284,12 +298,7 @@ def _cards(
         cards.append(card)
 
     cards.sort(key=lambda card: _sort_key(card, target, sort))
-    first_by_seller = {}
-    for card in cards:
-        if card["id"] in sellers:
-            first = first_by_seller.setdefault(sellers[card["id"]], card["id"])
-            if first != card["id"]:
-                card["same_seller_as"] = first
+    _annotate_sellers(cards, sellers)
     return cards, counts, pending
 
 
