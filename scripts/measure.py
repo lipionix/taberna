@@ -67,7 +67,45 @@ def measure(pages, events=()):
     )
 
 
+def measure_windows(windows):
+    """Compare repeated paired windows, excluding all baseline IDs from arrivals."""
+    first = {"A": {}, "B": {}}
+    starts = []
+    samples = []
+    for window in windows:
+        sample = measure(window)
+        if sample["errors"] or any(sample["unattempted"].values()):
+            raise ValueError("Expected four successful pages per branch")
+        starts.append(min(page["seen"] for page in window))
+        if len(starts) > 1 and starts[-1] <= starts[-2]:
+            raise ValueError("Expected chronological windows")
+        samples.append(sample)
+        for page in sorted(window, key=lambda p: p["seen"]):
+            for row in page["rows"]:
+                first[page["branch"]].setdefault(row["id"], page["seen"])
+        if len(starts) == 1:
+            baseline = set(first["A"]) | set(first["B"])
+    if len(starts) < 2:
+        raise ValueError("Expected at least two windows")
+    a, b = first.values()
+    common = (a.keys() & b.keys()) - baseline
+    return dict(
+        windows=samples,
+        interval_seconds=distribution(y - x for x, y in zip(starts, starts[1:])),
+        new_A=sorted(a.keys() - baseline),
+        new_B=sorted(b.keys() - baseline),
+        new_A_minus_B_seconds=distribution(a[i] - b[i] for i in common),
+    )
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--windows"]:
+        windows = []
+        for path in sys.argv[2:]:
+            with open(path) as stream:
+                windows.append(list(map(json.loads, stream)))
+        print(json.dumps(measure_windows(windows), ensure_ascii=False, indent=2))
+        sys.exit(0)
     events = []
     if len(sys.argv) > 2:
         with open(sys.argv[2]) as stream:

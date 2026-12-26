@@ -1,5 +1,6 @@
 import json
 import time
+from collections import Counter
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .db import dump, emit, lock, one, plan_row, save
@@ -81,9 +82,6 @@ def status(db, p, run=None):
     r["unfinished_full"] = unfinished_full(db, plan)
     for key in ("segments", "todo"):
         r[key] = json.loads(r[key])
-    r["unique"] = db.execute(
-        "select count(distinct id) from hits where run=?", (r["id"],)
-    ).fetchone()[0]
     r["gaps"] = [
         k for k, s in r["segments"].items() if s["state"] not in ("observed", "split")
     ]
@@ -91,6 +89,35 @@ def status(db, p, run=None):
         key = task_key(item)
         if key not in r["segments"]:
             r["gaps"].append(key)
+    # Detail refreshes are history, not independent search discoveries.
+    states = {
+        key: seg["state"]
+        for key, seg in r["segments"].items()
+        if not key.startswith("detail/")
+    }
+    for item in r["todo"]:
+        if "detail" not in item:
+            states.setdefault(task_key(item), "untried")
+    counts = db.execute(
+        """with found as (
+            select id, count(*) filter(where segment!='detail') n,
+                   min(segment) filter(where segment!='detail') segment
+            from hits where run=? group by id
+        )
+        select n, case when n=1 then segment end, count(*) from found group by 1,2""",
+        (r["id"],),
+    ).fetchall()
+    r["unique"] = sum(count for _, _, count in counts)
+    exclusive = {key: count for n, key, count in counts if n == 1}
+    r["coverage"] = dict(
+        run_id=r["id"],
+        mode=r["mode"],
+        requests=r["requests"],
+        search_ids=sum(count for n, _, count in counts if n),
+        single_segment_ids=sum(exclusive.values()),
+        exclusive_by_segment=exclusive,
+        segment_states=dict(Counter(states.values())),
+    )
     return dict(plan=plan, run=r, access=dict(db.execute("select * from settings")))
 
 

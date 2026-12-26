@@ -26,6 +26,85 @@ RAM = {
 
 
 class AssessmentTests(unittest.TestCase):
+    def test_standalone_ram(self):
+        plan = dict(goal="ОЗУ DDR4", mode="resale")
+        for title, body, expected in [
+            ("Продам ноутбук", "Intel i5, DDR4 16GB, SSD, рабочий", "exclude"),
+            (
+                "Игровой компьютер i5 RTX 3060 32GB DDR4",
+                "Оперативная память 2 планки по 16 ГБ. Цена за комплект. Всё рабочее.",
+                "exclude",
+            ),
+            ("ОЗУ DDR3 16GB", "Неисправна. Память отдельно не продается.", "exclude"),
+            ("ОЗУ DDR4", "Память отдельно не продаётся. Рабочая.", "check"),
+            ("Смартфон", "RAM DDR4 8GB, рабочий", "exclude"),
+            ("SSD 512 ГБ", "Рабочий", "exclude"),
+            (
+                "Системный блок",
+                "Без оперативной памяти. Оперативка отдельно 35000",
+                "check",
+            ),
+            ("Нужна память DDR4", "Для ПК", "exclude"),
+            ("ОЗУ DDR4", "Если нужна доставка, пишите. В рабочем состоянии", "match"),
+            ("Планка DDR4", "Для чего нужна эта память? Для ноутбука", "check"),
+            ("ОЗУ DDR4", "Не протестирована", "check"),
+            ("ОЗУ DDR4", "Протестирована", "check"),
+            (
+                "ОЗУ DDR4 32GB 2x16",
+                "Протестирована, MemTest показал ошибки. Цена за комплект.",
+                "exclude",
+            ),
+            ("ОЗУ DDR4", "Полностью готова к работе, но иногда ошибки", "check"),
+            ("ОЗУ DDR3L", "рабочая", "exclude"),
+            ("Память DDR-400", "ОЗУ рабочая", "exclude"),
+            ("DDR4 память для ноутбука", "Одна планка, работает", "match"),
+        ]:
+            with self.subTest(title=title):
+                r = assess(offer(1, title=title, description=body), plan)
+                self.assertEqual(r["decision"], expected)
+        self.assertEqual(r["unit"], "piece")
+
+    def test_low_voltage_requires_compatibility(self):
+        result = assess({"title": "DDR3L рабочая"}, {"goal": "DDR3"})
+        self.assertEqual(result["decision"], "check")
+        self.assertEqual(result["facts"]["ddr"], "DDR3L")
+
+    def test_ram_quantity_and_labels(self):
+        for qty in ("2 планки по 16 ГБ", "16GB × 2 шт"):
+            r = assess(
+                offer(
+                    1,
+                    title="ОЗУ DDR4 32GB",
+                    description=f"{qty}, рабочие, CL16 1.35V, за обе",
+                ),
+                RAM,
+            )
+            self.assertEqual(r["decision"], "match")
+            self.assertEqual(r["facts"]["module_gb"], 16)
+            self.assertNotIn("model", r["facts"])
+
+    def test_desktop_kit(self):
+        cfg = dict(RAM, goal="DDR4 DIMM 2x16")
+        x = offer(
+            1,
+            title="ОЗУ DDR4 UDIMM 2×16",
+            description="16 ГБ планка, 32 ГБ комплект. Проверена в стресс-тестах, без ошибок",
+        )
+        r = assess(x, cfg)
+        self.assertEqual(r["decision"], "match")
+        self.assertEqual(r["facts"]["form_factor"], "UDIMM")
+        self.assertEqual(r["facts"]["total_gb"], 32)
+        for form in ["SO-DIMM", "RDIMM"]:
+            self.assertEqual(
+                assess(dict(x, title=x["title"].replace("UDIMM", form)), cfg)[
+                    "decision"
+                ],
+                "exclude",
+            )
+        r = assess(dict(x, title="DDR4 DIMM 16x2 Hiksemi"), cfg)
+        self.assertEqual(r["decision"], "check")
+        self.assertNotIn("modules", r["facts"])
+
     def test_bilingual_scenarios(self):
         # Expected labels are independent of the extraction implementation.
         cases = [
@@ -239,6 +318,17 @@ class QuoteTests(unittest.TestCase):
         )
         self.assertIsNone(quote(offer(1, price=0), [offer(2)], RAM)["discount_pct"])
 
+    def test_two_prices_in_one_listing(self):
+        pair = offer(
+            1, description="DDR4 2 плашки по 16 ГБ рабочие, продаются комплектом"
+        )
+        self.assertEqual(quote(pair, [], RAM)["break_even_resale"], 15000)
+        pair["description"] = (
+            "DDR4 2х16 рабочие. Цена 1 одной планки 32000 тенге. Обе планки отдам за 60000 тенге."
+        )
+        self.assertEqual(assess(pair, RAM)["decision"], "check")
+        self.assertIsNone(quote(pair, [], RAM)["break_even_resale"])
+
     def test_partial_prices_and_stale_reviews(self):
         peers = [offer(2), offer(3), offer(4)]
         for title in ("Цена 5000 в месяц", "Айына 5000", "Только обмен"):
@@ -266,6 +356,13 @@ class QuoteTests(unittest.TestCase):
             "bargain": 5,
         }
         result = quote(offer(1), pool, resale)
+        self.assertEqual(result["break_even_resale"], 16500)
+        self.assertEqual(result["break_even_purchase"], 22500)
+        partial = quote(offer(1), [], RAM)
+        self.assertIsNone(partial["profit"])
+        self.assertIsNone(partial["break_even_purchase"])
+        self.assertEqual(partial["break_even_resale"], 15000)
+        self.assertTrue(partial["warnings"])
         self.assertEqual(result["profit"], 7500)
         self.assertEqual(result["bargain_profit"], 8250)
         self.assertIsNone(

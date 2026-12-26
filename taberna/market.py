@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from difflib import SequenceMatcher
 from statistics import median
 
@@ -72,7 +73,7 @@ def _sources(offer: dict) -> list[tuple[str, str]]:
 
 
 _KINDS = {
-    "ram": r"\b(?:оператив\w*|озу|жедел\s+жад\w*|оперативка|ram|memory|ddr[\s-]*[2345]|ддр[\s-]*[2345])\b",
+    "ram": r"\b(?:оператив(?:н\w*|к\w*|а)?|озу|жедел\s+жад\w*|оперативка|ram|memory|(?:ddr|ддр)[\s-]*(?:[12345]|3l))\b",
     "shirt": r"\b(?:рубаш\w*|жейде\w*|көйлек\w*|shirt\w*|рубашка)\b",
     "camera": r"\b(?:камер\w*|фотоаппарат\w*|фотик\w*|фотоаппарат\w*|камера\w*|camera\w*|фотокамера\w*)\b",
     "speakers": r"\b(?:колонк\w*|акустик\w*|динамик\w*|дыбыс\s+зорайтқыш\w*|зорайтқыш\w*|speakers?|loudspeakers?)\b",
@@ -83,13 +84,13 @@ _ACCESSORY = {
     "camera": r"\b(?:чехол\w*|сумк\w*|объектив\w*|крышк\w*|зарядк\w*|lens|case|battery)\s+(?:для|к|for|на)\b|\b(?:объектив|чехол|сумка|lens|camera case|қап|объективтер)\b",
     "speakers": r"\b(?:стойк\w*|кронштейн\w*|кабел\w*|провод\w*|усилител\w*|speaker stands?|amplifier|cables?|күшейткіш\w*|сым\w*)\b",
 }
-_NEGATIVE = r"\b(?:куплю|покупаю|ищу|нужна|нужен|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
+_NEGATIVE = r"\b(?:куплю|покупаю|ищу|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
 _SALE = r"\b(?:прода\w*|продам|сатамын|сатам|сатылады|сату|sell\w*|sale|selling)\b"
 _FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
-_WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested|functional)\b"
+_WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|рабочем\s+состоянии|полностью\s+готов\w*\s+к\s+работе|(?:протестирован(?:а|ы|о)?|проверен(?:а|ы|о)?\s+в\s+(?:стресс[- ]?)?тестах)\s*,?\s*без\s+ошибок|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested without errors|functional)\b"
 _NO_RAM = r"\b(?:памят\w*\s+(?:в\s+комплект\w*\s+)?не\s+(?:входит|включена|прилагается)|без\s+(?:оператив\w*\s+)?памят\w*|no\s+ram|ram\s+not\s+included)\b"
-_PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|все\w*|пару|две\s+планк\w*)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
-_PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:планк\w*|штук\w*|1\s*шт|единиц\w*|колонк\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:stick|piece|unit|speaker)|each)\b"
+_PRICE_KIT = r"\b(?:обе\s+(?:планки|плашки)\s+(?:отдам\s+)?за|за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|все\w*|пару|(?:две|2)\s+планк\w*)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
+_PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:планк\w*|штук\w*|1\s*шт|единиц\w*|колонк\w*)|за\s+1|цена\s+(?:1\s*)?одной\s+планки|біреуіне|бір\s+дана|данасы|per\s+(?:stick|piece|unit|speaker)|each)\b"
 
 
 def _kind(text: str) -> str | None:
@@ -112,14 +113,16 @@ def _kind(text: str) -> str | None:
     return None
 
 
-def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
+def _fields(source: str, text: str, kind: str | None) -> list[tuple[str, object, str]]:
     out: list[tuple[str, object, str]] = []
 
     def add(key, value, quote):
         out.append((key, value, quote))
 
-    for m in re.finditer(r"\b(?:ddr|ддр)[\s-]*([2345])\b", text):
-        add("ddr", "DDR" + m[1], m.group())
+    for m in re.finditer(r"\b(?:ddr|ддр)-(?:200|266|333|400)\b", text):
+        add("ddr", "DDR1", m.group())
+    for m in re.finditer(r"\b(?:ddr|ддр)[\s-]*(3l|[12345])\b", text):
+        add("ddr", "DDR" + m[1].upper(), m.group())
     for m in re.finditer(
         r"\b(?:so[\s-]*dimm|so[\s-]*димм|содимм|димм|rdimm|udimm|lrdimm|dimm)\b", text
     ):
@@ -140,8 +143,27 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
     dimensions = list(
         re.finditer(r"\b([1-9]\d?)\s*[xх×*]\s*(\d{1,4})\s*(?:гб|gb|гбайт)?\b", text)
     )
-    for m in dimensions:
-        n, size = int(m[1]), int(m[2])
+    dimensions.extend(
+        re.finditer(
+            r"\b(2|4|8)\s+(?:планк\w*|плашк\w*|модул\w*)\s+по\s+(\d{1,3})\s*(?:гб|gb)\b",
+            text,
+        )
+    )
+    reverse = list(
+        re.finditer(r"\b(\d{1,4})\s*(?:гб|gb)\s*[xх×*]\s*([1-9]\d?)\b", text)
+    )
+    for m in dimensions + reverse:
+        n, size = (int(m[2]), int(m[1])) if m in reverse else (int(m[1]), int(m[2]))
+        # Bare "16x2" may mean either orientation. Keep the total only.
+        if (
+            n >= 8
+            and size < n
+            and m.group().rstrip()[-1].isdigit()
+            and m not in reverse
+        ):
+            add("total_gb", n * size, m.group())
+            add("layout", "ambiguous", m.group())
+            continue
         add("modules", n, m.group())
         add("module_gb", size, m.group())
         add("total_gb", n * size, m.group())
@@ -150,9 +172,21 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         text,
     ):
         add("modules", 2, m.group())
-    if not dimensions:
+    for m in re.finditer(r"\b(?:одна\s+планка|одной\s+планкой|1\s*планка)\b", text):
+        add("modules", 1, m.group())
+    if not dimensions and not reverse:
         for m in re.finditer(r"\b(\d{1,4})\s*(?:гб|gb|гбайт)\b", text):
-            add("total_gb", int(m[1]), m.group())
+            field = (
+                "module_gb"
+                if re.match(r"\s*(?:за\s+)?(?:планк[ау]|модуль)\b", text[m.end() :])
+                else "total_gb"
+            )
+            add(field, int(m[1]), m.group())
+    for m in re.finditer(
+        r"\b(?:прода(?:ется|ются)\s+(?:только\s+)?(?:парой|комплектом)|продается\s+(?:оригинальный\s+)?(?:парный\s+)?комплект\s+оперативной\s+памяти)\b",
+        text,
+    ):
+        add("price_unit", "kit", m.group())
     for m in re.finditer(_PRICE_KIT, text):
         add("price_unit", "kit", m.group())
     for m in re.finditer(_PRICE_PIECE, text):
@@ -166,6 +200,12 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         " ",
         text,
     )
+    if kind == "ram":
+        for m in re.finditer(
+            r"\b(?:(?:показал\w*|выда[ею]т|есть|иногда|с)\s+ошибк[уиа]|не\s+прош\w*\s+(?:memtest|тест\w*)|failed\s+memtest)\b",
+            text,
+        ):
+            add("condition", "faulty", m.group())
     faults = list(re.finditer(_FAULT, text))
     for m in faults:
         add("condition", "faulty", m.group())
@@ -232,7 +272,8 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         text,
     ):
         if not re.fullmatch(
-            r"(?:ddr|ддр|usb|pc|sodimm)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm)", m.group()
+            r"(?:ddr|ддр|usb|pc|sodimm|prime|memtest|cl)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm|v)",
+            m.group(),
         ):
             add("model", m.group().upper(), m.group())
     return out
@@ -243,7 +284,7 @@ def _extract(
 ) -> tuple[dict, dict, bool]:
     evidence: dict[str, list] = {}
     for source, text in sources:
-        for key, value, quote in _fields(source, text):
+        for key, value, quote in _fields(source, text, kind):
             # Restrict specialized fields to relevant item types.
             if (
                 key
@@ -254,6 +295,7 @@ def _extract(
                     "ecc",
                     "modules",
                     "module_gb",
+                    "layout",
                     "total_gb",
                     "price_unit",
                 )
@@ -305,12 +347,117 @@ def _accessory(title: str, wanted: str) -> bool:
     return bool(accessory and (not item or accessory.start() < item.start()))
 
 
-def assess(offer: dict, plan: dict) -> dict:
-    """Return a provisional decision. Missing information is kept for review."""
+# A memory specification in an advertisement for a computer is not a sale
+# of modules. Never use a category alone: standalone lots may be misfiled.
+_DEVICE = (
+    r"\b(?:ноутбук\w*|ультрабук\w*|моноблок\w*|неттоп\w*|сервер|системн\w*\s+блок|"
+    r"пк|компь?ютер\w*|сборка|мфу|принтер\w*|автосканер\w*|телефон\w*|смартфон\w*|планшет\w*|телевизор\w*|"
+    r"macbook\w*|imac|mac\s+mini|iphone|redmi|poco|поко|realme|ideapad|thinkpad|"
+    r"laptop|desktop|gaming\s+pc|жүйелік\s+блок)\b"
+)
+_COMPONENT = (
+    r"\b(?:видеокарт\w*|процессор\w*|блок\w*\s+питания|адаптер\w*|кабел\w*|"
+    r"кулер\w*|корпус\w*|вентилятор\w*|клавиатур\w*|зарядк\w*|радиатор\w*|"
+    r"sas|ssd|hdd|бесперебойн\w*|ups|охлаждение|rtx\s*\d+\w*|жестк\w*\s+диск\w*|geforce|ryzen|core\s+i[3579]|i[3579]-\d+\w*)\b"
+)
+_MODULE = r"\b(?:планк\w*|модул\w*\s+памят\w*|(?:so[\s-]*|lr|r|u)?dimm|pc[345]-\d+)\b"
+
+
+def _other_product(title: str, text: str) -> str | None:
+    """Conservative negative evidence for searches for standalone RAM."""
+    if _contains(
+        text,
+        r"\b(?:по\s+частям|по\s+отдельности|по\s+комплектующим|разборк\w*|бөлек|parting\s+out)\b",
+    ):
+        return None
+    memory = re.search(_KINDS["ram"] + "|" + _MODULE, title)
+    device = re.search(_DEVICE, title)
+    prefix = title[: memory.start()] if memory else title
+    system = _contains(
+        prefix,
+        r"\b(?:i[3579][ -]?\d{4,5}\w*|core\s+i\d|ryzen|xeon|rtx\s*\d*|gtx\s*\d*|экран|комп|intel|samsung\s+(?:tab|galaxy|a\s?\d+)|самсунг\s+а\s?\d+|honor|iqoo|zte)\b",
+    )
+    if (
+        memory
+        and not system
+        and (not device or memory.start() < device.start())
+        and not _contains(prefix, r"\b(?:ssd|hdd|ноут|amd)\b")
+    ):
+        return None
+    if _contains(
+        title,
+        r"\b(?:для|под|на)\s+(?:пк|компь?ютер\w*|сборка|мфу|принтер\w*|автосканер\w*|ноутбук\w*|сервер\w*)\b",
+    ) and _contains(text, _KINDS["ram"]):
+        return None
+    if _contains(
+        text,
+        r"\b(?:прода\w*|сатамын|отдельно|цена\s+за)\s+(?:(?:нов\w*|рабоч\w*|серверн\w*|комплект|\d+)\s+){0,2}(?:планк\w*|озу|оператив\w*|жедел\s+жад|ddr\d)\b",
+    ) or _contains(text, r"\b(?:озу|память|планк\w*|ddr\d)\b.{0,36}\bотдельно\b"):
+        return None
+    specs = sum(
+        bool(re.search(p, text))
+        for p in (
+            r"\b(?:процессор|cpu|intel|ryzen|xeon|core\s+i\d|i[3579](?:[ -]?\d{4,5}\w*)?)\b",
+            r"\b(?:ssd\w*|hdd\w*|накопитель|nvme)\b",
+            r"\b(?:gtx\s*\d+|rtx\s*\d+|видеокарта|geforce|видеокартасы|radeon)\b",
+            r"\b(?:экран\w*|дисплей\w*|диагональ|аккумулятор\w*|камера|батарея|android|sim)\b",
+        )
+    )
+    if (
+        specs < 2
+        and _contains(text, _PRICE_KIT + "|" + _PRICE_PIECE)
+        and _contains(text, _MODULE)
+    ):
+        return None
+    if memory and _contains(prefix, r"\b(?:ssd|hdd)\b") and not (system or device):
+        return None
+    if _contains(title, r"\b(?:процессор|видеокарт\w*)\b") and _contains(
+        text,
+        r"\b(?:поменяю|обменяю|обмен)\s+на\s+(?:планк\w*|озу|оператив\w*|память|ddr\d)\b",
+    ):
+        return "Память нужна продавцу в обмен"
+    if (
+        not memory
+        and _contains(title, _COMPONENT)
+        and not _contains(text, _KINDS["ram"] + "|" + _MODULE)
+    ):
+        return "Продаётся другая комплектующая"
+    if (
+        not memory
+        and not _contains(text, _MODULE)
+        and _contains(title, r"\b(?:установка\s+программ|компьютерн\w+\s+услуги)\b")
+    ):
+        return "Предлагается услуга"
+    if (
+        not memory
+        and _contains(text, r"\b(?:серверы|серверов|ноутбук|компьютер|смартфон)\b")
+        and specs >= 1
+        and not _contains(text, _MODULE)
+    ):
+        return "Память упоминается в описании устройства"
+    if device or specs >= 2 or (system and specs and not _contains(title, _MODULE)):
+        return "Продаётся устройство, отдельная продажа памяти не указана"
+    return None
+
+
+def _goal(plan: dict) -> str:
     goal = " ".join(str(plan.get(k) or "") for k in ("goal", "criteria"))
     if not _kind(normalize(goal)):
-        goal += " " + " ".join(str(q) for q in (plan.get("queries") or []))
-    goal = normalize(goal)
+        queries = list(plan.get("queries") or [])
+        queries.extend(q["query"] for q in plan.get("ranked", []))
+        goal += " " + " ".join(queries)
+    return normalize(goal)
+
+
+def requested_facts(plan: dict) -> dict:
+    goal = _goal(plan)
+    wanted = _kind(goal)
+    return _extract([("plan", goal)], wanted)[0]
+
+
+def assess(offer: dict, plan: dict) -> dict:
+    """Return a provisional decision. Missing information is kept for review."""
+    goal = _goal(plan)
     wanted = _kind(goal)
     sources = _sources(offer)
     text = " ".join(t for _, t in sources)
@@ -320,7 +467,7 @@ def assess(offer: dict, plan: dict) -> dict:
     decision, reason, question = "match", "Текст соответствует запросу", ""
     if facts.get("condition") == "working" and _contains(
         text,
-        r"\b(?:не\s+провер\w+|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested)\b|\bрабоч\w*\s*\?",
+        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested)\b|\bрабоч\w*\s*\?",
     ):
         facts["condition"] = "unknown"
     if not text.strip():
@@ -329,21 +476,11 @@ def assess(offer: dict, plan: dict) -> dict:
             "Нет текста для проверки",
             "Что именно продаётся?",
         )
-    elif _contains(text, _NEGATIVE) and not _contains(text, _SALE):
+    elif (
+        _contains(text, _NEGATIVE)
+        or _contains(sources[0][1], r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
+    ) and not _contains(text, _SALE):
         decision, reason = "exclude", "Объявление о покупке"
-    elif wanted and _accessory(sources[0][1], wanted):
-        decision, reason = "exclude", "Продаётся другой товар или аксессуар"
-    elif wanted == "ram" and _contains(text, _NO_RAM):
-        decision, reason = "exclude", "Память не входит в комплект"
-    elif wanted == "ram" and _contains(
-        sources[0][1],
-        r"^(?:продам\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
-    ):
-        decision, reason, question = (
-            "check",
-            "Возможно, память продаётся в составе устройства",
-            "Память продаётся отдельно и по какой цене?",
-        )
     elif facts.get("condition") == "faulty":
         decision, reason = "exclude", "Продавец указывает неисправность"
     elif (
@@ -352,7 +489,55 @@ def assess(offer: dict, plan: dict) -> dict:
         and facts.get("ddr")
         and facts["ddr"] != target["ddr"]
     ):
-        decision, reason = "exclude", "Не совпадает характеристика ddr"
+        if {target["ddr"], facts["ddr"]} == {"DDR3", "DDR3L"}:
+            decision, reason, question = (
+                "check",
+                "DDR3 и DDR3L требуют проверки совместимости",
+                "Какое напряжение поддерживает модуль?",
+            )
+        else:
+            decision, reason = "exclude", "Не совпадает характеристика ddr"
+    elif wanted == "ram" and _contains(
+        text,
+        r"\b(?:отдельно\s+не\s+прода\w*|не\s+прода\w*\s+отдельно|не\s+по\s+частям)\b",
+    ):
+        decision, reason, question = (
+            "check",
+            "Продажа по частям исключена",
+            "Что входит в указанную цену?",
+        )
+    elif wanted == "ram" and _contains(
+        text,
+        r"\b(?:озу|оперативк\w*|(?:оперативн\w*\s+)?память|планк\w*|жедел\s+жад\w*)\s+(?:прода\w*\s+)?(?:отдельно|бөлек)\b|\bотдельно\s+(?:продам\s+)?(?:озу|оперативк\w*|память)\b",
+    ):
+        decision, reason, question = (
+            "check",
+            "Память предлагается отдельно от комплекта",
+            "Какая полная цена за память и можно ли её проверить?",
+        )
+    elif wanted and _accessory(sources[0][1], wanted):
+        decision, reason = "exclude", "Продаётся другой товар или аксессуар"
+    elif wanted == "ram" and _contains(text, _NO_RAM):
+        decision, reason = "exclude", "Память не входит в комплект"
+    elif wanted == "ram" and (
+        other := _other_product(normalize(offer.get("title") or ""), text)
+    ):
+        decision, reason = "exclude", other
+    elif wanted == "ram" and _contains(
+        sources[0][1],
+        r"^(?:продам\s+)?(?:игровой\s+)?(?:системн\w*\s+блок|пк|компьютер|ноутбук|сервер|смартфон|телефон|процессор)\b",
+    ):
+        decision, reason, question = (
+            "check",
+            "Возможно, память продаётся в составе устройства",
+            "Память продаётся отдельно и по какой цене?",
+        )
+    elif facts.get("layout") == "ambiguous":
+        decision, reason, question = (
+            "check",
+            "Неясен порядок чисел в записи комплекта",
+            "Сколько планок и какой объём каждой?",
+        )
     elif conflict:
         decision, reason = (
             "check",
@@ -392,6 +577,14 @@ def assess(offer: dict, plan: dict) -> dict:
             "speaker_count",
             "model",
         ):
+            # A desktop UDIMM satisfies a broad DIMM request. Keep the
+            # specific value for exact price comparisons and stricter requests.
+            if (
+                key == "form_factor"
+                and target.get(key) == "DIMM"
+                and facts.get(key) == "UDIMM"
+            ):
+                continue
             if (
                 key in target
                 and target[key] is not None
@@ -407,6 +600,17 @@ def assess(offer: dict, plan: dict) -> dict:
                     f"Уточните {key}.",
                 )
                 break
+        if (
+            decision == "match"
+            and kind == "ram"
+            and (target.get("modules") or 0) > 1
+            and facts.get("price_unit") == "piece"
+        ):
+            decision, reason, question = (
+                "check",
+                "Цена за одну планку",
+                "Какова полная цена комплекта?",
+            )
         if decision == "match" and wanted == "camera" and facts.get("lens") is None:
             decision, reason, question = (
                 "check",
@@ -581,7 +785,7 @@ def _analysis(offer: dict, plan: dict) -> dict:
     )
 
 
-def quote(target: dict, pool: list[dict], plan: dict) -> dict:
+def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     """Compare observed full asking prices. Missing facts never become exact matches.
 
     `bargain` is a hypothetical percentage reduction in purchase price. Shipping
@@ -599,6 +803,9 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         "criteria": "",
         "warnings": [],
         "shipping_limit": None,
+        "break_even_resale": None,
+        "break_even_purchase": None,
+        "max_purchase": None,
         "profit": None,
         "bargain_profit": None,
         "net_savings": None,
@@ -660,22 +867,25 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         resale = plan.get("resale_price")
         costs = plan.get("costs", 0)
         shipping = plan.get("shipping")
-        if (
-            _amount(resale)
-            and resale > 0
-            and str(plan.get("resale_basis") or "").strip()
-        ):
-            if _amount(costs) and (shipping is None or _amount(shipping)):
-                known_cost = costs + (shipping or 0)
+        if _amount(costs) and (shipping is None or _amount(shipping)):
+            known_cost = costs + (shipping or 0)
+            result["break_even_resale"] = round(target_price + known_cost, 2)
+            if shipping is None:
+                result["warnings"].append("Доставка неизвестна и не включена в расчёт")
+            if (
+                _amount(resale)
+                and resale > 0
+                and str(plan.get("resale_basis") or "").strip()
+            ):
+                result["break_even_purchase"] = round(resale - known_cost, 2)
+                result["max_purchase"] = round(
+                    resale - known_cost - plan.get("minimum_profit", 0), 2
+                )
                 result["profit"] = round(resale - target_price - known_cost, 2)
                 bargain = plan.get("bargain", 0)
                 if _amount(bargain) and 0 < bargain <= 100:
                     result["bargain_profit"] = round(
                         resale - target_price * (1 - bargain / 100) - known_cost, 2
-                    )
-                if shipping is None:
-                    result["warnings"].append(
-                        "Доставка неизвестна и не включена в прибыль"
                     )
     if kind == "camera" and facts.get("lens"):
         result["warnings"].append("Проверьте одинаковую модель и состояние объективов")
@@ -683,10 +893,18 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         result["warnings"].append(
             "Состояние не подтверждено, сопоставимость ограничена"
         )
-    if plan.get("mode") == "resale" and result["profit"] is not None:
+    if result["break_even_resale"] is not None:
         result["assumptions"] = {
             k: plan.get(k)
-            for k in ("resale_price", "resale_basis", "costs", "shipping", "bargain")
+            for k in (
+                "resale_price",
+                "resale_basis",
+                "costs",
+                "shipping",
+                "bargain",
+                "minimum_profit",
+            )
+            if k in plan
         }
     examples = []
     sellers = {}

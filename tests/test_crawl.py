@@ -153,6 +153,15 @@ class Collection(Case):
             with self.assertRaisesRegex(OSError, "curl exit 28"):
                 source.fetch(db, {})
 
+    def test_ranked_only(self):
+        with self.assertRaisesRegex(ValueError, "Specify queries"):
+            api.Config(goal="DDR4")
+        p = api.plan(api.Config(goal="DDR4", ranked=[{"query": "озу"}]))["id"]
+        with patch("taberna.crawl.fetch", return_value={"data": []}) as request:
+            run = api.sync(p, budget=1)["run"]
+        self.assertFalse(run["todo"])
+        self.assertEqual(request.call_args.args[1]["sort_by"], "relevance:desc")
+
     def test_ranked(self):
         p = api.plan(
             api.Config(

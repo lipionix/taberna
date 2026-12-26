@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from scripts.measure import measure
-from taberna import api
+from taberna import api, market
 
 
 def replay(pages, *, alert_checks=True):
@@ -24,10 +24,21 @@ def replay(pages, *, alert_checks=True):
             goal="ОЗУ DDR4",
             alert_checks=alert_checks,
             mode="resale",
-            queries=["ddr4", "оперативная память", "жедел жад"],
-            categories=[458],
-            ranked=[{"query": q} for q in ["озу", "ддр4", "оперативка"]]
-            + [{"query": "DDR4", "category_id": 37}],
+            queries=[
+                p["params"]["query"]
+                for p in pages
+                if p["branch"] == "A" and "query" in p["params"]
+            ],
+            categories=[
+                p["params"]["category_id"]
+                for p in pages
+                if p["branch"] == "A" and "query" not in p["params"]
+            ],
+            ranked=[
+                {k: v for k, v in p["params"].items() if k in ("query", "category_id")}
+                for p in pages
+                if p["branch"] == "B"
+            ],
         )
         p = api.plan(cfg)["id"]
         api.watch(p, "start")
@@ -62,16 +73,37 @@ def replay(pages, *, alert_checks=True):
         )
 
 
+def score(pages, labels, result):
+    """Rows are independent labels. Columns are provisional local decisions."""
+    groups = ("match", "check", "exclude")
+    rows = {row["id"]: row for page in pages for row in page["rows"]}
+    ids = [i for group in labels.values() for i in group]
+    if (
+        set(labels) != set(groups)
+        or len(ids) != len(set(ids))
+        or not set(ids) <= rows.keys()
+    ):
+        raise ValueError("Expected three disjoint groups of IDs from this sample")
+    plan = dict(goal="ОЗУ DDR4", mode="resale")
+    alerts = set(result["new_ids"])
+    decisions = {i: market.assess(rows[i], plan)["decision"] for i in ids}
+    return dict(
+        labeled=len(ids),
+        matrix={g: dict(Counter(decisions[i] for i in labels[g])) for g in groups},
+        notified={g: len(alerts.intersection(labels[g])) for g in groups},
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sample")
     parser.add_argument("--matches-only", action="store_true")
+    parser.add_argument("--labels")
     args = parser.parse_args()
     with open(args.sample) as stream:
-        print(
-            json.dumps(
-                replay(
-                    list(map(json.loads, stream)), alert_checks=not args.matches_only
-                )
-            )
-        )
+        pages = list(map(json.loads, stream))
+    result = replay(pages, alert_checks=not args.matches_only)
+    if args.labels:
+        with open(args.labels) as stream:
+            result["evaluation"] = score(pages, json.load(stream), result)
+    print(json.dumps(result))

@@ -11,6 +11,52 @@ from .test_market import RAM, offer
 
 
 class Release(Case):
+    def test_no_peer_scan_for_ambiguous_offer(self):
+        self.create()
+        api.sync(1)
+        with patch("taberna.market.assess", wraps=assess) as evaluate:
+            result = api.offer(1, 8)
+        self.assertEqual(result["offer"]["analysis"]["decision"], "check")
+        self.assertEqual(evaluate.call_count, 1)
+
+    def test_scenario_validation(self):
+        values = dict(resale_price=20000, resale_basis="fixture", costs=0)
+        for override in [
+            dict(resale_basis="  "),
+            dict(costs=float("nan")),
+            dict(minimum_profit=-1),
+            dict(shipping=-1),
+        ]:
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                api.ResaleScenario(**(values | override))
+        api.plan(api.Config(goal="ОЗУ", queries=["жедел жад"]))
+        api.sync(1)
+        with self.assertRaisesRegex(ValueError, "resale plan"):
+            api.offer(1, 1, api.ResaleScenario(**values))
+
+    def test_search_coverage_and_variants(self):
+        self.create()
+        pair = lot(12, 50000, "ОЗУ DDR4 разные 2*8GB, 2*16GB")
+        self.feed(
+            {
+                "жедел жад": {"0": {"data": [pair]}},
+                "458": {"0": {"data": [pair, lot(2, 2000, "Оперативка")]}},
+            }
+        )
+        partial = api.sync(1, budget=1)["run"]["coverage"]
+        self.assertEqual(partial["segment_states"], {"pending": 1, "untried": 1})
+        full = api.sync(1)["run"]["coverage"]
+        self.assertEqual(full["search_ids"], 2)
+        self.assertEqual(full["single_segment_ids"], 1)
+        self.assertEqual(full["exclusive_by_segment"], {"city_id=1&category_id=458": 1})
+        view = api.results(1, group="check", limit=1)
+        self.assertEqual(view["coverage"], full)
+        self.assertEqual(view["items"][0]["id"], 12)
+        self.assertEqual(view["items"][0]["variants"]["module_gb"], [8, 16])
+        self.assertIsNone(view["items"][0]["facts"]["module_gb"])
+        api.sync(1, budget=1, mode="fresh")
+        self.assertEqual(api.results(1, cursor=view["cursor"])["coverage"], full)
+
     def test_old_database_and_new_scope(self):
         self.create()
         api.sync(1)
@@ -166,7 +212,10 @@ class Release(Case):
         with patch("taberna.crawl.fetch", side_effect=source.Limited("429")):
             self.assertEqual(api.sync(1)["run"]["error"], "429")
         self.assertIsNone(api.offer(1, 1)["comparison"]["discount_pct"])
-        api.sync(1)
+        run = api.sync(1)["run"]
+        self.assertEqual(run["unique"], 9)
+        self.assertEqual(run["coverage"]["search_ids"], 8)
+        self.assertNotIn("detail", run["coverage"]["exclusive_by_segment"])
         self.assertEqual(api.offer(1, 1)["comparison"]["discount_pct"], 25)
         self.assertEqual(len(api.offer(1, 2)["history"]), 1)
 

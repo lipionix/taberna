@@ -59,7 +59,11 @@ class Acceptance(Case):
             )
             self.assertEqual(plan["state"], "once")
             self.assertFalse((await call("sync"))["run"]["todo"])
-            cards = (await call("results", group="match"))["items"]
+            page = await call("results", group="match")
+            self.assertGreater(page["coverage"]["search_ids"], page["total"])
+            self.assertEqual(page["visible_decisions"]["match"], 4)
+            self.assertGreater(page["pending_reviews"], 4)
+            cards = page["items"]
             self.assertEqual({c["id"] for c in cards}, {814, 815, 816, 817})
             item = await call("offer", offer_id=814)
             self.assertTrue(item["offer"]["url"])
@@ -68,6 +72,26 @@ class Acceptance(Case):
             self.assertEqual(
                 (q["count"], q["median"], q["discount_pct"], q["profit"]),
                 (3, 20000, 25, None),
+            )
+            scenario = dict(
+                resale_price=18000,
+                resale_basis="Тестовый сценарий",
+                costs=1000,
+                shipping=500,
+                minimum_profit=2500,
+            )
+            piece = await call("offer", offer_id=820, scenario=scenario)
+            self.assertEqual(piece["offer"]["analysis"]["decision"], "check")
+            self.assertIsNone(piece["comparison"]["profit"])
+            case = (await call("offer", offer_id=814, scenario=scenario))["comparison"]
+            self.assertEqual((case["profit"], case["max_purchase"]), (1500, 14000))
+            self.assertIsNone(
+                (await call("offer", offer_id=814))["comparison"]["profit"]
+            )
+            self.assertIsNone(
+                (await call("offer", offer_id=821, scenario=scenario))["comparison"][
+                    "profit"
+                ]
             )
             a = (await call("offer", offer_id=821))["offer"]["analysis"]
             self.assertEqual(

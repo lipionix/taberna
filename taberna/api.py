@@ -5,7 +5,14 @@ import secrets
 import time
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    PositiveInt,
+    model_validator,
+)
 
 from . import crawl, market
 from .db import connect, dump, emit, one, plan_row
@@ -24,7 +31,7 @@ class Config(BaseModel):
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
     )
     goal: Text
-    queries: list[Text] = Field(min_length=1, max_length=30)
+    queries: list[Text] = Field(default_factory=list, max_length=30)
     ranked: list[RankedQuery] = Field(default_factory=list, max_length=30)
     categories: list[PositiveInt] = Field(default_factory=list, max_length=20)
     mode: Literal["personal", "resale"] = "personal"
@@ -43,9 +50,15 @@ class Config(BaseModel):
     interval: int = Field(default=300, ge=60)
     full_interval: int = Field(default=86400, ge=300)
 
+    @model_validator(mode="after")
+    def require_scope(self):
+        if not (self.queries or self.ranked or self.categories):
+            raise ValueError("Specify queries, ranked or categories")
+        return self
+
 
 def plan(config: Config, replace: PositiveInt | None = None) -> dict:
-    """Create a one-off plan or replace its entire configuration. Queries are separate cross-category searches. Categories are broad OLX IDs. Add ranked queries for relevance-sorted results, optionally within a category. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+    """Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Queries are separate cross-category searches. Categories are broad OLX IDs. Add ranked queries for relevance-sorted results, optionally within a category. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
     values = config.model_dump()
@@ -228,15 +241,20 @@ def review(
         return result
 
 
-def pool(db, plan, historical_id=None):
+def pool(db, plan, offer_id=None):
     cfg = plan["config"]
+    predicate = "scope=?" if offer_id is None else "items.id=?"
     rows = db.execute(
-        """select offers.*,scope,favorite,hidden,note,missing,result,
+        f"""select offers.*,scope,favorite,hidden,note,missing,result,
       coalesce(missing>items.last_seen,0) pending_detail,
       exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
       from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
-      and reviews.version=offers.version and reviews.revision=? where items.plan=? and (scope=? or items.id=?)""",
-        (plan["revision"], plan["id"], plan["revision"], historical_id),
+      and reviews.version=offers.version and reviews.revision=? where items.plan=? and {predicate}""",
+        (
+            plan["revision"],
+            plan["id"],
+            plan["revision"] if offer_id is None else offer_id,
+        ),
     )
     for row in rows:
         x = json.loads(row["body"])
@@ -282,13 +300,31 @@ def pool(db, plan, historical_id=None):
         yield x
 
 
-def offer(plan_id: PositiveInt, offer_id: PositiveInt) -> dict:
-    """Open source data, photo links, version history, evidence, comparable offers, public seller history and possible reposts."""
+class ResaleScenario(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+    )
+    resale_price: Annotated[float, Field(gt=0)]
+    resale_basis: Text
+    costs: NonNegativeFloat
+    shipping: NonNegativeFloat | None = None
+    bargain: float = Field(default=0, ge=0, lt=100)
+    minimum_profit: NonNegativeFloat = 0
+
+
+def offer(
+    plan_id: PositiveInt, offer_id: PositiveInt, scenario: ResaleScenario | None = None
+) -> dict:
+    """Open source fields, photos, history, evidence, seller and comparisons. Optional one-off resale scenario in KZT replaces plan assumptions for this calculation only. Use an explicit basis and full costs, set shipping=0 for pickup."""
     with connect() as db:
         db.execute("begin")
         plan = plan_row(db, plan_id)
-        rows = list(pool(db, plan, offer_id))
-        x = next((x for x in rows if x["id"] == offer_id), None)
+        config = plan["config"]
+        if scenario is not None:
+            if config["mode"] != "resale":
+                raise ValueError("Scenario requires a resale plan")
+            config = {**config, **scenario.model_dump()}
+        x = next(pool(db, plan, offer_id), None)
         if not x:
             raise ValueError("Not found")
 
@@ -316,7 +352,7 @@ def offer(plan_id: PositiveInt, offer_id: PositiveInt) -> dict:
             revision=plan["revision"],
             history=history,
             reviews=reviews,
-            comparison=market.quote(x, rows, plan["config"]),
+            comparison=market.quote(x, pool(db, plan), config),
             same_seller=seller,
             possible_reposts=[
                 dict(s, basis="same seller and title")
@@ -396,11 +432,18 @@ def results(
                 by_kind.setdefault(
                     (a["facts"].get("kind", "generic"), a["unit"]), []
                 ).append(item)
+            target = market.requested_facts(plan["config"])
             cards = []
+            counts = {}
+            pending = 0
             for x in rows:
                 if allowed is not None and x["id"] not in allowed:
                     continue
                 a = x["analysis"]
+                if not x["hidden"]:
+                    decision = a["decision"]
+                    counts[decision] = counts.get(decision, 0) + 1
+                    pending += x["review_state"] != "current"
                 if group == "favorite":
                     if not x["favorite"]:
                         continue
@@ -451,10 +494,17 @@ def results(
                     k: x[k]
                     for k in "id version title city first_seen price currency url review_state favorite missing pending_detail".split()
                 }
+                variants = {
+                    key: list(dict.fromkeys(e["value"] for e in entries))
+                    for key, entries in a.get("evidence", {}).items()
+                    if x["review_state"] != "current" and a["facts"].get(key) is None
+                }
                 cards.append(
                     dict(
                         card,
                         group=label,
+                        facts=a["facts"],
+                        variants=variants,
                         unit=a["unit"],
                         reason=a["reason"],
                         question=a["question"],
@@ -465,6 +515,18 @@ def results(
                         },
                     )
                 )
+
+            def check_priority(card):
+                # A matching variant is a lead to verify, never proof of a match.
+                if card["group"] != "check":
+                    return 0
+                return sum(
+                    value == card["facts"].get(key)
+                    or value in card["variants"].get(key, ())
+                    for key, value in target.items()
+                    if key != "kind" and value not in (None, "unknown")
+                )
+
             cards.sort(
                 key=lambda c: (
                     [
@@ -476,6 +538,7 @@ def results(
                         "exclude",
                     ].index(c["group"]),
                     -(c["comparison"].get("discount_pct") or 0),
+                    -check_priority(c),
                     -c["first_seen"],
                     c["id"],
                 )
@@ -489,8 +552,11 @@ def results(
                 geography="Almaty + KZ" if plan["config"]["other_cities"] else "Almaty",
                 error=run.get("error"),
                 unfinished_full=run.get("unfinished_full"),
+                coverage=run.get("coverage"),
                 remaining=len(run.get("todo", [])),
                 gaps=run.get("gaps", []),
+                visible_decisions=counts,
+                pending_reviews=pending,
                 total=len(cards),
                 items=cards,
             )

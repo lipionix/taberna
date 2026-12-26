@@ -1,5 +1,5 @@
-from scripts.measure import measure
-from scripts.replay import replay
+from scripts.measure import measure, measure_windows
+from scripts.replay import replay, score
 from taberna import api, ops
 from taberna.db import normalize
 
@@ -36,6 +36,22 @@ class Pilot(Case):
         self.assertEqual(r["control_fraction"], 2 / 3)
         self.assertEqual(r["missed_old"], [3])
         self.assertEqual(r["first_A_minus_B_seconds"], dict(n=2, median=1, p95=5))
+
+    def test_repeated_windows(self):
+        def window(t, a, b):
+            return [
+                dict(branch=k, seen=t + j, params={}, rows=[dict(id=i) for i in ids])
+                for j, (k, ids) in enumerate([("A", a), ("B", b)] * 4)
+            ]
+
+        first = window(10, [1], [2])
+        second = window(100, [2, 3, 4], [1, 3])
+        r = measure_windows([first, second])
+        self.assertEqual(r["new_A"], [3, 4])
+        self.assertEqual(r["new_B"], [3])
+        self.assertEqual(r["new_A_minus_B_seconds"], dict(n=1, median=-1, p95=-1))
+        with self.assertRaises(ValueError):
+            measure_windows([first, second[:-1]])
 
     def test_holdout(self):
         self.create()
@@ -93,3 +109,9 @@ class Pilot(Case):
         self.assertEqual(result["unique"], 2)
         self.assertEqual(result["new_ids"], [1])
         self.assertEqual(result["queue_seconds"]["n"], 1)
+        labels = dict(match=[1], check=[], exclude=[2])
+        r = score(pages, labels, result)
+        self.assertEqual(r["notified"], dict(match=1, check=0, exclude=0))
+        self.assertEqual(r["matrix"]["exclude"], dict(exclude=1))
+        with self.assertRaises(ValueError):
+            score(pages, dict(labels, check=[1]), result)
