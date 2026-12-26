@@ -384,7 +384,7 @@ def _write_trace(path: Path) -> None:
             "image_count": 0,
             "result": None,
         },
-        # review exclude + offer_photos
+        # review exclude + offer_photos (real Taberna schema: items + decision)
         {
             "kind": "exchange",
             "ts": "2026-12-27T00:00:07Z",
@@ -392,10 +392,11 @@ def _write_trace(path: Path) -> None:
             "method": "tools/call",
             "target": "review_batch",
             "args": {
-                "reviews": [
-                    {"id": 10, "verdict": "exclude"},
-                    {"id": 20, "verdict": "keep"},
-                ]
+                "plan_id": 1,
+                "items": [
+                    {"offer_id": 10, "decision": "exclude"},
+                    {"offer_id": 20, "decision": "check"},
+                ],
             },
             "duration_ms": 4.0,
             "protocol_error": None,

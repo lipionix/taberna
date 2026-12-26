@@ -146,19 +146,21 @@ def _is_nonempty_results_or_offer(record: dict[str, Any]) -> bool:
 def _count_review_excludes(record: dict[str, Any]) -> int:
     if record.get("method") != "tools/call":
         return 0
+    if record.get("protocol_error") is not None or record.get("is_error") is True:
+        return 0
     target = record.get("target")
     args = record.get("args")
     if not isinstance(args, dict):
         return 0
     if target == "review":
-        return 1 if args.get("verdict") == "exclude" else 0
+        return 1 if args.get("decision") == "exclude" else 0
     if target == "review_batch":
-        reviews = args.get("reviews")
-        if isinstance(reviews, list):
+        items = args.get("items")
+        if isinstance(items, list):
             return sum(
                 1
-                for item in reviews
-                if isinstance(item, dict) and item.get("verdict") == "exclude"
+                for item in items
+                if isinstance(item, dict) and item.get("decision") == "exclude"
             )
     return 0
 
