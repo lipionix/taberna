@@ -93,8 +93,8 @@ SALE = r"\b(?:прода\w*|продам|сатамын|сатам|сатыла�
 RENTAL = r"\b(?:аренд\w*|прокат\w*|напрокат|в\s+аренду|сутки|посуточно|rent|rental)\b"
 _FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|на\s+запчаст\w*|под\s+восстановлен\w*|требует\s+ремонт\w*|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
 _WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|рабочем\s+состоянии|полностью\s+готов\w*\s+к\s+работе|(?:протестирован(?:а|ы|о)?|проверен(?:а|ы|о)?\s+в\s+(?:стресс[- ]?)?тестах)\s*,?\s*без\s+ошибок|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested without errors|functional)\b"
-_PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|все\w*|пару)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
-_PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:штук\w*|1\s*шт|единиц\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
+_PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обеих|обе|все(?!\s+(?:врем\w*|год\w*|лет|период\w*|месяц\w*)\b)|пару)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
+_PRICE_PIECE = r"\b(?:за\s+(?:одну\s+|1\s*)?(?:шт|штук\w*|единиц\w*|позицию)|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
 _ROMAN = {"2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
 _UNIT_TOKEN = re.compile(
     r"(?:usb|pc|cl|ddr|gen|pcie|mp|wifi|bt|nd)\d+|ip\d{2}|m2|nvme|h26[45]|v\d{2}|u[13]|c10|\d+(?:gb|tb|mb|mhz|ghz|hz|mm|cm|kg|wh|db|dpi|mp|v|w|p|k|mah|fps)|f\d{1,2}|(?:19|20)?\d0s"
@@ -117,11 +117,14 @@ def _extract_universal_fields(text: str) -> list[tuple[str, object, str]]:
     out.extend(
         ("price_unit", "piece", m.group()) for m in re.finditer(_PRICE_PIECE, text)
     )
-    # Strip negated fault phrases before checking positive condition keywords.
-    text = re.sub(r"\bне\s+(?:неисправ\w*|сломан\w*)\b", " ", text)
-    text = re.sub(r"\bне\s+работал[аои]?\b", " ", text)
+    # Remove only the matched phrase so an independent fault remains visible.
     text = re.sub(
-        r"\b(?:неисправност\w*|дефект\w*|поломок)\s+нет\b|\bбез\s+(?:неисправност\w*|брака)\b",
+        r"\b(?:не\s+(?:неисправ\w*|сломан\w*|работал[аои]?|работаю|работаем|"
+        r"битая|битые|на\s+запчаст\w*|под\s+ремонт|требует\s+ремонт\w*)|"
+        r"не\s*рабоч(?:ее|ие|их)\s+(?:время|дни|дней)|в\s+не\s*рабочие\s+часы|"
+        r"(?:неисправност\w*|дефект\w*|поломок|брака|битых\s+пикселей)\s+нет|"
+        r"(?:без|нет)\s+(?:неисправност\w*|брака)|"
+        r"битые\s+пиксели\s+(?:отсутству\w*|не\s+обнаружен\w*))\b",
         " ",
         text,
     )
@@ -292,17 +295,76 @@ def requested_facts(plan: dict) -> dict:
     return extract([("plan", plan_goal(plan))], plan.get("rules"))[0]
 
 
+_NUMBER = r"(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})"
+_CURRENCY = r"(?:₸|тг\b|тенге\b|kzt\b)"
+_COUNT = (
+    r"(?!\s*(?:км|кадр\w*|пробег\w*|час\w*|цикл\w*|оборот\w*|раз\b|ом\b|м\b|кг\b|"
+    r"г\b|л\b|шт\b|об\b|слов\b|пользоват\w*|подписч\w*))"
+)
 _PRICE_MENTION = re.compile(
-    r"(?<![\d.,])(?:(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b(?!\s*(?:км|кадр\w*|пробег\w*|час\w*|цикл\w*|оборот\w*|раз\b|м\b|кг\b|г\b|л\b|шт\b|об\b|слов\b|пользоват\w*|подписч\w*)))|[1-9]\d{1,2}[ \t]*к\b(?!\s*(?:гц|hz|fps|м\b|км|кг|л\b|вт|w\b|v\b|a\b|мгц|mhz|ghz)))",
+    rf"(?<![\d.,])(?:{_NUMBER}[ \t]*(?:{_CURRENCY}|тыс\b{_COUNT})|"
+    rf"[1-9]\d{{1,2}}[ \t]*к\b{_COUNT}(?!\s*(?:гц|hz|fps|вт|w\b|v\b|a\b|мгц|mhz|ghz)))",
+    re.I,
+)
+_MONTH = r"(?:\bв\s+месяц\b|/\s*мес\b|\bайына\b|\bper\s+month\b)"
+_PAYMENT = rf"{_NUMBER}(?:\s*(?:тыс\b\.?|к\b))?(?:\s*{_CURRENCY})?"
+_MONTHLY = re.compile(
+    rf"(?<![\d.,])({_PAYMENT})\s*{_MONTH}|{_MONTH}\s*[:–-]?\s*({_PAYMENT})(?!\d)",
+    re.I,
+)
+_BACKGROUND = re.compile(
+    r"\b(?:покупал[аи]?|брал[аи]?|новый\s+стоит|в\s+магазине|чек|торг|скину|"
+    r"скидк\w*|доставк\w*|рассрочк\w*|пробег|ресурс)"
+    r"(?:\s+(?:за|на|от|по|стоит))?\s*[:–-]?\s*$",
     re.I,
 )
 
 
-def price_mentions(offer: dict):
-    """Literal clues only. No inferred unit, currency conversion or price changes."""
+def _amount(quote: str) -> int:
+    value = int("".join(c for c in quote if c.isdecimal()))
+    return value * 1000 if re.search(r"(?:тыс|к)\b", quote, re.I) else value
+
+
+def is_monthly_price(offer: dict, price: float) -> bool:
     for source in ("title", "description"):
-        for match in _PRICE_MENTION.finditer(offer.get(source) or ""):
+        for match in _MONTHLY.finditer(offer.get(source) or ""):
+            # Keep ambiguous headline prices out of comparisons. A separate
+            # small payment in the body can coexist with a full asking price.
+            if (
+                source == "title"
+                or contains(match.string, RENTAL)
+                or _amount(match[1] or match[2]) >= price / 2
+            ):
+                return True
+    return False
+
+
+def price_mentions(offer: dict, *, sale_only: bool = False):
+    """Keep literal clues for display even when they do not challenge the price."""
+    for source in ("title", "description"):
+        text = offer.get(source) or ""
+        for match in _PRICE_MENTION.finditer(text):
+            before = text[max(0, match.start() - 48) : match.start()]
+            after = text[match.end() : match.end() + 32]
+            if re.search(
+                r"\b(?:пробег|ресурс)\s*[:–-]?\s*$", before, re.I
+            ) and match.group().casefold().endswith(("к", "тыс")):
+                continue
+            if sale_only and (
+                _BACKGROUND.search(before)
+                or re.match(rf"\s*(?:в\s+подарок\b|{_MONTH})", after, re.I)
+                or re.search(rf"{_MONTH}\s*[:–-]?\s*$", before, re.I)
+            ):
+                continue
             yield dict(source=source, quote=match.group())
+
+
+def has_other_price(offer: dict) -> bool:
+    price = offer["price"]
+    return any(
+        abs(_amount(mention["quote"]) - price) > price * 0.01
+        for mention in price_mentions(offer, sale_only=True)
+    )
 
 
 ALMATY_CITY_ID = 1

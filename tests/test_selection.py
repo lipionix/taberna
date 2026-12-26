@@ -56,6 +56,100 @@ class Selection(Case):
         target_card = next(c for c in cards if c["id"] == 1)
         self.assertEqual(set(target_card["variants"]["module_gb"]), {8, 16})
 
+    def test_fault_and_purchase_context(self):
+        plan = {"goal": "Ноутбук", "rules": {"unit_default": "piece"}}
+        for title, description, decision in [
+            (
+                "Ноутбук",
+                "В воскресенье не работаем. В нерабочее время пишите.",
+                "match",
+            ),
+            (
+                "Ноутбук",
+                "Не битая, не на запчасти, не под ремонт, не требует ремонта, брака нет, битые пиксели отсутствуют.",
+                "match",
+            ),
+            ("Ноутбук", "Нет брака. Битые пиксели не обнаружены. Работает.", "match"),
+            ("Ноутбук", "Брака нет, но не работает экран", "exclude"),
+            ("Ноутбук", "В нерабочие часы пишите", "match"),
+            ("Нерабочие часы", "", "exclude"),
+            (
+                "Ноутбук",
+                "Отдаю срочно, покупаю новую модель, ищу нового хозяина",
+                "check",
+            ),
+            ("", "Ищу ноутбук", "check"),
+            ("Куплю ноутбук", "Срочно", "exclude"),
+            ("Продам ноутбук", "Ищу нового хозяина", "match"),
+        ]:
+            with self.subTest(description=description):
+                result = market.assess(dict(title=title, description=description), plan)
+                self.assertEqual(result["decision"], decision, result)
+
+    def test_sale_units_and_amounts(self):
+        plan = {"goal": "Ноутбук", "rules": {"unit_default": "piece"}}
+        for description, expected in [
+            (
+                "Покупал за 450 000 тг, торг 10 тыс, доставка 2000 тг, пробег 40к кадров",
+                "match",
+            ),
+            (
+                "В магазине 600 тыс, чехол за 15 000 тг в подарок, пробег 15 тыс",
+                "match",
+            ),
+            ("Есть Kaspi рассрочка 29 166 тг в месяц", "match"),
+            ("Айына 29 000 тг бөліп төлеу", "match"),
+            ("Цена 281 тыс", "match"),
+            ("Покупал за 450 000 тг, отдам за 230 тыс, торг", "check"),
+            (
+                "За всё время был в чехле. Покупал за 1 200 000 тг, заряжается за 1 час.",
+                "match",
+            ),
+        ]:
+            with self.subTest(description=description):
+                item = dict(
+                    title="Ноутбук",
+                    description=description,
+                    price=280000,
+                    currency="KZT",
+                )
+                result = market.assess(item, plan)
+                self.assertEqual(result["decision"], expected, result)
+                self.assertEqual(result["facts"]["price_unit"], "piece")
+        for phrase, unit in [
+            ("За всё время, за 1 год, за 1.5 месяца, за 1 млн", "unknown"),
+            ("За 1 штуку", "piece"),
+            ("За всё", "kit"),
+            ("За комплект и за 1 шт", None),
+        ]:
+            facts, _, conflict = extract(listing_sources({"description": phrase}))
+            self.assertEqual((facts["price_unit"], conflict), (unit, unit is None))
+        self.assertEqual(
+            list(
+                market.price_mentions(
+                    {"description": "Покупал за 450 000 тг, пробег 15 тыс, 40к кадров"}
+                )
+            ),
+            [dict(source="description", quote="450 000 тг")],
+        )
+
+    def test_arranged_price_order(self):
+        for group in ("check", "unpriced"):
+            card = dict(
+                group=group,
+                facts={},
+                variants={},
+                comparison={},
+                unit="piece",
+                currency="KZT",
+                first_seen=1,
+                id=1,
+            )
+            self.assertLess(
+                market.result_order(dict(card, price=80000, price_type="arranged"), {}),
+                market.result_order(dict(card, price=250000, price_type="price"), {}),
+            )
+
     def test_price_evidence_and_ambiguity(self):
         self.search(
             [

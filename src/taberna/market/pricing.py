@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from statistics import median
 from typing import TypedDict, TypeGuard
 
-from .evidence import contains, is_almaty_offer
+from .evidence import contains, is_almaty_offer, is_monthly_price
 from .selection import assess
 
 
@@ -35,9 +35,7 @@ def market_price(offer: dict) -> float | None:
     ):
         return None
     text = " ".join(str(offer.get(k) or "") for k in ("title", "description"))
-    if contains(
-        text, r"(?:\bв\s+месяц\b|/\s*мес\b|\bайына\b|\bper month\b|\bтолько обмен\b)"
-    ):
+    if contains(text, r"\bтолько обмен\b") or is_monthly_price(offer, price):
         return None
     price_type = str(offer.get("price_type") or "").casefold()
     if any(

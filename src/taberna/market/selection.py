@@ -10,11 +10,11 @@ from .evidence import (
     WORD,
     contains,
     extract,
+    has_other_price,
     is_almaty_offer,
     listing_sources,
     near,
     plan_goal,
-    price_mentions,
     requested_facts,
 )
 
@@ -79,7 +79,11 @@ def result_order(card: dict, target: dict) -> tuple:
         if comparable_unit
         and price
         and card["currency"] == "KZT"
-        and card["price_type"] in (None, "fixed", "price")
+        and (
+            card["price_type"] in (None, "fixed", "price")
+            # A negotiable 1 KZT is a placeholder, not a sortable asking price.
+            or (card["price_type"] == "arranged" and price > 1)
+        )
         else float("inf"),
         -card["first_seen"],
         card["id"],
@@ -168,7 +172,7 @@ def _check_rules(
 ) -> tuple[str, str, str] | None:
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
-    title = sources[0][1]
+    title = sources[0][1] if sources and sources[0][0] == "title" else ""
     if offer.get("price_type") == "exchange" or (
         offer.get("price") in (None, 0)
         and contains(text, r"\bтолько\s+обмен\b")
@@ -176,7 +180,7 @@ def _check_rules(
     ):
         return ("exclude", "Объявление об обмене", "")
     if (
-        contains(text, NEGATIVE)
+        contains(title, NEGATIVE)
         or contains(title, r"^(?:срочно\s+)?нуж(?:на|ен|ны|но)\b")
     ) and not contains(text, SALE):
         return ("exclude", "Объявление о покупке", "")
@@ -190,6 +194,15 @@ def _check_rules(
         excluded = _check_exclude_rules(cat_id, pmap, title, text, rules)
         if excluded is not None:
             return excluded
+    if not contains(text, SALE) and any(
+        source == "description" and contains(value, NEGATIVE)
+        for source, value in sources
+    ):
+        return (
+            "check",
+            "В описании упомянута покупка или поиск",
+            "Это продажа товара?",
+        )
     if conflict:
         return (
             "check",
@@ -316,19 +329,13 @@ def assess(offer: dict, plan: dict) -> dict:
         and offer.get("price")
         and offer.get("currency") == "KZT"
         and facts.get("price_unit") not in (None, "unknown")
+        and has_other_price(offer)
     ):
-        for mention in price_mentions(offer):
-            quote = mention["quote"]
-            amount = int("".join(c for c in quote if c.isdecimal()))
-            if quote.casefold().rstrip().endswith(("тыс", "к")):
-                amount *= 1000
-            if amount != offer["price"]:
-                decision, reason, question = (
-                    "check",
-                    "В тексте есть другая сумма",
-                    "Какая итоговая цена и что в неё входит?",
-                )
-                break
+        decision, reason, question = (
+            "check",
+            "В тексте есть другая сумма",
+            "Какая итоговая цена и что в неё входит?",
+        )
     if (
         decision != "exclude"
         and plan.get("mode") == "resale"

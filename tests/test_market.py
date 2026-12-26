@@ -4,7 +4,7 @@ import unittest
 from pydantic import ValidationError
 
 from taberna import api
-from taberna.market import assess, quote
+from taberna.market import assess, market_price, quote
 
 from .sample import RAM_RULES
 
@@ -213,6 +213,24 @@ class QuoteTests(unittest.TestCase):
         )
         self.assertEqual(assess(pair, RAM)["decision"], "check")
         self.assertIsNone(quote(pair, [], RAM)["break_even_resale"])
+
+    def test_monthly_payment_and_full_price(self):
+        for price, description, expected in [
+            (350000, "Есть Kaspi рассрочка 29 166 тг в месяц", 350000),
+            (350000, "Айына 29 000 тг бөліп төлеу", 350000),
+            (120000, "Пользовался 2 раза в месяц", 120000),
+            (29166, "Аренда 29 166 тг в месяц", None),
+            (29000, "Рассрочка 29 тыс тг/мес", None),
+            (29000, "Айына 29 000 тг", None),
+            (29000, "29000 per month", None),
+            (350000, "Аренда 29 166 тг в месяц", None),
+            (350000, "175 000 тг в месяц", None),
+        ]:
+            with self.subTest(description=description):
+                self.assertEqual(
+                    market_price(offer(1, price, description=description)), expected
+                )
+        self.assertIsNone(market_price(offer(1, price_type="installment")))
 
     def test_partial_prices_and_stale_reviews(self):
         peers = [offer(2), offer(3), offer(4)]
