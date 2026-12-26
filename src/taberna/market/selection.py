@@ -3,7 +3,6 @@
 import re
 
 from .evidence import (
-    ALMATY_CITY_ID,
     NEGATIVE,
     RENTAL,
     SALE,
@@ -15,6 +14,7 @@ from .evidence import (
     listing_sources,
     near,
     plan_goal,
+    price_mentions,
     requested_facts,
 )
 
@@ -173,8 +173,11 @@ def _check_rules(
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
     title = sources[0][1] if sources and sources[0][0] == "title" else ""
-    if offer.get("price_type") == "exchange" or (
-        offer.get("price") in (None, 0)
+    exchange = offer.get("price_type") == "exchange"
+    exchange_sale = exchange and (contains(text, SALE) or any(price_mentions(offer)))
+    if (exchange and not exchange_sale) or (
+        not exchange
+        and offer.get("price") in (None, 0)
         and contains(text, r"\bтолько\s+обмен\b")
         and not contains(text, SALE)
     ):
@@ -194,6 +197,12 @@ def _check_rules(
         excluded = _check_exclude_rules(cat_id, pmap, title, text, rules)
         if excluded is not None:
             return excluded
+    if exchange_sale:
+        return (
+            "check",
+            "Указан обмен, но в тексте есть продажа или цена",
+            "Возможна покупка за деньги?",
+        )
     if not contains(text, SALE) and any(
         source == "description" and contains(value, NEGATIVE)
         for source, value in sources
@@ -217,6 +226,7 @@ def _check_rules(
 def _match_target(
     target: dict,
     facts: dict,
+    evidence: dict,
     rules: dict | None,
     goal: str,
     text: str,
@@ -235,6 +245,14 @@ def _match_target(
             if k not in ("kind", "price_unit", "condition") and v is not None
         }
     )
+    # Multiple contradictory required fields still identify a different configuration.
+    mismatches = {
+        key
+        for key in required_rule_keys
+        if target.get(key) is not None
+        and facts.get(key) not in (None, "unknown", target[key])
+    }
+    uncertain = []
     for key in sorted(keys):
         expected = target.get(key)
         actual = facts.get(key)
@@ -242,18 +260,31 @@ def _match_target(
             if actual == expected:
                 continue
             if actual not in (None, "unknown"):
-                return ("exclude", f"Не совпадает характеристика «{key}»", "")
-            return (
-                "check",
-                f"Не подтверждена характеристика «{key}»",
-                _question([key]),
-            )
-        if key in required_rule_keys and actual in (None, "unknown"):
-            return (
-                "check",
-                f"Не подтверждена характеристика «{key}»",
-                _question([key]),
-            )
+                sources = {entry["source"] for entry in evidence.get(key, [])}
+                inferred = key == "model" and not any(
+                    rule["key"] == key for rule in (rules or {}).get("extract", [])
+                )
+                if inferred:
+                    # Different numbers in one explicit series (e.g. T14 vs T15).
+                    series = re.fullmatch(r"([A-Z]+)\d+", expected)
+                    decisive = (
+                        "title" in sources
+                        and series
+                        and re.fullmatch(series[1] + r"\d+", actual)
+                    )
+                else:
+                    decisive = sources != {"description"} or len(mismatches) > 1
+                if decisive:
+                    return ("exclude", f"Не совпадает характеристика «{key}»", "")
+            uncertain.append(key)
+        elif key in required_rule_keys and actual in (None, "unknown"):
+            uncertain.append(key)
+    if uncertain:
+        return (
+            "check",
+            f"Не подтверждена характеристика «{uncertain[0]}»",
+            _question(uncertain),
+        )
     if (rules or {}).get("require_working") and facts.get("condition") != "working":
         return ("check", "Исправность не подтверждена", _question(["condition"]))
     require_unit = (rules or {}).get("require_unit")
@@ -313,7 +344,9 @@ def assess(offer: dict, plan: dict) -> dict:
         facts["condition"] = "unknown"
     early = _check_rules(offer, sources, text, rules, facts, evidence, conflict)
     decision, reason, question = (
-        early if early is not None else _match_target(target, facts, rules, goal, text)
+        early
+        if early is not None
+        else _match_target(target, facts, evidence, rules, goal, text)
     )
     if decision == "match" and rules:
         for pat in rules.get("flag_text") or ():
@@ -360,13 +393,17 @@ def assess(offer: dict, plan: dict) -> dict:
 
 def apply_location(analysis: dict, offer: dict, plan: dict) -> None:
     """Apply the same location policy to reviewed results and worker events."""
-    city = offer["city_id"]
-    if city is None and plan["mode"] == "personal":
+    if is_almaty_offer(offer):
+        return
+    unknown = offer.get("city_id") is None and not (offer.get("city") or "").strip()
+    if unknown and offer.get("review_state") == "current":
+        return
+    if unknown and plan["mode"] == "personal":
         if analysis["decision"] == "match":
             analysis.update(
                 decision="check",
                 reason="Город не указан",
                 question="Где находится товар?",
             )
-    elif city != ALMATY_CITY_ID and not plan["other_cities"]:
+    elif not plan["other_cities"]:
         analysis.update(decision="exclude", reason="Алматы не подтверждён", question="")

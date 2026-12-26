@@ -97,7 +97,7 @@ _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обеих|о�
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+|1\s*)?(?:шт|штук\w*|единиц\w*|позицию)|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
 _ROMAN = {"2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
 _UNIT_TOKEN = re.compile(
-    r"(?:usb|pc|cl|ddr|gen|pcie|mp|wifi|bt|nd)\d+|ip\d{2}|m2|nvme|h26[45]|v\d{2}|u[13]|c10|\d+(?:gb|tb|mb|mhz|ghz|hz|mm|cm|kg|wh|db|dpi|mp|v|w|p|k|mah|fps)|f\d{1,2}|(?:19|20)?\d0s"
+    r"(?:usb|pc|cl|ddr|gen|pcie|mp|wifi|bt|nd)\d+|ip\d{2}|m2|nvme|h26[45]|v\d{2}|u[13]|c10|\d+(?:gb|tb|mb|mhz|ghz|hz|mm|cm|kg|wh|db|dpi|mp|v|w|p|k|mah|fps|va|mt|rpm|lm|g|d|h|nm|mw|kw)|f\d{1,2}|(?:19|20)?\d0s"
 )
 _PAREN_CODE = re.compile(r"^[a-z]{1,3}\d{1,3}$")
 _SIZE_W = re.compile(r"^(?:W\d{2}|\d{2}W)$")
@@ -210,6 +210,15 @@ def _apply_extract_rules(
             title_matched.add(key)
 
 
+def _prefer_title_model(entries: list[dict]) -> list[dict]:
+    title_models = {e["value"] for e in entries if e["source"] == "title"}
+    if len(title_models) != 1:
+        return entries
+    return [
+        e for e in entries if e["source"] != "description" or e["value"] in title_models
+    ]
+
+
 def extract(
     sources: list[tuple[str, str]], rules: dict | None = None
 ) -> tuple[dict, dict, bool]:
@@ -267,6 +276,8 @@ def extract(
         evidence["model"] = [
             e for e in evidence["model"] if not _is_subsumed(e["value"])
         ]
+        if use_model:
+            evidence["model"] = _prefer_title_model(evidence["model"])
         if not evidence["model"]:
             del evidence["model"]
     facts: dict = {"kind": "generic"}
@@ -306,10 +317,10 @@ _PRICE_MENTION = re.compile(
     rf"[1-9]\d{{1,2}}[ \t]*к\b{_COUNT}(?!\s*(?:гц|hz|fps|вт|w\b|v\b|a\b|мгц|mhz|ghz)))",
     re.I,
 )
-_MONTH = r"(?:\bв\s+месяц\b|/\s*мес\b|\bайына\b|\bper\s+month\b)"
+_MONTH = r"(?:\bв\s+месяц\b|/\s*мес(?:яц)?\b|\bайына\b|\bper\s+month\b)"
 _PAYMENT = rf"{_NUMBER}(?:\s*(?:тыс\b\.?|к\b))?(?:\s*{_CURRENCY})?"
 _MONTHLY = re.compile(
-    rf"(?<![\d.,])({_PAYMENT})\s*{_MONTH}|{_MONTH}\s*[:–-]?\s*({_PAYMENT})(?!\d)",
+    rf"(?<![\d.,])({_PAYMENT})\.?\s*{_MONTH}|{_MONTH}\s*[:–-]?\s*({_PAYMENT})(?!\d)",
     re.I,
 )
 _BACKGROUND = re.compile(
@@ -327,7 +338,10 @@ def _amount(quote: str) -> int:
 
 def is_monthly_price(offer: dict, price: float) -> bool:
     for source in ("title", "description"):
-        for match in _MONTHLY.finditer(offer.get(source) or ""):
+        text = offer.get(source) or ""
+        if contains(text, rf"\b(?:цена|стоимость|price)\s*{_MONTH}"):
+            return True
+        for match in _MONTHLY.finditer(text):
             # Keep ambiguous headline prices out of comparisons. A separate
             # small payment in the body can coexist with a full asking price.
             if (
@@ -352,7 +366,11 @@ def price_mentions(offer: dict, *, sale_only: bool = False):
                 continue
             if sale_only and (
                 _BACKGROUND.search(before)
-                or re.match(rf"\s*(?:в\s+подарок\b|{_MONTH})", after, re.I)
+                or re.match(
+                    rf"\.?\s*(?:{_CURRENCY}\.?\s*)?(?:в\s+подарок\b|{_MONTH})",
+                    after,
+                    re.I,
+                )
                 or re.search(rf"{_MONTH}\s*[:–-]?\s*$", before, re.I)
             ):
                 continue

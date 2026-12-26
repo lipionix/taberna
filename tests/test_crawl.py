@@ -1,4 +1,5 @@
 import os
+from itertools import pairwise
 from unittest.mock import patch
 
 from taberna import api, source
@@ -53,6 +54,49 @@ class Collection(Case):
         self.assertEqual(len(api.offer(1, 42)["sources"]), 2)
         self.assertIsNone(api.offer(1, 30)["offer"]["price"])
 
+    def test_bad_listing_keeps_neighbors_and_tail(self):
+        rows = [lot(i) for i in range(1, 11)]
+        rows[4]["params"] = [{"value": "missing key"}]
+        pages = {
+            "жедел жад": {
+                "0": {"data": rows, "links": {"next": {"href": "?offset=10"}}},
+                "10": {"data": [lot(11)], "metadata": {"total_elements": 11}},
+            }
+        }
+        self.feed(pages)
+        first = api.sync(1, 1)["run"]
+        assert first is not None
+        self.assertEqual(first["unique"], 9)
+        key = next(iter(first["segments"]))
+        self.assertEqual(first["segments"][key]["skipped_malformed"], 1)
+        run = api.sync(1)["run"]
+        assert run is not None
+        self.assertEqual(run["unique"], 10)
+        self.assertEqual(run["gaps"], [key])
+        self.assertEqual(run["segments"][key]["state"], "unresolved")
+        self.assertEqual(
+            {c["id"] for c in api.results(1)["items"]}, set(range(1, 12)) - {5}
+        )
+        rows[4] = lot(5)
+        self.feed(pages)
+        retry = api.sync(1, mode="retry")["run"]
+        assert retry is not None
+        self.assertEqual(retry["unique"], 11)
+        self.assertEqual(retry["gaps"], [])
+
+    def test_bad_page_stays_atomic(self):
+        bad = dict(lot(1), params=[{"key": "price"}])
+        for page in (
+            {"data": [bad]},
+            {"data": [lot(2), bad], "metadata": {"total_elements": "invalid"}},
+        ):
+            self.feed({"*": {"0": page}})
+            run = api.sync(1, mode="full")["run"]
+            assert run is not None
+            self.assertEqual(run["unique"], 0)
+            self.assertTrue(run["error"])
+            self.assertNotIn("skipped_malformed", next(iter(run["segments"].values())))
+
     def test_no_progress(self):
         self.feed(
             {"*": {"0": {"data": [lot(2)], "links": {"next": {"href": "?offset=0"}}}}}
@@ -89,6 +133,11 @@ class Collection(Case):
         self.assertEqual(r["unique"], 3)
         self.assertTrue(r["gaps"])
         self.assertFalse(r["todo"])
+
+        with patch("taberna.crawl.fetch") as fetch:
+            retried = api.sync(1, mode="retry")["run"]
+            fetch.assert_not_called()
+        self.assertEqual(retried, r)
 
     def test_history(self):
         api.sync(1)
@@ -192,7 +241,32 @@ class Collection(Case):
         from taberna import crawl
 
         initial = crawl.split({"query": "x", "owner_type": "private", "photos": 1})
-        self.assertEqual(len(initial), 5)
+        boundaries = [
+            0,
+            50000,
+            150000,
+            400000,
+            1000000,
+            3000000,
+            10000000,
+            2_147_483_647,
+        ]
+        self.assertEqual(
+            [
+                (f["filter_float_price:from"], f["filter_float_price:to"])
+                for f in initial
+            ],
+            list(pairwise(boundaries)),
+        )
+        self.assertEqual(
+            [
+                (f["filter_float_price:from"], f["filter_float_price:to"])
+                for f in crawl.split(initial[4])
+            ],
+            [(1000000, 2000000), (2000000, 3000000)],
+        )
+        self.assertFalse(crawl.split(initial[5], allow_bisect=False))
+        self.assertFalse(crawl.split(initial[-1]))
         narrowed = crawl.split(initial[1])
         self.assertEqual(
             [

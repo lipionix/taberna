@@ -18,6 +18,34 @@ class Selection(Case):
         api.sync(plan["id"])
         return plan["id"]
 
+    def test_city_name_and_manual_location_review(self):
+        local, unknown, remote = lot(1), lot(2), lot(3, city=2)
+        del local["location"]["city"]["id"]
+        del unknown["location"]
+        remote["location"]["city"]["name"] = "Алматы"
+        self.search([local, unknown, remote])
+        self.assertEqual(
+            [c["id"] for c in api.results(1, group="unpriced")["items"]], [1]
+        )
+        for i, expected in [(2, "match"), (3, "exclude")]:
+            analysis = api.offer(1, i)["offer"]["analysis"]
+            self.assertEqual(analysis["decision"], "exclude")
+            analysis.update(decision="match", reason="Ручная проверка")
+            api.review(1, i, 1, 1, **analysis)
+            self.assertEqual(api.offer(1, i)["offer"]["analysis"]["decision"], expected)
+        reviewed = api.results(1, group="check")["items"][0]
+        self.assertEqual(
+            (reviewed["id"], reviewed["decision"], reviewed["reason"]),
+            (2, "match", "Ручная проверка"),
+        )
+        a = {"decision": "match"}
+        market.apply_location(
+            a,
+            {"city_id": None, "city": "Almaty"},
+            {"mode": "personal", "other_cities": False},
+        )
+        self.assertEqual(a["decision"], "match")
+
     def test_difference_snapshot_and_scope(self):
         self.search([lot(1), lot(2), lot(3), lot(9)])
         self.search([lot(1), lot(2), lot(3), lot(4), lot(5)])
@@ -100,6 +128,7 @@ class Selection(Case):
             ("Есть Kaspi рассрочка 29 166 тг в месяц", "match"),
             ("Айына 29 000 тг бөліп төлеу", "match"),
             ("Цена 281 тыс", "match"),
+            ("29 тыс тг. в месяц", "match"),
             ("Покупал за 450 000 тг, отдам за 230 тыс, торг", "check"),
             (
                 "За всё время был в чехле. Покупал за 1 200 000 тг, заряжается за 1 час.",
@@ -247,6 +276,43 @@ class FieldEdgeCasesTest(unittest.TestCase):
 
         self.assertEqual(normalize("İphone 14"), "iphone 14")
         self.assertEqual(normalize("іphone 14"), "iphone 14")
+
+    def test_uncertain_model_and_description_mismatch(self):
+        for item in [
+            dict(title="Sony A7 4 (ILCE-7M4)"),
+            dict(title="Sony ILCE-7M4"),
+            dict(title="Камера", description="X123"),
+        ]:
+            self.assertEqual(
+                market.assess(item, {"goal": "Sony A7 IV"})["decision"], "check"
+            )
+        plan = {
+            "goal": "X10",
+            "rules": {
+                "extract": [{"key": "code", "pattern": r"\bX\d+\b"}],
+                "compare_keys": ["code"],
+            },
+        }
+        for item, expected in [
+            (dict(title="X20"), "exclude"),
+            (dict(title="Device", params={"code": "X20"}), "exclude"),
+            (dict(title="Device", description="X20"), "check"),
+        ]:
+            self.assertEqual(market.assess(item, plan)["decision"], expected)
+
+    def test_exchange_with_sale_clues(self):
+        for text in ("Продам за 250 000 тг или обмен", "250 тыс", "Продам или обменяю"):
+            item = dict(
+                title="Товар",
+                price_type="exchange",
+                description=text,
+                currency="KZT",
+                price=250000,
+            )
+            self.assertEqual(
+                market.assess(item, {"goal": "Товар"})["decision"], "check"
+            )
+            self.assertIsNone(market.market_price(item))
 
     def test_exchange_excluded_in_assess(self):
         from taberna.market import assess

@@ -7,12 +7,13 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .db import dump, emit, lock, one, plan_row
-from .ingest import save
+from .ingest import MalformedListing, save
 from .source import Limited, MalformedResponse, fetch
 
 PAGE_LIMIT = 50
 MAX_OFFSET = 1000
 MAX_SEGMENT_FAILURES = 3
+PRICE_RANGE_GAP = "exchange or missing prices outside ranges"
 
 
 def _scopes(config):
@@ -57,7 +58,9 @@ def split(filters, allow_bisect=True):
                 (50000, 150000),
                 (150000, 400000),
                 (400000, 1000000),
-                (1000000, 2_147_483_647),
+                (1_000_000, 3_000_000),
+                (3_000_000, 10_000_000),
+                (10_000_000, 2_147_483_647),
             ]
         ]
     start, end = filters[lo], filters[hi]
@@ -201,14 +204,32 @@ def task_from_segment(key: str, seg: dict) -> dict | None:
     }
 
 
+def _save_rows(db, p, run_id, key, rows, now) -> int:
+    skipped = 0
+    for index, raw in enumerate(rows):
+        try:
+            save(db, p, raw, run_id, key, now)
+        except MalformedListing:
+            # normalize() failed before any writes. Conflicting copies of an ID
+            # on one page must roll back together to preserve its known version.
+            if any(
+                j != index and isinstance(row, dict) and row.get("id") == raw["id"]
+                for j, row in enumerate(rows)
+            ):
+                raise
+            skipped += 1
+    if rows and skipped == len(rows):
+        raise MalformedResponse("No valid listings")
+    return skipped
+
+
 def advance(db, p, r, t, page, seg, now):
     f = t["filters"]
     key = urlencode(f)
     rows = page.get("data")
     if not isinstance(rows, list):
         raise MalformedResponse("Malformed results")
-    for raw in rows:
-        save(db, p, raw, r["id"], key, now)
+    skipped = _save_rows(db, p, r["id"], key, rows, now)
     count = db.execute(
         "select count(*) from hits where run=? and segment=?", (r["id"], key)
     ).fetchone()[0]
@@ -236,10 +257,23 @@ def advance(db, p, r, t, page, seg, now):
             raise MalformedResponse("Invalid next link") from exc
     else:
         next_offset = offset + step
+    if skipped:
+        seg["skipped_malformed"] = seg.get("skipped_malformed", 0) + skipped
+        seg.setdefault("malformed_offset", offset)
     t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
     t["pages"] += 1
     seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
-    if not link and (
+    if (
+        not link
+        and seg.get("skipped_malformed")
+        and (not rows or (seg["reported"] and next_offset >= seg["reported"]))
+    ):
+        seg.update(
+            state="unresolved",
+            reason="malformed listings",
+            offset=seg["malformed_offset"],
+        )
+    elif not link and (
         (not rows and count >= seg["reported"])
         or (seg["reported"] > 0 and count >= seg["reported"])
     ):
@@ -255,10 +289,12 @@ def advance(db, p, r, t, page, seg, now):
             offset=offset,
             reason="offset limit" if next_offset > MAX_OFFSET else "no progress",
         )
-        if children and "filter_float_price:from" in children[0]:
-            seg.update(
-                state="unresolved", reason="exchange or missing prices outside ranges"
-            )
+        if (
+            children
+            and "filter_float_price:from" not in f
+            and "filter_float_price:from" in children[0]
+        ):
+            seg.update(state="unresolved", reason=PRICE_RANGE_GAP)
         r["todo"].extend(map(task, children))
     else:
         t["offset"] = next_offset
@@ -295,6 +331,7 @@ def _select_run(
             job
             for key, seg in previous["segments"].items()
             if seg.get("state") == "unresolved"
+            and seg.get("reason") != PRICE_RANGE_GAP
             and (job := task_from_segment(key, seg)) is not None
         ]
         if not retry_tasks:

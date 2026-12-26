@@ -223,6 +223,9 @@ class QuoteTests(unittest.TestCase):
             (29000, "Рассрочка 29 тыс тг/мес", None),
             (29000, "Айына 29 000 тг", None),
             (29000, "29000 per month", None),
+            (29000, "29 000 тг. в месяц", None),
+            (29000, "Цена в месяц", None),
+            (29000, "29 000 тг/месяц", None),
             (350000, "Аренда 29 166 тг в месяц", None),
             (350000, "175 000 тг в месяц", None),
         ]:
@@ -294,6 +297,30 @@ class QuoteTests(unittest.TestCase):
                 r = assess(offer(1, title=title, description=desc), plan)
                 self.assertEqual(r["facts"].get("model"), expected, r)
                 self.assertEqual(r["conflict"], conflict, r)
+
+    def test_generic_model_prefers_title_only_for_description_noise(self):
+        plan = {"goal": "Sony A7 IV"}
+        for title, description in [
+            ("Sony A7 IV", "В комплекте батарея NP-FZ100, 5G WiFi, перешёл с M1"),
+            ("Sony A7 IV 5G 1000VA 5600MT 3000RPM 3D 24H 1000LM 40Wh 5nm 4mW 2kW", ""),
+        ]:
+            result = assess(dict(title=title, description=description), plan)
+            self.assertEqual(result["facts"]["model"], "A7 IV")
+            self.assertFalse(result["conflict"])
+        for item in [
+            dict(title="A7 IV или B8"),
+            dict(title="A7 IV", params={"code": "B8"}),
+        ]:
+            self.assertTrue(assess(item, plan)["conflict"])
+        custom = {
+            "extract": [{"key": "model", "pattern": r"\b([AB]\d)\b"}],
+            "compare_keys": ["model"],
+        }
+        self.assertTrue(
+            assess(dict(title="A7", description="B8"), dict(plan, rules=custom))[
+                "conflict"
+            ]
+        )
 
     def test_rules_ignore_unrelated_model_conflicts_and_unit_tokens(self):
         rules = {

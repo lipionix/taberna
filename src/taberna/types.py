@@ -22,6 +22,8 @@ class SegmentState(TypedDict, total=False):
     reported: int | None
     state: str
     reason: str
+    skipped_malformed: int
+    malformed_offset: int
     failures: int
     offset: int | None
 

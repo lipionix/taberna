@@ -140,8 +140,11 @@ def _classify(item: dict, comparison: dict, config: dict) -> tuple[str, dict]:
     if analysis["decision"] != "match":
         return analysis["decision"], analysis
     discount = comparison["discount_pct"]
-    if item["city_id"] == market.ALMATY_CITY_ID:
+    if market.is_almaty_offer(item):
         return ("unpriced" if discount is None else "match"), analysis
+    if item.get("city_id") is None and not (item.get("city") or "").strip():
+        # A manual match is not proof of local or remote delivery costs.
+        return "check", analysis
     costs = (config["shipping"] or 0) + config["costs"]
     if discount and discount > 0 and comparison["median"] - item["price"] > costs:
         return "remote", analysis

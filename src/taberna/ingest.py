@@ -9,6 +9,10 @@ from .market.evidence import listing_sources
 from .source import MalformedResponse
 
 
+class MalformedListing(MalformedResponse):
+    """Isolated listing content error, raised before any writes."""
+
+
 def normalize(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise MalformedResponse("Listing must be an object")
@@ -19,60 +23,74 @@ def normalize(raw: dict) -> dict:
     if type(i) is not int or not 0 < i < 2**63:
         raise MalformedResponse("Invalid ID")
     if not raw.get("status") or not isinstance(raw.get("title"), str):
-        raise MalformedResponse("Missing listing fields")
+        raise MalformedListing("Missing listing fields")
     fields = "id title description url status category created_time offer_type"
     obj: dict = {k: raw.get(k) for k in fields.split()}
     obj.update(title=raw.get("title") or "", description=raw.get("description") or "")
-    city = (raw.get("location") or {}).get("city") or {}
+    location = raw.get("location") or {}
+    if not isinstance(location, dict) or not isinstance(
+        location.get("city") or {}, dict
+    ):
+        raise MalformedResponse("Invalid city")
+    city = location.get("city") or {}
+    user = raw.get("user") or {}
+    photos = raw.get("photos") or []
+    if (
+        not isinstance(user, dict)
+        or not isinstance(photos, list)
+        or not all(isinstance(x, dict) for x in photos)
+    ):
+        raise MalformedListing("Invalid seller or photos")
     obj.update(
         city=city.get("name") or "",
         city_id=city.get("id"),
         location={
-            k: v
-            for k, v in (raw.get("location") or {}).items()
-            if k in ["region", "city", "district"]
+            k: v for k, v in location.items() if k in ["region", "city", "district"]
         },
-        seller_id=(raw.get("user") or {}).get("id"),
+        seller_id=user.get("id"),
         photos=[
-            {k: x.get(k) for k in ("id", "link", "width", "height")}
-            for x in raw.get("photos") or []
+            {k: x.get(k) for k in ("id", "link", "width", "height")} for x in photos
         ],
     )
     for key in ("title", "description", "city", "url", "status", "created_time"):
         if obj[key] is not None and not isinstance(obj[key], str):
-            raise MalformedResponse("Invalid listing field")
+            raise MalformedListing("Invalid listing field")
     if obj["seller_id"] is not None and type(obj["seller_id"]) not in (int, str):
-        raise MalformedResponse("Invalid seller")
+        raise MalformedListing("Invalid seller")
     for key in ("last_refresh_time", "pushup_time"):
         if raw.get(key) is not None and not isinstance(raw[key], str):
             raise MalformedResponse("Invalid listing timestamp")
     if obj["city_id"] is not None and type(obj["city_id"]) is not int:
         raise MalformedResponse("Invalid city")
+    obj.update(_price_fields(raw))
+    return obj
+
+
+def _price_fields(raw: dict) -> dict:
     try:
         params = sorted(raw.get("params") or [], key=lambda x: x["key"])
+        prices = [a["value"] for a in params if a["key"] == "price"]
     except (KeyError, TypeError) as exc:
-        raise MalformedResponse("Invalid params") from exc
-    prices = [a["value"] for a in params if a["key"] == "price"]
+        raise MalformedListing("Invalid params") from exc
     if len(prices) > 1:
-        raise MalformedResponse("Multiple price fields")
+        raise MalformedListing("Multiple price fields")
     price = prices[0] if prices and prices[0] is not None else {}
     if not isinstance(price, dict) or any(
         price.get(k) is not None and not isinstance(price[k], str)
         for k in ("currency", "type")
     ):
-        raise MalformedResponse("Invalid price fields")
+        raise MalformedListing("Invalid price fields")
     amount = price.get("value")
     if amount is not None and (
         type(amount) not in (float, int) or not 0 <= amount < 2**63
     ):
-        raise MalformedResponse("Invalid price")
-    obj.update(
+        raise MalformedListing("Invalid price")
+    return dict(
         params=params,
         price=amount,
         currency=price.get("currency"),
         price_type=price.get("type"),
     )
-    return obj
 
 
 def save(db: Connection, p: int, raw: dict, run: int, source: str, seen: float) -> None:
