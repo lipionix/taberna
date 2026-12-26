@@ -150,6 +150,7 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
             "https://ireland.apollo.olxcdn.com/v1/files/a/image;s=1024x768",
             "https://frankfurt.apollo.olxcdn.com/v1/files/b/image",
             "https://frankfurt.apollo.olxcdn.com:443/v1/files/b-KZ/image;s=1024x768",
+            "HTTPS://FRANKFURT.APOLLO.OLXCDN.COM:443/v1/files/b-KZ/image",
         ):
             with self.subTest(ok=ok):
                 self.assertEqual(source.validate_photo_url(ok), ok)
@@ -173,6 +174,9 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
             "https://user:pass@ireland.apollo.olxcdn.com/v1/files/a/image",
             "https://ireland.apollo.olxcdn.com:8443/v1/files/a/image",
             "https://ireland.apollo.olxcdn.com:80/v1/files/a/image",
+            "https://ireland.apollo.olxcdn.com:0443/v1/files/a/image",
+            "https://user@ireland.apollo.olxcdn.com:443/v1/files/a/image",
+            "https://ireland.apollo.olxcdn.com:/v1/files/a/image",
             "https://ireland.apollo.olxcdn.com/v1/files/a\r\n/image",
             "https://ireland.apollo.olxcdn.com/v1/files/a\x00/image",
             "https://ireland.apollo.olxcdn.com/v1/files/a /image",

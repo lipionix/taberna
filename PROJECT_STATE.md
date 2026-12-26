@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активный план**: [docs/plans/live-qa-fixes.md](docs/plans/live-qa-fixes.md) (P1-1, P1-2, P2-1, P2-2 по итогам живого QA и ревью Gemini Neon Medium).
-- **Последний подтверждённый этап**: `bb44e5e` (исправлен `:443` в `offer_photos`, перепроверено на 3/3 живых `image/webp` с `frankfurt.apollo.olxcdn.com:443`, `make check` OK — 149 passed, 96.4% branch coverage); `39f0d96` (чистка `docs/archive/` ссылок).
-- **Следующий шаг**: реализовать [docs/plans/live-qa-fixes.md](docs/plans/live-qa-fixes.md) целиком (`P1-1` → `P2-2`), обновить доки/CHANGELOG, удалить план, прогнать `make check` и закоммитить.
+- **Активный план**: нет (план `live-qa-fixes.md` выполнен и удалён).
+- **Последний подтверждённый этап**: правки `P1-1`, `P1-2`, `P2-1`, `P2-2` по итогам живого QA и ревью Gemini Neon (Medium); ранее `bb44e5e` (`:443` в `offer_photos`) и `39f0d96` (чистка `docs/archive/` ссылок).
+- **Следующий шаг**: перезапустить `taberna` MCP в IDE перед ручным чатом; при необходимости — независимая выборка пилота или релиз.
 - **Непроверенный скоуп**: независимая выборка пилота и `make smoke-systemd`.

@@ -10,6 +10,12 @@
 - Инструмент `offer_photos` (MCP и CLI) для выборочной загрузки и осмотра фотографий объявлений (`ImageContent` в MCP, метаданные без base64 в CLI) с проверкой HTTPS-доменов `apollo.olxcdn.com`, `Content-Type`, magic bytes (`image/jpeg`, `image/png`, `image/webp`) и лимитов размера, без сохранения бинарников в SQLite.
 - Единый агентный пайплайн для Antigravity и Codex: плейбуки `.agents/skills/` (`plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`), секция эстафеты в `PROJECT_STATE.md`, разделение `docs/plans/` и `docs/archive/`, цели `make setup` и `make mcp-smoke`, расширенный pre-commit хук и автоматические anti-drift проверки документации и реального stdio-протокола MCP.
 
+### Исправлено
+
+- Возвратная форма `«требуется ремонт»` (и её отрицание `«не требуется ремонт»`) теперь корректно распознаётся как сигнал неисправности в универсальных эвристиках `market/evidence.py`.
+- `analysis["reason"]` при противоречиях теперь перечисляет конфликтующие ключи и уникальные значения в пределах 100 символов `queue.brief()`; при заданных `rules` нерелевантные ключи больше не попадают в `question` / `conflict_keys`.
+- Задокументирована маршрутизация иногородних `match`-лотов без подтверждённой экономии в `group="check"` (`WORKFLOWS_GUIDE`, описание `ResultsOut.visible_decisions`) и расширены тесты граничных случаев порта `:443` для `offer_photos`.
+
 ## [0.2.0] - 2026-12-27
 
 ### При обновлении с 0.1.0

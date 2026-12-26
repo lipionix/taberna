@@ -2270,6 +2270,7 @@
             "additionalProperties": {
               "type": "integer"
             },
+            "description": "Pre-classification analysis decision counts (before unpriced and non-Almaty shipping-check routing).",
             "type": "object"
           }
         },

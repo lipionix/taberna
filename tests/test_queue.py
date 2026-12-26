@@ -197,3 +197,21 @@ class ReviewQueue(Case):
             [call.args[1]["query"] for call in fetch.call_args_list],
             ["one", "two", "three", "one"],
         )
+
+    def test_brief_preserves_conflict_reason(self):
+        from taberna.market.queue import brief
+
+        p = api.plan(api.Config(goal="Товар", queries=["товар"]))["id"]
+        item = dict(
+            lot(1, desc="Товар A7III работает, но требуется ремонт и FX30"),
+            title="Товар A7III",
+        )
+        self.feed({"*": {"0": {"data": [item], "metadata": {"total_elements": 1}}}})
+        api.sync(p)
+        card = api.results(p, "pending", compact=False)["items"][0]
+        short = brief(card)
+        self.assertIn("Противоречие:", short["reason"])
+        self.assertIn("condition", short["reason"])
+        self.assertIn("working", short["reason"])
+        self.assertIn("faulty", short["reason"])
+        self.assertLessEqual(len(short["reason"]), 100)

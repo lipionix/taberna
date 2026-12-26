@@ -504,7 +504,12 @@ class ResultsOut(TypedDict):
     unfinished_full: int | None
     remaining: int
     overlap: OverlapInfo | None
-    visible_decisions: dict[str, int]
+    visible_decisions: Annotated[
+        dict[str, int],
+        Field(
+            description="Pre-classification analysis decision counts (before unpriced and non-Almaty shipping-check routing)."
+        ),
+    ]
     pending_reviews: int
     categories_seen: list[CategorySeen]
     total: int

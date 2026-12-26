@@ -746,3 +746,78 @@ class UxSimulationRegressionTest(Case):
                 for w in scen_detail["comparison"]["warnings"]
             )
         )
+
+    def test_requires_repair_reflexive_and_negation(self):
+        plan = {"goal": "Кофеварка", "rules": {"unit_default": "piece"}}
+        faulty = market.assess(
+            {"title": "Кофеварка Kitfort KT-781 требуется ремонт", "description": ""},
+            plan,
+        )
+        self.assertEqual(faulty["decision"], "exclude")
+        self.assertEqual(faulty["facts"].get("condition"), "faulty")
+
+        ok = market.assess(
+            {
+                "title": "Кофеварка Kitfort KT-781",
+                "description": "Отличное состояние, не требуется ремонт",
+            },
+            plan,
+        )
+        self.assertNotEqual(ok["decision"], "exclude")
+        self.assertNotEqual(ok["facts"].get("condition"), "faulty")
+
+        mixed = market.assess(
+            {
+                "title": "Двигатель",
+                "description": "Двигатель работает, требуется ремонт",
+            },
+            plan,
+        )
+        self.assertEqual(mixed["decision"], "check")
+        self.assertTrue(mixed["conflict"])
+        self.assertIn("condition", mixed["reason"])
+        self.assertIn("working", mixed["reason"])
+        self.assertIn("faulty", mixed["reason"])
+
+    def test_conflict_reason_and_relevant_keys(self):
+        plan = {
+            "goal": "Камера",
+            "rules": {
+                "unit_default": "piece",
+                "compare_keys": ["size"],
+                "extract": [
+                    {
+                        "key": "size",
+                        "pattern": r"\b(28mm|50mm)\b",
+                        "group": 1,
+                    }
+                ],
+            },
+        }
+        # Two models conflict (irrelevant under rules) + two sizes conflict (relevant).
+        res = market.assess(
+            {
+                "title": "Камера A7III или FX30",
+                "description": "Объектив 28mm и 50mm",
+            },
+            plan,
+        )
+        self.assertEqual(res["decision"], "check")
+        self.assertTrue(res["conflict"])
+        self.assertIn("size", res["reason"])
+        self.assertIn("28MM", res["reason"])
+        self.assertIn("50MM", res["reason"])
+        self.assertNotIn("model", res["reason"])
+        self.assertNotIn("model", res["question"])
+        self.assertIn("size", res["question"])
+
+        # Irrelevant-only conflict should not trigger conflict at all under rules.
+        only_irrelevant = market.assess(
+            {
+                "title": "Камера A7III или FX30",
+                "description": "Объектив 28mm",
+            },
+            plan,
+        )
+        self.assertFalse(only_irrelevant["conflict"])
+        self.assertNotEqual(only_irrelevant["decision"], "check")

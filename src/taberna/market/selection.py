@@ -200,6 +200,21 @@ def _intent(offer: dict, title: str, text: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _conflict_reason(conflict_keys: list[str], evidence: dict) -> str:
+    if not conflict_keys:
+        return "Характеристики в объявлении противоречат друг другу"
+    parts = []
+    for k in conflict_keys[:3]:
+        vals = list(dict.fromkeys(str(e["value"]) for e in evidence.get(k, [])))
+        shown = " / ".join(vals[:3])
+        if len(vals) > 3:
+            shown += "…"
+        parts.append(f"{k} ({shown})" if shown else k)
+    suffix = "…" if len(conflict_keys) > 3 else ""
+    reason = f"Противоречие: {', '.join(parts)}{suffix}"
+    return reason if len(reason) <= 100 else reason[:99] + "…"
+
+
 def _check_rules(
     offer: dict,
     sources: list[tuple[str, str]],
@@ -208,6 +223,7 @@ def _check_rules(
     facts: dict,
     evidence: dict,
     conflict: bool,
+    conflict_keys: list[str],
 ) -> tuple[str, str, str] | None:
     if not text.strip():
         return ("check", "Нет текста для проверки", "Что именно продаётся?")
@@ -246,8 +262,8 @@ def _check_rules(
     if conflict:
         return (
             "check",
-            "Характеристики в объявлении противоречат друг другу",
-            _question(k for k in evidence if facts.get(k) is None),
+            _conflict_reason(conflict_keys, evidence),
+            _question(conflict_keys),
         )
     if rules:
         return _check_require_rules(cat_id, pmap, text, rules)
@@ -374,6 +390,7 @@ def assess(offer: dict, plan: dict) -> dict:
     sources = listing_sources(offer)
     text = " ".join(t for _, t in sources)
     facts, evidence, conflict = extract(sources, rules)
+    relevant: set[str] | None = None
     if rules is not None:
         relevant = (
             set(rules.get("compare_keys") or ())
@@ -385,12 +402,25 @@ def assess(offer: dict, plan: dict) -> dict:
             for k, entries in evidence.items()
             if k in relevant
         )
+    conflict_keys = (
+        [
+            k
+            for k, entries in evidence.items()
+            if facts.get(k) is None
+            and (relevant is None or k in relevant)
+            and len(dict.fromkeys(e["value"] for e in entries)) > 1
+        ]
+        if conflict
+        else []
+    )
     if facts.get("condition") == "working" and contains(
         text,
         r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*\b(?!\s+не\s+(?:отда|прода)\w*)|предположительно|вроде|не\s+знаю[,\s]+(?:работа|исправ|жив|включа|состояни)\w*|не\s+уверен\w*|untested|работает\s+только(?!\s+от\s+сети\b)|работа\w*\s+(?:через\s+раз|с\s+перебо\w*|с\s+нюанс\w*|нестабильн\w*)|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b|\bрабоч\w*\s*\?",
     ):
         facts["condition"] = "unknown"
-    early = _check_rules(offer, sources, text, rules, facts, evidence, conflict)
+    early = _check_rules(
+        offer, sources, text, rules, facts, evidence, conflict, conflict_keys
+    )
     decision, reason, question = (
         early
         if early is not None
