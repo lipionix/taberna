@@ -108,6 +108,11 @@ def _resale_metrics(result: dict, target_price: float, plan: dict) -> None:
     }
 
 
+def _category_id(offer: dict) -> int | None:
+    cat = offer.get("category")
+    return cat.get("id") if isinstance(cat, dict) else None
+
+
 def _collect_examples(
     target: dict,
     pool: Iterable[dict],
@@ -116,12 +121,14 @@ def _collect_examples(
     facts: dict,
     kind: str,
     comparable: set[str],
+    target_cat: int | None,
     now: int,
-) -> tuple[list[_Example], int]:
+) -> tuple[list[_Example], int, bool]:
     examples: list[_Example] = []
     sellers: dict[object, _Example] = {}
     seen_ids = set()
     target_id = target.get("id")
+    has_unknown_cond = False
     for offer in pool:
         offer_id = offer.get("id")
         if (
@@ -133,6 +140,8 @@ def _collect_examples(
             or offer.get("pending_detail")
             or not is_almaty_offer(offer)
         ):
+            continue
+        if target_cat is not None and _category_id(offer) != target_cat:
             continue
         seen_ids.add(offer_id)
         if offer.get("status") in UNAVAILABLE:
@@ -159,6 +168,8 @@ def _collect_examples(
         seller = offer.get("seller_id")
         if seller is not None and seller == target.get("seller_id"):
             continue
+        if other_facts.get("condition") in (None, "unknown", ""):
+            has_unknown_cond = True
         example: _Example = {
             "id": offer_id,
             "url": offer.get("url"),
@@ -171,7 +182,7 @@ def _collect_examples(
             sellers[seller] = example
     examples.extend(sellers.values())
     examples.sort(key=lambda e: (e["price"], str(e["id"])))
-    return examples, len(sellers)
+    return examples, len(sellers), has_unknown_cond
 
 
 def _target_rejection(
@@ -205,7 +216,13 @@ def _target_rejection(
     return None
 
 
-def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
+def quote(
+    target: dict,
+    pool: Iterable[dict],
+    plan: dict,
+    *,
+    allow_unverified_scenario: bool = False,
+) -> dict:
     """Compare observed full asking prices. Missing facts never become exact matches.
 
     `bargain` is a hypothetical percentage reduction in purchase price. Shipping
@@ -234,27 +251,50 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     facts = analysis["facts"]
     kind = facts.get("kind", "generic")
     required = compare_keys(plan)
-    # Compare all known material characteristics, including condition and price_unit.
-    comparable = set(required) | {"condition", "price_unit"}
-    result["criteria"] = ", ".join(sorted(comparable))
+    rules = plan.get("rules") or {}
+    compare_condition = bool(rules.get("require_working")) or "condition" in required
+    # Compare all known material characteristics; isolate condition only when required.
+    comparable = (
+        set(required) | {"price_unit"} | ({"condition"} if compare_condition else set())
+    )
+    target_cat = _category_id(target) if rules.get("compare_same_category") else None
+    criteria_parts = sorted(comparable) + (
+        ["category_id"] if target_cat is not None else []
+    )
+    result["criteria"] = ", ".join(criteria_parts)
     rejection = _target_rejection(target, analysis, facts, required, plan, now)
+    target_price = market_price(target)
     if rejection:
         result["reason"] = rejection
+        if (
+            allow_unverified_scenario
+            and plan.get("mode") == "resale"
+            and analysis.get("decision") != "exclude"
+            and not analysis.get("conflict")
+            and target.get("duplicate_of") is None
+            and target_price is not None
+            and target.get("status") not in UNAVAILABLE
+            and not target.get("pending_detail")
+            and is_almaty_offer(target)
+        ):
+            _resale_metrics(result, target_price, plan)
+            result["warnings"].append(
+                "Сценарий рассчитан для неподтверждённого лота; проверьте цену и характеристики"
+            )
         return result
-    target_price = market_price(target)
     if target_price is None:
         result["reason"] = "Неизвестна полная положительная цена в KZT"
         return result
 
     if plan.get("mode") == "resale":
         _resale_metrics(result, target_price, plan)
-    if facts.get("condition") in (None, "unknown", ""):
+    examples, known_sellers, peer_unknown_cond = _collect_examples(
+        target, pool, plan, analysis, facts, kind, comparable, target_cat, now
+    )
+    if facts.get("condition") in (None, "unknown", "") or peer_unknown_cond:
         result["warnings"].append(
             "Состояние не подтверждено, сопоставимость ограничена"
         )
-    examples, known_sellers = _collect_examples(
-        target, pool, plan, analysis, facts, kind, comparable, now
-    )
     if len(examples) > known_sellers:
         result["warnings"].append(
             "Не у всех аналогов известен продавец, независимость не подтверждена"
@@ -268,13 +308,13 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
     midpoint = median(prices)
     result["median"] = midpoint
     result["range"] = [prices[0], prices[-1]]
+    if len(prices) >= 2 and prices[-1] / prices[0] >= 2:
+        result["warnings"].append("Большой разброс цен аналогов")
     if len(prices) < 3:
         result["reason"] = "Меньше трёх аналогов, процент скидки не рассчитан"
     else:
         result["discount_pct"] = round((midpoint - target_price) / midpoint * 100, 2)
         result["reason"] = "Сравнение с медианой цен предложений"
-        if prices[-1] / prices[0] >= 2:
-            result["warnings"].append("Большой разброс цен аналогов")
         if not is_almaty_offer(target):
             result["shipping_limit"] = round(midpoint - target_price, 2)
             shipping = plan.get("shipping")

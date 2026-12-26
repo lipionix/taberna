@@ -16,18 +16,21 @@ MAX_SEGMENT_FAILURES = 3
 
 
 def _scopes(config):
-    for city in [1, None] if config["other_cities"] else [1]:
-        base = {"city_id": city} if city else {}
-        ranked = config.get("ranked", [])
-        for i in range(
-            max(len(config["queries"]), len(config["categories"]), len(ranked))
-        ):
-            if i < len(config["queries"]):
+    cities = [1, None] if config["other_cities"] else [1]
+    ranked = config.get("ranked", [])
+    for i in range(max(len(config["queries"]), len(config["categories"]), len(ranked))):
+        if i < len(config["queries"]):
+            for city in cities:
+                base = {"city_id": city} if city else {}
                 yield dict(base, query=config["queries"][i])
-            if i < len(ranked):
-                filters = {k: v for k, v in ranked[i].items() if v is not None}
+        if i < len(ranked):
+            filters = {k: v for k, v in ranked[i].items() if v is not None}
+            for city in cities:
+                base = {"city_id": city} if city else {}
                 yield dict(base, **filters, sort_by="relevance:desc")
-            if i < len(config["categories"]):
+        if i < len(config["categories"]):
+            for city in cities:
+                base = {"city_id": city} if city else {}
                 yield dict(base, category_id=config["categories"][i])
 
 

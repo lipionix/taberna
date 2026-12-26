@@ -79,7 +79,17 @@ class Acceptance(Case):
             )
             piece = await call("offer", offer_id=820, scenario=scenario)
             self.assertEqual(piece["offer"]["analysis"]["decision"], "check")
-            self.assertIsNone(piece["comparison"]["profit"])
+            self.assertEqual(piece["comparison"]["count"], 0)
+            self.assertEqual(piece["comparison"]["profit"], 7500.0)
+            self.assertTrue(
+                any(
+                    "неподтверждённого лота" in w
+                    for w in piece["comparison"]["warnings"]
+                )
+            )
+            self.assertIsNone(
+                (await call("offer", offer_id=820))["comparison"]["profit"]
+            )
             case = (await call("offer", offer_id=814, scenario=scenario))["comparison"]
             self.assertEqual((case["profit"], case["max_purchase"]), (1500, 14000))
             self.assertIsNone(

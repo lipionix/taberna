@@ -38,7 +38,9 @@ def contains(text: str, pattern: str) -> bool:
     return re.search(pattern, text, re.I) is not None
 
 
-_NEGATIVE_PARAM_VALUES = frozenset({"нет", "no", "жоқ", "жок", "false", "0"})
+_POSITIVE_PARAM_VALUES = frozenset(
+    {"да", "da", "yes", "иә", "ия", "true", "1", "есть", "бар"}
+)
 
 
 def listing_sources(offer: dict) -> list[tuple[str, str]]:
@@ -72,16 +74,13 @@ def listing_sources(offer: dict) -> list[tuple[str, str]]:
                 value = " ".join(parts)
             if isinstance(value, (str, int, float)):
                 norm_val = normalize(str(value)).strip()
+                tokens = norm_val.split()
                 if (
                     isinstance(name, str)
                     and name.strip()
                     and norm_val
-                    and norm_val not in _NEGATIVE_PARAM_VALUES
-                    and not any(
-                        token in _NEGATIVE_PARAM_VALUES
-                        for token in norm_val.split()
-                        if len(norm_val.split()) <= 2
-                    )
+                    and len(tokens) <= 2
+                    and all(token in _POSITIVE_PARAM_VALUES for token in tokens)
                 ):
                     result.append((f"params.{key}", f"{normalize(name)}: {norm_val}"))
                 else:
@@ -167,14 +166,35 @@ def _extract_universal_fields(text: str) -> list[tuple[str, object, str]]:
 _short_universal = lru_cache(maxsize=2048)(_extract_universal_fields)
 
 
+def _scope_matches(scope: str, source: str) -> bool:
+    if scope == "title":
+        return source == "title"
+    if scope == "params":
+        return source.startswith("params.")
+    if scope == "title_params":
+        return source == "title" or source.startswith("params.")
+    return True
+
+
 def _apply_extract_rules(
-    source: str, text: str, rules: list[dict], evidence: dict[str, list]
+    source: str,
+    text: str,
+    rules: list[dict],
+    evidence: dict[str, list],
+    title_matched: set[str],
 ) -> None:
     for rule in rules:
+        scope = rule.get("scope") or "all"
         key = rule["key"]
+        if scope == "title_first" and source != "title" and key in title_matched:
+            continue
+        if not _scope_matches(scope, source):
+            continue
         pattern = rule["pattern"]
         const_val = rule.get("value")
+        matched = False
         for m in re.finditer(pattern, text, re.I):
+            matched = True
             if const_val is not None:
                 value: object = const_val
             else:
@@ -183,12 +203,15 @@ def _apply_extract_rules(
             item = {"source": source, "value": value, "quote": m.group()}
             if item not in evidence.setdefault(key, []):
                 evidence[key].append(item)
+        if matched and source == "title":
+            title_matched.add(key)
 
 
 def extract(
     sources: list[tuple[str, str]], rules: dict | None = None
 ) -> tuple[dict, dict, bool]:
     evidence: dict[str, list] = {}
+    title_matched: set[str] = set()
     extract_rules = (rules or {}).get("extract") or []
     compare_keys = set((rules or {}).get("compare_keys") or ())
     has_custom_model = any(r["key"] == "model" for r in extract_rules)
@@ -202,7 +225,7 @@ def extract(
             if item not in evidence.setdefault(key, []):
                 evidence[key].append(item)
         if extract_rules:
-            _apply_extract_rules(source, text, extract_rules, evidence)
+            _apply_extract_rules(source, text, extract_rules, evidence, title_matched)
     # Suppress clothing waist/length size pairs (e.g. W30/L32, W38/32L),
     # bare model prefixes (e.g. "A7" vs "A7 IV"), and strict prefix/suffix
     # substrings of length >= 4 (e.g. "5000U" vs "GW5000U").

@@ -9,13 +9,19 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 - `exclude_title`: list of case-insensitive regexes (max 50, <=200 chars each) excluding listings by title.
 - `exclude_text`: list of case-insensitive regexes (max 50) excluding listings by full text (title + description + params).
 - `require_text`: list of regexes (max 30) that must **all** match the listing text.
+- `flag_text`: list of soft risk regexes (max 30); matching listings are held in `check` instead of excluded.
+- `require_categories`: list of OLX category IDs; listings outside them are held in `check` (never silently excluded).
+- `exclude_categories`: list of OLX category IDs to exclude explicitly.
+- `require_params` / `exclude_params`: dicts mapping OLX param key to regex lists (`require_params` holds missing/non-matching listings in `check`; `exclude_params` excludes matching listings).
 - `require_working`: boolean (`false` default). If `true`, listings need explicit working-condition wording before matching.
 - `extract`: list of `ExtractRule` objects (max 30):
   - `key`: fact name stored in `analysis.facts` and `analysis.evidence`.
   - `pattern`: case-insensitive regex. If `value` is omitted, capture group 1 (or the full match) is stored uppercased.
   - `value`: optional fixed scalar (`str | int | float | bool | null`) overriding the capture group.
   - `required`: if `true`, listings missing this fact are held in `check`.
+  - `scope`: optional source scope (`"all"` default, `"title"`, `"params"`, `"title_params"`, or `"title_first"`). Use `"title"` or `"title_first"` for model/type keys so comparison mentions in descriptions do not trigger conflicts.
 - `compare_keys`: list of fact keys (max 20) used alongside `unit` to group comparable price peers.
+- `compare_same_category`: boolean (`false` default). If `true`, price comparison peers must share the same OLX `category_id` (prevents e.g. components from being priced against full PCs or laptops).
 - `unit_default`: fallback selling unit (`unknown`, `piece`, `kit`, `pair`, `body`).
 - `require_unit`: optional required unit (`piece`, `kit`, `pair`, `body`); mismatched units are held or excluded.
 
@@ -33,6 +39,8 @@ Taberna's core is category-agnostic. Pass optional declarative `rules` inside `p
 - **Duplicate Latin and Cyrillic variants**: include both scripts in negative lookaheads and `extract` patterns (e.g. `pro|про`, `max|макс`, `plus|плюс`).
 - **Exclude accessory phrasing via `exclude_title`**: target phrases like `for <product>` (`для <товара>`), cases, bags, or spare parts so accessories do not match the main device keyword.
 - **Capture all values of a spec to catch mismatches**: extract every numeric value of a key (not only target values) so discrepancies between `params` and description surface as conflicts.
+- **Scope model rules to `title` / `title_first`**: descriptions frequently mention other models for comparison or trade (*"analog of X"*, *"trade for Y"*, *"tested on Z"*). Without `scope: "title"` or `"title_first"`, those mentions cause false conflicts or steal the model field.
+- **Separate mixed categories via `require_params` / `require_categories`**: OLX often groups distinct product types under one category ID. Use `require_params` (e.g. subcategory) or `require_categories` to hold unrelated items in `check` without dropping miscategorized listings from discovery.
 
 ## Generic example
 
@@ -85,10 +93,10 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 
 ## 1. Initial discovery
 1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
-2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`todo`, `gaps`, `coverage.unresolved`, `categories_seen`).
+2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`run.todo`, `run.gaps`, `run.coverage.segment_states`, `categories_seen`).
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
 4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`.
-5. Pass `compact=false` to `results` or call `status` for full `coverage` and `gaps`. Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
+5. Pass `compact=false` to `results` for top-level `coverage` and `gaps` (in `status`, they live inside `run`). Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
 
 ## 2. Control plan cross-check
 1. Create a second plan with alternative wording, bare brand/feature queries, and target `categories_seen`.
@@ -97,7 +105,7 @@ WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 
 ## 3. Queue triage
 1. Fetch `results(plan_id=..., group="pending", limit=25)`.
-2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `photos_total`, no URLs).
+2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `analysis`, `comparison`, and `photos_total`, no photo URLs).
 3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ..., "revision": ..., "photos_total": ...}` — `revision` and `photos_total` are top-level in `offer()`, per-item in `offers()`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
 4. Save decisions in batch via `review_batch(plan_id=..., items=[...])`.
 

@@ -119,9 +119,17 @@ def _difference(db: Connection, ids: set[int], other_id: int) -> tuple[set[int],
     )
 
 
-def _comparable_key(analysis: dict, compare_keys: tuple[str, ...]) -> tuple:
+def _category_id(item: Mapping[str, Any]) -> int | None:
+    category = item.get("category")
+    return category.get("id") if isinstance(category, dict) else None
+
+
+def _comparable_key(
+    analysis: dict, compare_keys: tuple[str, ...], category_id: int | None = None
+) -> tuple:
     facts = analysis["facts"]
     return (
+        category_id,
         analysis["unit"],
         tuple(facts.get(k) for k in compare_keys),
     )
@@ -164,11 +172,11 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         for key, entries in analysis.get("evidence", {}).items()
         if item["review_state"] != "current" and analysis["facts"].get(key) is None
     }
-    category = item.get("category")
     return {
         **{k: item[k] for k in fields},
-        "category_id": category.get("id") if isinstance(category, dict) else None,
+        "category_id": _category_id(item),
         "group": label,
+        "decision": analysis["decision"],
         "facts": analysis["facts"],
         "variants": variants,
         "price_mentions": list(islice(market.price_mentions(item), 5)),
@@ -263,11 +271,17 @@ def _cards(
     sort: str = "default",
 ) -> tuple[list[dict], dict[str, int], int]:
     compare_keys = market.compare_keys(config)
+    same_cat = bool((config.get("rules") or {}).get("compare_same_category"))
     peers: dict[tuple, list[dict]] = {}
     for item in rows:
         analysis = item["analysis"]
         if analysis["decision"] == "match" and not item["duplicate_of"]:
-            peers.setdefault(_comparable_key(analysis, compare_keys), []).append(item)
+            peers.setdefault(
+                _comparable_key(
+                    analysis, compare_keys, _category_id(item) if same_cat else None
+                ),
+                [],
+            ).append(item)
 
     target = market.requested_facts(config)
     cards = []
@@ -297,7 +311,16 @@ def _cards(
             continue
         comparison: dict = (
             market.quote(
-                item, peers.get(_comparable_key(analysis, compare_keys), []), config
+                item,
+                peers.get(
+                    _comparable_key(
+                        analysis,
+                        compare_keys,
+                        _category_id(item) if same_cat else None,
+                    ),
+                    [],
+                ),
+                config,
             )
             if decision == "match"
             else dict(_EMPTY_COMPARISON)
@@ -526,8 +549,9 @@ def offer_detail(
 
     photos = x.get("photos") or []
     photos_total = len(photos)
+    x = {**x, "category_id": _category_id(x)}
     if photos_total > OFFER_LIST_LIMIT:
-        x = {**x, "photos": photos[:OFFER_LIST_LIMIT]}
+        x["photos"] = photos[:OFFER_LIST_LIMIT]
 
     end = next(
         (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
@@ -547,6 +571,7 @@ def offer_detail(
                 if item["analysis"]["decision"] == "match"
             ),
             config,
+            allow_unverified_scenario=scenario is not None,
         ),
         same_seller=seller,
         same_seller_total=seller_total,

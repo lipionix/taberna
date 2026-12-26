@@ -329,7 +329,7 @@ def offers(
         Field(description="Include description and params (true by default)."),
     ] = True,
 ) -> OffersOut:
-    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs)."""
+    """Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs)."""
     with connect() as db:
         return catalog.offers_batch(db, plan_id, offer_ids, include_details)
 

@@ -281,6 +281,9 @@ class OfferSummary(TypedDict):
     category: NotRequired[
         Annotated[dict[str, Any] | None, Field(description="OLX category metadata.")]
     ]
+    category_id: NotRequired[
+        Annotated[int | None, Field(description="OLX category ID.")]
+    ]
     seller_id: NotRequired[
         Annotated[int | str | None, Field(description="OLX seller user ID.")]
     ]
@@ -467,6 +470,13 @@ class ExtractRule(BaseModel):
         default=False,
         description="If true, listings without this extracted fact are held in check.",
     )
+    scope: Literal["all", "title", "params", "title_params", "title_first"] = Field(
+        default="all",
+        description=(
+            "Sources scanned for this rule: all (default), title, params, "
+            "title_params, or title_first (fallback to other sources only if title yields no match)."
+        ),
+    )
 
     @field_validator("pattern")
     @classmethod
@@ -512,6 +522,29 @@ class Rules(BaseModel):
         max_length=30,
         description="Regexes that must all match the listing text.",
     )
+    flag_text: list[Pattern] = Field(
+        default_factory=list,
+        max_length=30,
+        description="Soft risk regexes: matching listings are held in check instead of excluded.",
+    )
+    require_categories: list[PositiveInt] = Field(
+        default_factory=list,
+        max_length=20,
+        description="If non-empty, listings outside these OLX category IDs are held in check.",
+    )
+    exclude_categories: list[PositiveInt] = Field(
+        default_factory=list,
+        max_length=20,
+        description="OLX category IDs to exclude explicitly.",
+    )
+    require_params: dict[str, list[Pattern]] = Field(
+        default_factory=dict,
+        description="Map of param key to regexes; missing or non-matching params hold listing in check.",
+    )
+    exclude_params: dict[str, list[Pattern]] = Field(
+        default_factory=dict,
+        description="Map of param key to regexes; matching params exclude the listing.",
+    )
     require_working: bool = Field(
         default=False,
         description="Require explicit working-condition wording before matching.",
@@ -526,6 +559,10 @@ class Rules(BaseModel):
         max_length=20,
         description="Fact keys used (alongside unit) to group comparable price peers.",
     )
+    compare_same_category: bool = Field(
+        default=False,
+        description="If true, price comparison peers must share the same OLX category_id.",
+    )
     unit_default: Unit = Field(
         default="unknown",
         description="Default selling unit when listing text does not specify one.",
@@ -535,12 +572,22 @@ class Rules(BaseModel):
         description="Exclude or hold listings whose detected unit differs.",
     )
 
-    @field_validator("exclude_title", "exclude_text", "require_text")
+    @field_validator("exclude_title", "exclude_text", "require_text", "flag_text")
     @classmethod
     def valid_regex_list(cls, items: list[str]) -> list[str]:
         for pat in items:
             _compile_safe_regex(pat)
         return items
+
+    @field_validator("require_params", "exclude_params")
+    @classmethod
+    def valid_param_regex_map(
+        cls, mapping: dict[str, list[str]]
+    ) -> dict[str, list[str]]:
+        for patterns in mapping.values():
+            for pat in patterns:
+                _compile_safe_regex(pat)
+        return mapping
 
 
 class Config(BaseModel):

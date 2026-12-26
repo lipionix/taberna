@@ -577,6 +577,17 @@
                 ],
                 "description": "OLX category metadata."
               },
+              "category_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX category ID."
+              },
               "city": {
                 "anyOf": [
                   {
@@ -962,7 +973,7 @@
         "open_world": false,
         "read_only": true
       },
-      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs).",
+      "description": "Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs).",
       "input_schema": {
         "properties": {
           "include_details": {
@@ -1215,6 +1226,18 @@
                 "description": "If true, listings without this extracted fact are held in check.",
                 "type": "boolean"
               },
+              "scope": {
+                "default": "all",
+                "description": "Sources scanned for this rule: all (default), title, params, title_params, or title_first (fallback to other sources only if title yields no match).",
+                "enum": [
+                  "all",
+                  "title",
+                  "params",
+                  "title_params",
+                  "title_first"
+                ],
+                "type": "string"
+              },
               "value": {
                 "anyOf": [
                   {
@@ -1306,6 +1329,32 @@
                 "maxItems": 20,
                 "type": "array"
               },
+              "compare_same_category": {
+                "default": false,
+                "description": "If true, price comparison peers must share the same OLX category_id.",
+                "type": "boolean"
+              },
+              "exclude_categories": {
+                "description": "OLX category IDs to exclude explicitly.",
+                "items": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "exclude_params": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Map of param key to regexes; matching params exclude the listing.",
+                "type": "object"
+              },
               "exclude_text": {
                 "description": "Case-insensitive regexes excluding listings by full text.",
                 "items": {
@@ -1333,6 +1382,37 @@
                 },
                 "maxItems": 30,
                 "type": "array"
+              },
+              "flag_text": {
+                "description": "Soft risk regexes: matching listings are held in check instead of excluded.",
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "require_categories": {
+                "description": "If non-empty, listings outside these OLX category IDs are held in check.",
+                "items": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "require_params": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Map of param key to regexes; missing or non-matching params hold listing in check.",
+                "type": "object"
               },
               "require_text": {
                 "description": "Regexes that must all match the listing text.",

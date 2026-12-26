@@ -1,7 +1,10 @@
 import unittest
 
-from taberna import api, market
+from pydantic import ValidationError
+
+from taberna import api, crawl, market
 from taberna.db import connect
+from taberna.market.evidence import extract, listing_sources
 
 from .sample import RAM, RAM_RULES, Case, lot
 
@@ -315,3 +318,258 @@ class FieldEdgeCasesTest(unittest.TestCase):
                     {r["id"]: r["basis"] for r in d13["possible_reposts"]}[14],
                     "identical description, different seller",
                 )
+
+
+class UxSimulationRegressionTest(Case):
+    def test_params_name_only_for_positive_boolean_values(self):
+        item = {
+            "title": "Widget X100",
+            "description": "Bare unit",
+            "params": [
+                {
+                    "key": "sub",
+                    "name": "Типы комплектующих",
+                    "value": {"key": "parts", "label": "Процессоры"},
+                },
+                {
+                    "key": "inst",
+                    "name": "В рассрочку",
+                    "value": {"key": ["da"], "label": "Да"},
+                },
+                {
+                    "key": "flag_no",
+                    "name": "Гарантия",
+                    "value": {"key": "no", "label": "Нет"},
+                },
+            ],
+        }
+        sources = dict(listing_sources(item))
+        self.assertNotIn("комплектующих", sources["params.sub"])
+        self.assertIn("процессоры", sources["params.sub"])
+        self.assertIn("в рассрочку", sources["params.inst"])
+        self.assertNotIn("гарантия", sources["params.flag_no"])
+
+    def test_extract_rule_scope_modes(self):
+        sources = [
+            ("title", "widget m100"),
+            ("description", "analog of m200, trade for m300"),
+            ("params.type", "alpha"),
+        ]
+        # title_first skips description when title matches
+        facts, _, conflict = extract(
+            sources,
+            {
+                "extract": [
+                    {
+                        "key": "model",
+                        "pattern": r"\b(m\d{3})\b",
+                        "scope": "title_first",
+                    },
+                    {"key": "ptype", "pattern": r"\b(alpha)\b", "scope": "params"},
+                    {
+                        "key": "tp",
+                        "pattern": r"\b(m100|alpha)\b",
+                        "value": True,
+                        "scope": "title_params",
+                    },
+                ],
+                "compare_keys": ["model"],
+            },
+        )
+        self.assertFalse(conflict)
+        self.assertEqual(facts["model"], "M100")
+        self.assertEqual(facts["ptype"], "ALPHA")
+
+        # title_first falls back to description when title has no match
+        facts_fb, _, conflict_fb = extract(
+            [("title", "generic item"), ("description", "model m200")],
+            {
+                "extract": [
+                    {
+                        "key": "model",
+                        "pattern": r"\b(m\d{3})\b",
+                        "scope": "title_first",
+                    }
+                ],
+                "compare_keys": ["model"],
+            },
+        )
+        self.assertFalse(conflict_fb)
+        self.assertEqual(facts_fb["model"], "M200")
+
+        # scope="title" ignores description completely
+        facts_t, _, _ = extract(
+            [("title", "generic item"), ("description", "model m200")],
+            {
+                "extract": [
+                    {"key": "model", "pattern": r"\b(m\d{3})\b", "scope": "title"}
+                ],
+                "compare_keys": ["model"],
+            },
+        )
+        self.assertNotIn("model", facts_t)
+
+    def test_scopes_interleaves_almaty_and_kz_when_other_cities(self):
+        cfg = api.Config(
+            goal="Widget",
+            queries=["q1", "q2"],
+            ranked=[{"query": "r1"}],
+            categories=[458],
+            other_cities=True,
+        ).model_dump()
+        got = list(crawl.scopes(cfg))
+        cities = [s.get("city_id") for s in got]
+        self.assertEqual(cities, [1, None, 1, None, 1, None, 1, None])
+
+    def test_pricing_isolates_category_and_merges_condition_when_not_required(self):
+        plan = {
+            "mode": "personal",
+            "rules": {
+                "compare_keys": ["code"],
+                "extract": [
+                    {"key": "code", "pattern": r"\b(w100)\b", "scope": "title"}
+                ],
+                "unit_default": "piece",
+                "require_working": False,
+                "compare_same_category": True,
+            },
+        }
+        target = {
+            "id": 1,
+            "title": "W100 item",
+            "description": "works well",
+            "price": 100000,
+            "currency": "KZT",
+            "city_id": 1,
+            "city": "Almaty",
+            "seller_id": 10,
+            "category": {"id": 458},
+            "status": "active",
+        }
+        same_cat_unknown = {
+            **target,
+            "id": 2,
+            "description": "clean box",
+            "price": 120000,
+            "seller_id": 11,
+        }
+        other_cat_huge = {
+            **target,
+            "id": 3,
+            "price": 1_000_000,
+            "seller_id": 12,
+            "category": {"id": 78},
+        }
+        same_cat_high = {
+            **target,
+            "id": 4,
+            "description": "clean box",
+            "price": 300000,
+            "seller_id": 13,
+        }
+        res = market.quote(
+            target, [same_cat_unknown, other_cat_huge, same_cat_high], plan
+        )
+        self.assertEqual([e["id"] for e in res["examples"]], [2, 4])
+        self.assertIn("category_id", res["criteria"])
+        self.assertIn("Большой разброс цен аналогов", res["warnings"])
+        self.assertIn(
+            "Состояние не подтверждено, сопоставимость ограничена", res["warnings"]
+        )
+
+    def test_rules_categories_params_and_flag_text(self):
+        with self.assertRaises(ValidationError):
+            api.Rules(require_params={"sub": ["(a+)+"]})
+
+        rules = {
+            "unit_default": "piece",
+            "exclude_categories": [999],
+            "require_categories": [458],
+            "exclude_params": {"kind": [r"\bspare\b"]},
+            "require_params": {"sub": [r"\bcore\b"]},
+            "flag_text": [r"\bserviced\b"],
+        }
+        plan = {"goal": "Widget", "mode": "personal", "rules": rules}
+
+        def _base(**kw):
+            d = {
+                "title": "Widget",
+                "description": "Great item",
+                "category": {"id": 458},
+                "params": [{"key": "sub", "value": "core"}],
+                "city_id": 1,
+                "city": "Almaty",
+            }
+            d.update(kw)
+            return d
+
+        self.assertEqual(
+            market.assess(_base(category={"id": 999}), plan)["decision"], "exclude"
+        )
+        self.assertEqual(
+            market.assess(_base(category={"id": 78}), plan)["decision"], "check"
+        )
+        self.assertEqual(
+            market.assess(
+                _base(
+                    params=[
+                        {"key": "sub", "value": "core"},
+                        {"key": "kind", "value": "spare"},
+                    ]
+                ),
+                plan,
+            )["decision"],
+            "exclude",
+        )
+        self.assertEqual(
+            market.assess(_base(params=[{"key": "sub", "value": "other"}]), plan)[
+                "decision"
+            ],
+            "check",
+        )
+        flagged = market.assess(_base(description="recently serviced"), plan)
+        self.assertEqual(flagged["decision"], "check")
+        self.assertIn("Отмечено правилом проверки", flagged["reason"])
+        self.assertEqual(market.assess(_base(), plan)["decision"], "match")
+
+    def test_unverified_scenario_and_output_symmetry(self):
+        plan = api.plan(
+            api.Config(
+                goal="Widget",
+                queries=["w"],
+                mode="resale",
+                rules={
+                    "unit_default": "piece",
+                    "flag_text": [r"\bbulk\b"],
+                },
+            )
+        )
+        raw_lot = lot(50, price=100000, desc="Available in bulk")
+        raw_lot.update(title="Widget X", category={"id": 458})
+        self.feed({"w": {"0": {"data": [raw_lot]}}})
+        api.sync(plan["id"])
+        res = api.results(plan["id"])
+        self.assertEqual(res["items"][0]["decision"], "check")
+
+        default_detail = api.offer(plan["id"], 50)
+        self.assertEqual(default_detail["offer"]["category_id"], 458)
+        self.assertIsNone(default_detail["comparison"]["break_even_resale"])
+
+        scen_detail = api.offer(
+            plan["id"],
+            50,
+            scenario=api.ResaleScenario(
+                resale_price=140000,
+                resale_basis="Manual estimate",
+                costs=5000,
+                shipping=0,
+            ),
+        )
+        self.assertEqual(scen_detail["comparison"]["break_even_resale"], 105000)
+        self.assertEqual(scen_detail["comparison"]["profit"], 35000)
+        self.assertTrue(
+            any(
+                "неподтверждённого лота" in w
+                for w in scen_detail["comparison"]["warnings"]
+            )
+        )

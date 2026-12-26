@@ -12,7 +12,7 @@
 | `events` | read-only | Local notification queue. Pass last seq as after. Use offer for history. |
 | `mark` | idempotent write | Change only specified personal fields for this search. |
 | `offer` | read-only | Open full source fields, photos, evidence, seller, and price comparisons for one offer (returns {offer, comparison, ...}; scenario metrics live inside comparison). Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts. |
-| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs). |
+| `offers` | read-only | Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs). |
 | `plan` | state change | Create a one-off plan or replace its entire configuration; returns plan id (pass as plan_id to other tools). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
 | `plans` | read-only | List saved plans including paused and archived searches. |
 | `results` | read-only | Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price. |
@@ -57,7 +57,7 @@ Open full source fields, photos, evidence, seller, and price comparisons for one
 
 ### `offers`
 
-Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with photos_total (no photo URLs).
+Compact batch view of multiple offers for reviewing queues; returns {revision, offers, missing} with analysis (facts, evidence, reason), comparison, and photos_total (no photo URLs).
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
@@ -212,6 +212,7 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `pattern` | `string` | да | — | Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased. |
 | `value` | `string` \| `integer` \| `number` \| `boolean` \| `null` | нет | `null` | Fixed value assigned on match; overrides pattern capture group. |
 | `required` | `boolean` | нет | `false` | If true, listings without this extracted fact are held in check. |
+| `scope` | `all` \| `title` \| `params` \| `title_params` \| `title_first` | нет | `"all"` | Sources scanned for this rule: all (default), title, params, title_params, or title_first (fallback to other sources only if title yields no match). |
 
 ### `RankedQuery`
 
@@ -255,9 +256,15 @@ Explicitly enable, pause, resume or remove monitoring. History survives deletion
 | `exclude_title` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by title. |
 | `exclude_text` | array[`string`] | нет | — | Case-insensitive regexes excluding listings by full text. |
 | `require_text` | array[`string`] | нет | — | Regexes that must all match the listing text. |
+| `flag_text` | array[`string`] | нет | — | Soft risk regexes: matching listings are held in check instead of excluded. |
+| `require_categories` | array[`integer`] | нет | — | If non-empty, listings outside these OLX category IDs are held in check. |
+| `exclude_categories` | array[`integer`] | нет | — | OLX category IDs to exclude explicitly. |
+| `require_params` | `object` | нет | — | Map of param key to regexes; missing or non-matching params hold listing in check. |
+| `exclude_params` | `object` | нет | — | Map of param key to regexes; matching params exclude the listing. |
 | `require_working` | `boolean` | нет | `false` | Require explicit working-condition wording before matching. |
 | `extract` | array[`ExtractRule`] | нет | — | Declarative regex rules to extract normalized facts. |
 | `compare_keys` | array[`string`] | нет | — | Fact keys used (alongside unit) to group comparable price peers. |
+| `compare_same_category` | `boolean` | нет | `false` | If true, price comparison peers must share the same OLX category_id. |
 | `unit_default` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | нет | `"unknown"` | Default selling unit when listing text does not specify one. |
 | `require_unit` | `piece` \| `kit` \| `pair` \| `body` \| `null` | нет | `null` | Exclude or hold listings whose detected unit differs. |
 

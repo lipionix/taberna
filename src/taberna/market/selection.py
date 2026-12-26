@@ -86,6 +86,77 @@ def result_order(card: dict, target: dict) -> tuple:
     )
 
 
+def _category_id(offer: dict) -> int | None:
+    cat = offer.get("category")
+    return cat.get("id") if isinstance(cat, dict) else None
+
+
+def _param_map(sources: list[tuple[str, str]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for source, val in sources:
+        if source.startswith("params."):
+            out.setdefault(source.removeprefix("params."), []).append(val)
+    return out
+
+
+def _check_exclude_rules(
+    cat_id: int | None,
+    pmap: dict[str, list[str]],
+    title: str,
+    text: str,
+    rules: dict,
+) -> tuple[str, str, str] | None:
+    exclude_cats = set(rules.get("exclude_categories") or ())
+    if cat_id is not None and cat_id in exclude_cats:
+        return ("exclude", f"Исключено правилом категории: {cat_id}", "")
+    for pkey, pats in (rules.get("exclude_params") or {}).items():
+        for val in pmap.get(pkey, ()):
+            for pat in pats:
+                if contains(val, pat):
+                    return (
+                        "exclude",
+                        f"Исключено правилом параметра «{pkey}»: {pat}",
+                        "",
+                    )
+    for pat in rules.get("exclude_title") or ():
+        if contains(title, pat):
+            return ("exclude", f"Исключено правилом заголовка: {pat}", "")
+    for pat in rules.get("exclude_text") or ():
+        if contains(text, pat):
+            return ("exclude", f"Исключено правилом текста: {pat}", "")
+    return None
+
+
+def _check_require_rules(
+    cat_id: int | None,
+    pmap: dict[str, list[str]],
+    text: str,
+    rules: dict,
+) -> tuple[str, str, str] | None:
+    req_cats = set(rules.get("require_categories") or ())
+    if req_cats and (cat_id is None or cat_id not in req_cats):
+        return (
+            "check",
+            f"Категория {cat_id} не входит в целевые",
+            "Проверьте, тот ли это тип товара.",
+        )
+    for pkey, pats in (rules.get("require_params") or {}).items():
+        if not any(contains(val, pat) for val in pmap.get(pkey, ()) for pat in pats):
+            return (
+                "check",
+                f"Не подтверждён параметр «{pkey}»",
+                f"Уточните параметр «{pkey}».",
+            )
+    for pat in rules.get("require_text") or ():
+        if not contains(text, pat):
+            return (
+                "check",
+                f"Не подтверждено обязательное условие: {pat}",
+                "Подтвердите, соответствует ли товар запросу?",
+            )
+    return None
+
+
 def _check_rules(
     offer: dict,
     sources: list[tuple[str, str]],
@@ -113,13 +184,12 @@ def _check_rules(
         return ("exclude", "Аренда или прокат товара", "")
     if facts.get("condition") == "faulty":
         return ("exclude", "Продавец указывает неисправность", "")
+    cat_id = _category_id(offer)
+    pmap = _param_map(sources) if rules else {}
     if rules:
-        for pat in rules.get("exclude_title") or ():
-            if contains(title, pat):
-                return ("exclude", f"Исключено правилом заголовка: {pat}", "")
-        for pat in rules.get("exclude_text") or ():
-            if contains(text, pat):
-                return ("exclude", f"Исключено правилом текста: {pat}", "")
+        excluded = _check_exclude_rules(cat_id, pmap, title, text, rules)
+        if excluded is not None:
+            return excluded
     if conflict:
         return (
             "check",
@@ -127,13 +197,7 @@ def _check_rules(
             _question(k for k in evidence if facts.get(k) is None),
         )
     if rules:
-        for pat in rules.get("require_text") or ():
-            if not contains(text, pat):
-                return (
-                    "check",
-                    f"Не подтверждено обязательное условие: {pat}",
-                    "Подтвердите, соответствует ли товар запросу?",
-                )
+        return _check_require_rules(cat_id, pmap, text, rules)
     return None
 
 
@@ -238,6 +302,15 @@ def assess(offer: dict, plan: dict) -> dict:
     decision, reason, question = (
         early if early is not None else _match_target(target, facts, rules, goal, text)
     )
+    if decision == "match" and rules:
+        for pat in rules.get("flag_text") or ():
+            if contains(text, pat):
+                decision, reason, question = (
+                    "check",
+                    f"Отмечено правилом проверки: {pat}",
+                    "Проверьте упомянутое условие в описании.",
+                )
+                break
     if (
         decision == "match"
         and offer.get("price")

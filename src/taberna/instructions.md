@@ -12,14 +12,14 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 ## Search planning
 - Clarify only decisive attributes.
 - Keep optional preferences out of `goal` and `criteria` (hard filters).
-- Taberna core is category-agnostic. For any category, pass optional declarative `rules` in `plan(config=...)` (`exclude_title`, `exclude_text`, `require_text`, `require_working`, `extract` regexes, `compare_keys`, `unit_default`) instead of expecting built-in category heuristics.
+- Taberna core is category-agnostic. For any category, pass optional declarative `rules` in `plan(config=...)` (`exclude_title`, `exclude_text`, `require_text`, `flag_text`, `require_categories`, `exclude_categories`, `require_params`, `exclude_params`, `require_working`, `extract` regexes with optional `scope`, `compare_keys`, `unit_default`) instead of expecting built-in category heuristics.
 - Expand `goal` into separate RU/KK queries, brands, transliterations, typos and broad categories.
 - Prioritize broad `ranked` queries alongside recent searches to find older offers.
 - Inspect `check` variants in `offer`; never combine separate variants into one product.
 - Use `plans` to list saved searches, then `plan` → `sync` (`resume`, `full`, `fresh`, `retry`), inspect `status`, `results` and `offer`. Repeat within budget; disclose gaps, time, scope, remaining pages. Use `sync(mode="retry")` to re-run only `unresolved` segments after partial failures.
 - After an initial broad sync, check `categories_seen` in `status` or `results` and run a control plan with target `categories` plus bare brand/feature queries without narrowing qualifiers.
 - When `remaining_items > 0` (`truncated: true`), do not stop at the first cheap page: slice with `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and FTS `text`.
-- `results` is compact by default (`coverage_summary`); pass `compact=false` or call `status` for full `coverage`/`gaps`. `offer` omits `history` unless `include_history=true`.
+- `results` is compact by default (`coverage_summary`); pass `compact=false` for top-level `coverage`/`gaps` (in `status`, they live inside `run`: `run.coverage`, `run.gaps`, `run.todo`). `offer` omits `history` unless `include_history=true`.
 - Use `offers` and `review_batch` (up to 25 items) when triaging queues instead of many single-item calls. Use `mark` only for personal `note`/`favorite`/`hidden`.
 - Don't `watch` unless asked. For active monitoring, poll `events(after=<last_seq>)`. Resale only in Almaty.
 
