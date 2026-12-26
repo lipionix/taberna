@@ -41,7 +41,9 @@ def status(db, p, run=None):
         (p, run, run),
     ).fetchone()
     if not row:
-        return dict(plan=plan, run=None)
+        return dict(
+            plan=plan, run=None, access=dict(db.execute("select * from settings"))
+        )
     r = dict(row)
     for key in ("segments", "todo"):
         r[key] = json.loads(r[key])
@@ -122,6 +124,7 @@ def sync(db, p, budget=8, mode="resume", worker=False):
             and previous
             and previous["todo"]
             and previous["revision"] == plan["revision"]
+            and (not plan["baseline"] or previous["mode"] == "full")
         ):
             r = previous
         else:

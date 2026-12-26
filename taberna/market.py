@@ -474,6 +474,11 @@ def _price(offer: dict) -> float | None:
         or str(offer.get("currency") or "").upper() not in {"KZT", "₸"}
     ):
         return None
+    text = " ".join(str(offer.get(k) or "") for k in ("title", "description"))
+    if _contains(
+        text, r"(?:\bв\s+месяц\b|/\s*мес\b|\bайына\b|\bper month\b|\bтолько обмен\b)"
+    ):
+        return None
     price_type = str(offer.get("price_type") or "").casefold()
     if any(
         term in price_type
@@ -573,6 +578,9 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
     ):
         result["reason"] = "Цена за одну планку, нужна стоимость комплекта"
         return result
+    if analysis.get("unit") in (None, "unknown", ""):
+        result["reason"] = "Нужно уточнить единицу продажи"
+        return result
     if analysis.get("conflict") or any(
         facts.get(k) in (None, "unknown", "") for k in required
     ):
@@ -609,6 +617,10 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
                     result["warnings"].append(
                         "Доставка неизвестна и не включена в прибыль"
                     )
+    if facts.get("condition") in (None, "unknown", ""):
+        result["warnings"].append(
+            "Состояние не подтверждено, сопоставимость ограничена"
+        )
     examples = []
     seen_ids = set()
     target_id = target.get("id")

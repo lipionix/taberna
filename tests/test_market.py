@@ -239,6 +239,14 @@ class QuoteTests(unittest.TestCase):
         )
         self.assertIsNone(quote(offer(1, price=0), [offer(2)], RAM)["discount_pct"])
 
+    def test_partial_prices_and_stale_reviews(self):
+        peers = [offer(2), offer(3), offer(4)]
+        for title in ("Цена 5000 в месяц", "Айына 5000", "Только обмен"):
+            self.assertIsNone(quote(offer(1, title=title), peers, RAM)["median"])
+        self.assertIsNone(quote(offer(1, duplicate_of=2), peers, RAM)["median"])
+        peers[0]["review_state"] = "stale"
+        self.assertEqual(quote(offer(1), peers, RAM)["count"], 2)
+
     def test_remote_personal_and_resale_scenarios(self):
         pool = [offer(2, 18000), offer(3, 20000), offer(4, 22000)]
         personal = {**RAM, "mode": "personal", "shipping": 2000, "costs": 500}

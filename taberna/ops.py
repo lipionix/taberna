@@ -27,7 +27,8 @@ def tick(restart=False):
             interrupted = run.get("error") not in (None, "request budget")
             gap = last and (restart or now - last > cfg["interval"] + 60 or interrupted)
             incomplete = run.get("todo") and run["revision"] == row["revision"]
-            if info.get("access", {}).get("blocked"):
+            access = info.get("access", {})
+            if access.get("blocked") or access.get("retry", 0) > now:
                 continue
             if not restart and elapsed < (
                 cfg["interval"] if interrupted else 10 if incomplete else 0
