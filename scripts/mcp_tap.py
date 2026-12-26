@@ -23,11 +23,14 @@ from typing import Any, BinaryIO
 DEFAULT_SERVER_CMD = [sys.executable, "-m", "taberna.app", "mcp"]
 
 _UPSTREAM_MARKERS = (
-    "429",
+    "http 429",
+    "status 429",
+    "429 ",
     "rate limit",
     "limited",
     "access denied",
-    "forbidden",
+    "http 403",
+    "403 forbidden",
     "cloudflare",
     "curl:",
 )

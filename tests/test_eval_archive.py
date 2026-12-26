@@ -58,6 +58,23 @@ def _write_fixture(path: Path) -> None:
 
 
 class TestMcpTapAndClient(unittest.TestCase):
+    def test_upstream_error_ignores_pydantic_extra_forbidden(self) -> None:
+        validation_err = {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Extra inputs are not permitted [type=extra_forbidden]",
+                }
+            ],
+            "isError": True,
+        }
+        self.assertFalse(mcp_tap._detect_upstream_error(validation_err, True, None))
+        http_403 = {
+            "content": [{"type": "text", "text": "HTTP 403 Forbidden from origin"}],
+            "isError": True,
+        }
+        self.assertTrue(mcp_tap._detect_upstream_error(http_403, True, None))
+
     def test_sanitize_image_block_and_response_chars(self) -> None:
         raw_bytes = b"\x89PNG\r\n\x1a\nfake-image-payload"
         b64 = base64.b64encode(raw_bytes).decode("ascii")
