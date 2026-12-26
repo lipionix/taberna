@@ -1,7 +1,7 @@
 [project]
 name = "taberna"
-version = "0.1.0"
-description = "Local OLX.kz search, price comparisons and monitoring over MCP and CLI"
+version = "0.2.0"
+description = "Local OLX.kz search, ranked review queues, price comparisons and monitoring via MCP and CLI"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Alexander Chernov", email = "lipionix@gmail.com" }]

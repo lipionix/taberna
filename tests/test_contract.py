@@ -2,6 +2,7 @@ import inspect
 import io
 import json
 import sys
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from pydantic import TypeAdapter
 
+from taberna import __version__
 from taberna.api import TOOLS
 from taberna.app import INSTRUCTIONS, _build_server, main
 
@@ -151,6 +153,21 @@ class ContractTest(unittest.TestCase):
         ):
             with self.subTest(action=name):
                 self.assertIn(name, help_text)
+
+    def test_cli_and_mcp_version_match_project(self) -> None:
+        project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        expected = tomllib.loads(project.read_text())["project"]["version"]
+        self.assertEqual(__version__, expected)
+        self.assertEqual(_build_server().version, expected)
+        stdout = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["taberna", "--version"]),
+            redirect_stdout(stdout),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            main()
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(stdout.getvalue().strip(), f"taberna {expected}")
 
     def test_cli_rejects_non_object_json(self) -> None:
         stderr = io.StringIO()

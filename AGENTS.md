@@ -31,7 +31,7 @@
 | `ops.py` | `worker` (`_decide_tick`), `doctor`, `export`, `backup` и `restore`. |
 | `source.py` | Чтение фикстуры или публичного API через системный `curl`; исключения `Limited`, `MalformedResponse`. |
 | `types.py` | Общие `TypedDict` внутренних записей (`PlanRow`, `RunState`, `AccessState`). |
-| `market/` | Чистая доменная логика без I/O: `evidence.py`, `selection.py`, `pricing.py`. |
+| `market/` | Чистая доменная логика без I/O: `evidence.py`, `selection.py`, `queue.py`, `pricing.py`. |
 
 ## Ключевые инварианты
 
@@ -53,7 +53,7 @@
 ```bash
 make docs-sync      # Обновить docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
 make docs-check     # Проверить синхронность MCP-справочника и снапшота
-make test-fast      # Быстрая проверка (market, pilot, release, contract)
+make test-fast      # Быстрая проверка (market, pilot, queue, release, contract)
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check

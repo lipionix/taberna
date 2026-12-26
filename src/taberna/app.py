@@ -4,13 +4,12 @@ import json
 import os
 import sqlite3
 import sys
-from importlib.metadata import version as pkg_version
 from importlib.resources import files
 from typing import cast
 
 from pydantic import validate_call
 
-from . import guides
+from . import __version__, guides
 from .api import TOOLS, StatusOut, plans, status
 from .db import connect, dump, plan_row
 from .schemas import PlanId, SyncBudget, SyncMode
@@ -192,7 +191,7 @@ def _build_server():
     annotations = _tool_annotations()
     server = MCPServer(
         "Taberna",
-        version=pkg_version("taberna"),
+        version=__version__,
         instructions=INSTRUCTIONS,
         log_level="WARNING",
     )
@@ -218,6 +217,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="\n".join(f"{k}: {f.__doc__}" for k, f in actions.items()),
     )
+    parser.add_argument("--version", action="version", version=f"taberna {__version__}")
     parser.add_argument(
         "action",
         choices=[*actions, "mcp", "worker", "doctor", "export", "backup", "restore"],

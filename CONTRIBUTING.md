@@ -11,7 +11,7 @@ uv sync --locked --python 3.13
 ## Структура проекта
 
 - `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
+- `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
 - `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
 - `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), исторический аудит (`LIVE_AUDIT.md`) и бэклог false negatives (`FALSE_NEGATIVES_BACKLOG.md`).
 
@@ -27,6 +27,7 @@ git config core.hooksPath .githooks  # опционально: запускат�
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
+make test-fast      # Контракты, рынок, пилот, очередь и сборка
 make test           # pytest с покрытием (порог 90% с ветвями)
 make build          # сборка sdist и wheel через uv build --no-sources
 make smoke          # чистая установка wheel из sdist, CLI/MCP и backup/restore
@@ -35,6 +36,12 @@ make check          # полный набор проверок без systemd
 ```
 
 В CI (`.github/workflows/ci.yml`) те же проверки выполняются на Python 3.13, 3.14 и 3.15 без доступа к OLX.
+
+## Подготовка версии
+
+1. Обновите `project.version` в `pyproject.toml` и выполните `uv lock --offline`. Проверьте изменения в `uv.lock`.
+2. Перенесите изменения из Unreleased в раздел версии в [CHANGELOG.md](CHANGELOG.md). Сверьте README и PROJECT_STATE.md. При изменениях ранжирования обновите [оценку очереди](docs/QUEUE_EVALUATION.md).
+3. Выполните `make docs-sync`, проверьте `uv run --locked taberna --version` и запустите `make check`. Контрактный тест сверяет версию проекта с CLI и MCP, включая проверку установленного пакета.
 
 ## Инварианты и границы изменений
 

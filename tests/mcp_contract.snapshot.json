@@ -95,6 +95,7 @@
       "uri": "taberna://plans"
     }
   ],
+  "server_version": "0.2.0",
   "tools": [
     {
       "annotations": {

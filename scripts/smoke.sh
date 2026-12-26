@@ -71,7 +71,9 @@ mv src source-tree
 bin="$pkg_dir/.venv/bin"
 "$bin/python" -c 'import taberna; assert "site-packages" in taberna.__file__, taberna.__file__'
 "$bin/python" -c 'import json; from tests.sample import sample; print(json.dumps(sample()))' >"$TABERNA_FIXTURE"
-"$bin/python" -m unittest tests.test_search.Search.test_stdio tests.test_acceptance
+"$bin/python" -m unittest \
+  tests.test_contract.ContractTest.test_cli_and_mcp_version_match_project \
+  tests.test_search.Search.test_stdio tests.test_acceptance
 "$bin/taberna" plan '{"config":{"goal":"ОЗУ","queries":["жедел жад"]}}' >/dev/null
 "$bin/taberna" watch '{"plan_id":1,"action":"start"}' >/dev/null
 
