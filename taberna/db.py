@@ -1,0 +1,216 @@
+"""One private SQLite store. Times are UTC Unix seconds."""
+
+import fcntl
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
+ state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
+CREATE TABLE offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
+CREATE TABLE history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
+CREATE VIRTUAL TABLE search USING fts5(content);
+CREATE TABLE updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
+CREATE INDEX update_id ON updates(id);
+CREATE TABLE items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
+ favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,PRIMARY KEY(plan,id));
+CREATE TABLE reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
+ PRIMARY KEY(plan,id,revision,version));
+CREATE TABLE runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
+ mode TEXT, requests INTEGER DEFAULT 0, todo TEXT, segments TEXT, error TEXT);
+CREATE TABLE hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
+CREATE INDEX hits_id ON hits(id);
+CREATE TABLE events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
+CREATE UNIQUE INDEX once_event ON events(plan,id,version,kind);
+CREATE TABLE views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
+CREATE TABLE settings(key TEXT PRIMARY KEY,value REAL);
+PRAGMA user_version=1;
+"""
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def home():
+    return Path(
+        os.environ.get("TABERNA_HOME", Path.home() / ".local/share/taberna")
+    ).expanduser()
+
+
+@contextmanager
+def lock(name, exclusive=True):
+    root = home()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (root / name).open("a") as f:
+        try:
+            fcntl.flock(
+                f, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            raise ValueError(f"Busy: {name}") from None
+        yield
+
+
+@contextmanager
+def connect():
+    with (
+        lock("database.lock", False),
+        closing(sqlite3.connect(home() / "data.sqlite", timeout=10)) as db,
+    ):
+        db.row_factory = sqlite3.Row
+        db.execute("pragma journal_mode=wal")
+        version = db.execute("pragma user_version").fetchone()[0]
+        if not version:
+            db.executescript(
+                "BEGIN IMMEDIATE;"
+                + SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
+                .replace("VIRTUAL TABLE ", "VIRTUAL TABLE IF NOT EXISTS ")
+                .replace("INDEX ", "INDEX IF NOT EXISTS ")
+                + "COMMIT;"
+            )
+        elif version != 1:
+            raise ValueError("Unsupported database version")
+        with db:
+            yield db
+
+
+def one(db, sql, *args):
+    row = db.execute(sql, args).fetchone()
+    if row is None:
+        raise ValueError("Not found")
+    return dict(row)
+
+
+def plan_row(db, p):
+    row = one(db, "select * from plans where id=?", p)
+    row["config"] = json.loads(row["config"])
+    return row
+
+
+def emit(db, p, kind, data, i=None, v=None):
+    db.execute(
+        "insert or ignore into events(plan,at,kind,id,version,payload) values(?,?,?,?,?,?)",
+        (p, time.time(), kind, i, v, dump(data)),
+    )
+
+
+def normalize(raw):
+    i = raw["id"]
+    if type(i) is not int or i <= 0:
+        raise ValueError("Invalid ID")
+    fields = "id title description url status category created_time offer_type"
+    obj = {k: raw.get(k) for k in fields.split()}
+    obj.update(title=raw.get("title") or "", description=raw.get("description") or "")
+    city = (raw.get("location") or {}).get("city") or {}
+    obj.update(
+        city=city.get("name") or "",
+        city_id=city.get("id"),
+        location={
+            k: v
+            for k, v in (raw.get("location") or {}).items()
+            if k in ["region", "city", "district"]
+        },
+        seller_id=(raw.get("user") or {}).get("id"),
+        photos=[
+            {k: x.get(k) for k in ("id", "link", "width", "height")}
+            for x in raw.get("photos") or []
+        ],
+    )
+    params = sorted(raw.get("params") or [], key=lambda x: x["key"])
+    price = next((a["value"] for a in params if a["key"] == "price"), None) or {}
+    amount = price.get("value")
+    if amount is not None and type(amount) not in (float, int):
+        raise ValueError("Invalid price")
+    obj.update(
+        params=params,
+        price=amount,
+        currency=price.get("currency"),
+        price_type=price.get("type"),
+    )
+    return obj
+
+
+def save(db, p, raw, run, source, seen):
+    obj = normalize(raw)
+    i = obj["id"]
+    old = db.execute("select * from offers where id=?", (i,)).fetchone()
+    before = json.loads(old["body"]) if old else {}
+    changed = before != obj
+    v = (old["version"] if old else 0) + changed
+    if changed:
+        body = dump(obj)
+        db.execute("insert into history values(?,?,?,?)", (i, v, seen, body))
+        db.execute(
+            "insert or replace into search(rowid,content) values(?,?)",
+            (i, " ".join([obj["title"], obj["description"], dump(obj["params"])])),
+        )
+        db.execute(
+            "insert or replace into offers values(?,?,?,?,?)",
+            (i, v, old["first_seen"] if old else seen, seen, body),
+        )
+    else:
+        db.execute("update offers set last_seen=? where id=?", (seen, i))
+    times = (raw.get("last_refresh_time"), raw.get("pushup_time"))
+    prev = db.execute(
+        "select refresh,push from updates where id=? order by rowid desc limit 1", (i,)
+    ).fetchone()
+    if not prev or tuple(prev) != times:
+        db.execute("insert into updates values(?,?,?,?)", (i, seen, *times))
+    db.execute("insert or ignore into hits values(?,?,?,?)", (run, i, source, seen))
+    new = db.execute(
+        "insert or ignore into items(plan,id,first_seen,last_seen) values(?,?,?,?)",
+        (p, i, seen, seen),
+    ).rowcount
+    db.execute(
+        "update items set last_seen=?,missing=NULL where plan=? and id=?", (seen, p, i)
+    )
+    if not changed and not new:
+        return
+    from .market import assess
+
+    for row in db.execute(
+        """select plans.id,config from plans join items on plans.id=items.plan
+            where items.id=? and state='active' and not baseline and not hidden""",
+        (i,),
+    ):
+        pid = row["id"]
+        first = pid == p and new
+        if not first and not changed:
+            continue
+        config = json.loads(row["config"])
+        if config["mode"] == "resale" and obj["city_id"] != 1:
+            continue
+        a = assess(dict(obj, first_seen=seen, last_seen=seen, version=v), config)
+        previous = before.get("price")
+        drop = (
+            previous
+            and obj["price"]
+            and before["currency"] == obj["currency"]
+            and obj["price"] < previous
+        )
+        kind = "new" if first else "drop" if drop else "edit"
+        if kind not in config["alerts"] or a["decision"] == "exclude":
+            continue
+        emit(
+            db,
+            pid,
+            kind,
+            dict(
+                title=obj["title"],
+                url=obj["url"],
+                city=obj["city"],
+                old_price=None if first else previous,
+                price=obj["price"],
+                currency=obj["currency"],
+                reason=a["reason"],
+                question=a["question"],
+                seen=seen,
+            ),
+            i,
+            v,
+        )

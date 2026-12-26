@@ -1,0 +1,445 @@
+"""Shared actions for CLI and MCP."""
+
+import json
+import secrets
+import time
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveInt
+
+from . import crawl, market
+from .db import connect, dump, emit, one, plan_row
+
+Text = Annotated[str, Field(min_length=1, max_length=500)]
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+    )
+    goal: Text
+    queries: list[Text] = Field(min_length=1, max_length=30)
+    categories: list[PositiveInt] = Field(default_factory=list, max_length=20)
+    mode: Literal["personal", "resale"] = "personal"
+    criteria: str = ""
+    other_cities: bool = False
+    shipping: NonNegativeFloat | None = None
+    costs: NonNegativeFloat = 0
+    resale_price: NonNegativeFloat | None = None
+    resale_basis: str = ""
+    bargain: float = Field(default=0, ge=0, lt=100)
+    alerts: list[Literal["new", "drop", "edit"]] = ["new", "drop", "edit"]
+    interval: int = Field(default=300, ge=60)
+    full_interval: int = Field(default=86400, ge=300)
+
+
+def plan(config: Config, replace: PositiveInt | None = None) -> dict:
+    """Create a one-off plan or replace its entire configuration. Queries are separate cross-category searches. Categories are broad OLX IDs. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+    if config.mode == "resale" and config.other_cities:
+        raise ValueError("Resale only in Almaty")
+    cfg = dump(config.model_dump())
+    with connect() as db:
+        if replace:
+            if not db.execute(
+                """update plans set config=?,revision=revision+1,baseline=1,full=null,checked=null
+                 where id=? and state!='deleted'""",
+                (cfg, replace),
+            ).rowcount:
+                raise ValueError("Unknown plan")
+            p = replace
+        else:
+            p = db.execute("insert into plans(config) values(?)", (cfg,)).lastrowid
+        return plan_row(db, p)
+
+
+def watch(
+    plan_id: PositiveInt, action: Literal["start", "pause", "resume", "delete"]
+) -> dict:
+    """Explicitly enable, pause, resume or remove monitoring. History survives deletion."""
+    with connect() as db:
+        db.execute("begin immediate")
+        row = plan_row(db, plan_id)
+        expected = {"start": "once", "pause": "active", "resume": "paused"}
+        if (
+            row["state"] == "deleted"
+            or expected.get(action, row["state"]) != row["state"]
+        ):
+            raise ValueError("Invalid transition")
+        state = dict(start="active", pause="paused", resume="active", delete="deleted")[
+            action
+        ]
+        if action == "resume":
+            emit(
+                db,
+                plan_id,
+                "gap",
+                {"from": row["paused"], "until": time.time(), "cause": "paused"},
+            )
+        db.execute(
+            """update plans set state=?,paused=?,baseline=case when ?='start' then 1 else baseline end,
+            full=null,checked=null where id=?""",
+            (state, time.time() if state == "paused" else None, action, plan_id),
+        )
+        return plan_row(db, plan_id)
+
+
+def plans() -> dict:
+    """List saved plans including paused and archived searches."""
+    with connect() as db:
+        return {
+            "plans": [plan_row(db, x[0]) for x in db.execute("select id from plans")]
+        }
+
+
+def sync(
+    plan_id: PositiveInt,
+    budget: Annotated[int, Field(ge=1, le=100)] = 8,
+    mode: Literal["resume", "full", "fresh"] = "resume",
+) -> dict:
+    """Fetch public offers. Resume unfinished pages by default. Full restarts, fresh only checks overlapping first pages. Read todo and gaps."""
+    with connect() as db:
+        return crawl.sync(db, plan_id, budget, mode)
+
+
+def status(plan_id: PositiveInt, run_id: PositiveInt | None = None) -> dict:
+    """Last observation, request counts, scope, failures and remaining work."""
+    with connect() as db:
+        return crawl.status(db, plan_id, run_id)
+
+
+def events(
+    plan_id: PositiveInt,
+    after: int = 0,
+    limit: Annotated[int, Field(ge=1, le=100)] = 30,
+) -> dict:
+    """Local notification queue. Pass last seq as after. Use offer for history."""
+    with connect() as db:
+        plan_row(db, plan_id)
+        rows = [
+            dict(row, payload=json.loads(row["payload"]))
+            for row in db.execute(
+                "select * from events where plan=? and seq>? order by seq limit ?",
+                (plan_id, after, limit + 1),
+            )
+        ]
+        return dict(events=rows[:limit], more=len(rows) > limit)
+
+
+def mark(
+    plan_id: PositiveInt,
+    offer_id: PositiveInt,
+    note: str | None = None,
+    favorite: bool | None = None,
+    hidden: bool | None = None,
+) -> dict:
+    """Change only specified personal fields for this search."""
+    with connect() as db:
+        db.execute(
+            "update items set note=coalesce(?,note),favorite=coalesce(?,favorite),hidden=coalesce(?,hidden) where plan=? and id=?",
+            (note, favorite, hidden, plan_id, offer_id),
+        )
+        return one(db, "select * from items where plan=? and id=?", plan_id, offer_id)
+
+
+def review(
+    plan_id: PositiveInt,
+    offer_id: PositiveInt,
+    version: PositiveInt,
+    revision: PositiveInt,
+    decision: Literal["match", "exclude", "check"],
+    reason: Text,
+    facts: dict,
+    evidence: dict,
+    unit: Text,
+    question: str = "",
+    conflict: bool = False,
+    photo_checked: bool = False,
+    duplicate_of: PositiveInt | None = None,
+) -> dict:
+    """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
+    if not evidence or not reason.strip() or (conflict and decision != "check"):
+        raise ValueError("Provide evidence; conflicts require check")
+    if decision == "check" and not question.strip():
+        raise ValueError("Missing seller question")
+    result = dict(
+        decision=decision,
+        reason=reason,
+        facts=facts,
+        evidence=evidence,
+        unit=unit,
+        question=question,
+        conflict=conflict,
+        photo_checked=photo_checked,
+        duplicate_of=duplicate_of,
+    )
+    with connect() as db:
+        db.execute("begin immediate")
+        row = one(
+            db,
+            "select version,body from items join offers using(id) where plan=? and id=?",
+            plan_id,
+            offer_id,
+        )
+        if (row["version"], plan_row(db, plan_id)["revision"]) != (version, revision):
+            raise ValueError("Version conflict. Reopen offer and reassess.")
+        if photo_checked and not json.loads(row["body"])["photos"]:
+            raise ValueError("No photos")
+        if duplicate_of:
+            if duplicate_of == offer_id:
+                raise ValueError("Self duplicate")
+            one(db, "select id from items where plan=? and id=?", plan_id, duplicate_of)
+        db.execute(
+            "insert or replace into reviews values(?,?,?,?,?,?)",
+            (plan_id, offer_id, revision, version, time.time(), dump(result)),
+        )
+        return result
+
+
+def pool(db, plan):
+    cfg = plan["config"]
+    rows = db.execute(
+        """select offers.*,favorite,hidden,note,missing,result,
+      exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
+      from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
+      and reviews.version=offers.version and reviews.revision=? where items.plan=?""",
+        (plan["revision"], plan["id"]),
+    )
+    for row in rows:
+        x = json.loads(row["body"])
+        x.update(
+            {
+                k: row[k]
+                for k in (
+                    "version",
+                    "first_seen",
+                    "last_seen",
+                    "favorite",
+                    "hidden",
+                    "note",
+                    "missing",
+                )
+            }
+        )
+        a = json.loads(row["result"]) if row["result"] else market.assess(x, cfg)
+        x["review_state"] = (
+            "current" if row["result"] else "stale" if row["reviewed"] else "unreviewed"
+        )
+        a.setdefault("photo_checked", False)
+        if x["review_state"] == "stale":
+            a.update(
+                decision="check",
+                reason="Изменились условия или карточка",
+                question="Повторно проверить характеристики",
+            )
+        if x["status"] in (
+            "unavailable",
+            "removed",
+            "expired",
+            "inactive",
+            "disabled",
+        ) or (cfg["mode"] == "resale" and x["city_id"] != 1):
+            a.update(decision="exclude", reason="Недоступно или вне Алматы")
+        x.update(analysis=a, duplicate_of=a.get("duplicate_of"))
+        yield x
+
+
+def offer(plan_id: PositiveInt, offer_id: PositiveInt) -> dict:
+    """Open source data, photo links, version history, evidence, comparable offers, public seller history and possible reposts."""
+    with connect() as db:
+        db.execute("begin")
+        plan = plan_row(db, plan_id)
+        rows = list(pool(db, plan))
+        x = next((x for x in rows if x["id"] == offer_id), None)
+        if not x:
+            raise ValueError("Not found")
+
+        def read(sql, *args):
+            return [dict(r) for r in db.execute(sql, args)]
+
+        history = read("select * from history where id=? order by version", offer_id)
+        for h in history:
+            h["body"] = json.loads(h["body"])
+        seller = read(
+            """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
+            where json_extract(body,'$.seller_id')=? and id!=?""",
+            x["seller_id"],
+            offer_id,
+        )
+        reviews = read("select * from reviews where id=? and plan=?", offer_id, plan_id)
+        for r in reviews:
+            r["result"] = json.loads(r["result"])
+        end = next(
+            (h["seen"] for h in history if h["body"]["status"] == "unavailable"), None
+        )
+        return dict(
+            offer=x,
+            revision=plan["revision"],
+            history=history,
+            reviews=reviews,
+            comparison=market.quote(x, rows, plan["config"]),
+            same_seller=seller,
+            possible_reposts=[
+                dict(s, basis="same seller and title")
+                for s in seller
+                if s["title"] == x["title"]
+            ],
+            sources=read(
+                "select segment,min(seen) first_seen from hits join runs on hits.run=runs.id where hits.id=? and plan=? group by segment",
+                offer_id,
+                plan_id,
+            ),
+            updates=read("select * from updates where id=?", offer_id),
+            unavailable_after_seconds=end - x["first_seen"] if end else None,
+            gaps=read(
+                "select payload from events where plan=? and kind='gap' and at>=?",
+                plan_id,
+                x["first_seen"],
+            ),
+        )
+
+
+def results(
+    plan_id: PositiveInt,
+    group: Literal[
+        "all",
+        "match",
+        "unpriced",
+        "check",
+        "exclude",
+        "pending",
+        "favorite",
+        "hidden",
+        "remote",
+    ] = "all",
+    text: str = "",
+    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    cursor: str | None = None,
+) -> dict:
+    """Stable local snapshot. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
+    with connect() as db:
+        now = time.time()
+        db.execute("delete from views where expires<?", (now,))
+        if cursor:
+            token, offset = cursor.split(":")
+            start = int(offset)
+            row = db.execute(
+                "select body from views where token=? and plan=?", (token, plan_id)
+            ).fetchone()
+            if not row or start < 0:
+                raise ValueError("Expired or invalid view. Refresh results.")
+            data = json.loads(row[0])
+        else:
+            token = secrets.token_hex(12)
+            start = 0
+            state = crawl.status(db, plan_id)
+            plan = state["plan"]
+            run = state["run"] or {}
+            allowed = None
+            if text:
+                q = " AND ".join(
+                    '"' + s.replace('"', '""') + '"*' for s in text.split()
+                )
+                allowed = {
+                    r[0]
+                    for r in db.execute(
+                        "select rowid from search where search match ?", (q,)
+                    )
+                }
+            rows = list(pool(db, plan))
+            cards = []
+            for x in rows:
+                if allowed is not None and x["id"] not in allowed:
+                    continue
+                a = x["analysis"]
+                if group == "favorite":
+                    if not x["favorite"]:
+                        continue
+                elif group == "hidden":
+                    if not x["hidden"]:
+                        continue
+                elif x["hidden"]:
+                    continue
+                if group == "pending" and x["review_state"] == "current":
+                    continue
+                decision = a["decision"]
+                if group in ("check", "exclude") and group != decision:
+                    continue
+                if group in ("match", "unpriced", "remote") and decision != "match":
+                    continue
+                q = market.quote(x, rows, plan["config"]) if decision == "match" else {}
+                discount = q.get("discount_pct")
+                label = decision
+                if decision == "match":
+                    if x["city_id"] != 1:
+                        label = (
+                            "remote"
+                            if discount
+                            and discount > 0
+                            and (
+                                q["median"] - x["price"]
+                                > (plan["config"]["shipping"] or 0)
+                            )
+                            else "check"
+                        )
+                    elif discount is None:
+                        label = "unpriced"
+                if group in ("match", "unpriced", "remote") and group != label:
+                    continue
+                card = {
+                    k: x[k]
+                    for k in "id version title city first_seen price currency url review_state favorite".split()
+                }
+                cards.append(
+                    dict(
+                        card,
+                        group=label,
+                        unit=a["unit"],
+                        reason=a["reason"],
+                        question=a["question"],
+                        comparison={
+                            k: v
+                            for k, v in q.items()
+                            if k not in ("examples", "criteria")
+                        },
+                    )
+                )
+            cards.sort(
+                key=lambda c: (
+                    [
+                        "match",
+                        "remote",
+                        "unpriced",
+                        "check",
+                        "pending",
+                        "exclude",
+                    ].index(c["group"]),
+                    -(c["comparison"].get("discount_pct") or 0),
+                    -c["first_seen"],
+                    c["id"],
+                )
+            )
+            data = dict(
+                source="local",
+                snapshot=now,
+                checked=plan["checked"],
+                revision=plan["revision"],
+                group=group,
+                geography="Almaty + KZ" if plan["config"]["other_cities"] else "Almaty",
+                error=run.get("error"),
+                remaining=len(run.get("todo", [])),
+                gaps=run.get("gaps", []),
+                total=len(cards),
+                items=cards,
+            )
+            db.execute(
+                "insert into views values(?,?,?,?)",
+                (token, plan_id, now + 900, dump(data)),
+            )
+        data["items"] = data["items"][start : start + limit]
+        data["cursor"] = (
+            f"{token}:{start + limit}" if start + limit < data["total"] else None
+        )
+        return data
+
+
+TOOLS = [plan, plans, watch, sync, status, results, offer, review, mark, events]

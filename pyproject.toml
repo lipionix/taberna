@@ -1,0 +1,17 @@
+[project]
+name = "taberna"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["mcp>=2,<3"]
+[project.scripts]
+taberna = "taberna.app:main"
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+[tool.uv.build-backend]
+module-root = ""
+[dependency-groups]
+dev = ["ruff"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
