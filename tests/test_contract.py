@@ -7,11 +7,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from typing import Any, cast
 from unittest.mock import patch
 
-from mcp.server.mcpserver import MCPServer
 from pydantic import TypeAdapter
 
 from taberna.api import TOOLS
-from taberna.app import INSTRUCTIONS, main
+from taberna.app import INSTRUCTIONS, _build_server, main
 
 EXPECTED_TOOLS = {
     "plan": ({"config"}, {"replace"}),
@@ -85,10 +84,34 @@ class ContractTest(unittest.TestCase):
 
     def test_mcp_server_registers_exact_tools_and_instructions(self) -> None:
         self.assertTrue(INSTRUCTIONS.strip())
-        server = MCPServer("Taberna", instructions=INSTRUCTIONS, log_level="WARNING")
-        for fn in TOOLS:
-            server.tool(name=fn.__name__)(fn)
+        server = _build_server()
         self.assertEqual(server.instructions, INSTRUCTIONS)
+        self.assertTrue(server.version)
+
+        import asyncio
+
+        tools = asyncio.run(server.list_tools())
+        by_name = {t.name: t for t in tools}
+        self.assertEqual(set(by_name), set(EXPECTED_TOOLS))
+        for name, tool in by_name.items():
+            with self.subTest(tool=name):
+                self.assertIsNotNone(tool.annotations)
+                self.assertIsNotNone(tool.output_schema)
+                props = (tool.input_schema or {}).get("properties", {})
+                for param_name, prop in props.items():
+                    self.assertTrue(
+                        prop.get("description"),
+                        f"Missing description on {name}.{param_name}",
+                    )
+        for ro in ("plans", "status", "results", "offer", "events"):
+            self.assertTrue(by_name[ro].annotations.read_only_hint)
+        self.assertTrue(by_name["sync"].annotations.open_world_hint)
+        for dest in ("plan", "watch"):
+            self.assertTrue(by_name[dest].annotations.destructive_hint)
+        for idem in ("mark", "review"):
+            self.assertTrue(by_name[idem].annotations.idempotent_hint)
+        ev_schema = by_name["review"].input_schema["properties"]["evidence"]
+        self.assertIsInstance(ev_schema.get("additionalProperties"), dict)
 
     def test_cli_actions_include_all_tools(self) -> None:
         tool_names = [fn.__name__ for fn in TOOLS]

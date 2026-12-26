@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import sys
+from importlib.metadata import version as pkg_version
 from importlib.resources import files
 
 from pydantic import validate_call
@@ -13,6 +14,66 @@ from .db import dump
 INSTRUCTIONS = (
     files("taberna").joinpath("instructions.md").read_text(encoding="utf-8").strip()
 )
+
+
+def _tool_annotations():
+    from mcp.types import ToolAnnotations
+
+    read_only = ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+    idempotent_write = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+    destructive_write = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+    external_sync = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+    return {
+        "plans": read_only,
+        "status": read_only,
+        "results": read_only,
+        "offer": read_only,
+        "events": read_only,
+        "mark": idempotent_write,
+        "review": idempotent_write,
+        "plan": destructive_write,
+        "watch": destructive_write,
+        "sync": external_sync,
+    }
+
+
+def _build_server():
+    from mcp.server.mcpserver import MCPServer
+
+    annotations = _tool_annotations()
+    server = MCPServer(
+        "Taberna",
+        version=pkg_version("taberna"),
+        instructions=INSTRUCTIONS,
+        log_level="WARNING",
+    )
+    for fn in TOOLS:
+        server.tool(
+            name=fn.__name__,
+            annotations=annotations[fn.__name__],
+            structured_output=True,
+        )(fn)
+    return server
 
 
 def main():
@@ -35,14 +96,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "mcp":
-            from mcp.server.mcpserver import MCPServer
-
-            server = MCPServer(
-                "Taberna", instructions=INSTRUCTIONS, log_level="WARNING"
-            )
-            for name, fn in actions.items():
-                server.tool(name=name)(fn)
-            server.run()
+            _build_server().run()
             return
         if args.action in actions:
             data = json.loads(

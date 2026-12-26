@@ -100,7 +100,7 @@ class Admin(Case):
             api.results(p, cursor="bad:notanumber")
         with self.assertRaisesRegex(ValueError, "Refresh"):
             api.results(p, cursor="000000000000000000000000:0")
-        with self.assertRaisesRegex(ValueError, "Provide evidence"):
+        with self.assertRaisesRegex(ValueError, "non-empty quote"):
             api.review(
                 p,
                 1,
@@ -110,6 +110,31 @@ class Admin(Case):
                 reason="ok",
                 facts={},
                 evidence={},
+                unit="kit",
+                conflict=True,
+            )
+        with self.assertRaisesRegex(ValueError, "Reason must not be empty"):
+            api.review(
+                p,
+                1,
+                version=1,
+                revision=1,
+                decision="match",
+                reason="   ",
+                facts={},
+                evidence={"title": "test"},
+                unit="kit",
+            )
+        with self.assertRaisesRegex(ValueError, "decision='check'"):
+            api.review(
+                p,
+                1,
+                version=1,
+                revision=1,
+                decision="match",
+                reason="ok",
+                facts={},
+                evidence={"title": "test"},
                 unit="kit",
                 conflict=True,
             )
@@ -173,10 +198,68 @@ class Admin(Case):
         api.sync(p)
         # FTS5 should not match JSON keys from params ("currency", "price")
         self.assertEqual(api.results(p, text="currency")["total"], 0)
-        # Cursor cannot be combined with filters
+        # Cursor rejects mismatched filters, allows repeating the exact same filters
         page = api.results(p, limit=1)
         with self.assertRaisesRegex(ValueError, "cursor"):
             api.results(p, cursor=page["cursor"], group="match")
+        filtered = api.results(p, group="all", limit=1, sort="price_asc")
+        self.assertEqual(
+            api.results(p, cursor=filtered["cursor"], sort="price_asc")["offset"],
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "Cursor filters"):
+            api.results(p, cursor=filtered["cursor"], sort="price_desc")
+        # Offer caps heavy lists while reporting *_total counts
+        from taberna.db import connect, dump
+
+        with connect() as db:
+            base = api.offer(p, 1)["offer"]
+            for extra_id in range(5000, 5025):
+                body = {
+                    "id": extra_id,
+                    "title": f"Extra {extra_id}",
+                    "description": "",
+                    "url": f"https://olx.kz/{extra_id}",
+                    "status": "active",
+                    "category": base["category"],
+                    "created_time": "2026-01-01T00:00:00Z",
+                    "offer_type": "private",
+                    "city": base["city"],
+                    "city_id": base["city_id"],
+                    "location": base["location"],
+                    "seller_id": base["seller_id"],
+                    "photos": [],
+                    "params": base["params"],
+                    "price": 10000,
+                    "currency": "KZT",
+                    "price_type": "price",
+                }
+                db.execute(
+                    "insert into offers values(?,?,?,?,?)",
+                    (extra_id, 1, 1.0, float(extra_id), dump(body)),
+                )
+            for idx in range(25):
+                db.execute(
+                    "insert into updates values(?,?,?,?)",
+                    (1, float(idx), f"r{idx}", f"p{idx}"),
+                )
+            photos = [
+                {"id": i, "link": f"https://img/{i}", "width": 10, "height": 10}
+                for i in range(25)
+            ]
+            updated_body = {**base, "photos": photos}
+            db.execute(
+                "update offers set body=? where id=1",
+                (dump(updated_body),),
+            )
+        capped = api.offer(p, 1)
+        self.assertGreaterEqual(capped["same_seller_total"], 25)
+        self.assertEqual(len(capped["same_seller"]), 20)
+        self.assertGreaterEqual(capped["updates_total"], 25)
+        self.assertEqual(len(capped["updates"]), 20)
+        self.assertEqual(capped["photos_total"], 25)
+        self.assertEqual(len(capped["offer"]["photos"]), 20)
+        self.assertIn("reviews_total", capped)
         # Pause preserves checked timestamp
         api.watch(p, "start")
         api.sync(p, budget=1)

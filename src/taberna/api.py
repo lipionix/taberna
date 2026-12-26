@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 import time
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 
 from pydantic import (
     BaseModel,
@@ -22,7 +22,125 @@ from .db import connect, dump, emit, one, plan_row
 Text = Annotated[str, Field(min_length=1, max_length=500)]
 Pattern = Annotated[str, Field(min_length=1, max_length=200)]
 Unit = Literal["unknown", "piece", "kit", "pair", "body"]
+FactValue = str | int | float | bool | None
 _NESTED_QUANTIFIER = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]")
+_OFFER_LIST_LIMIT = 20
+_OFFER_REVIEWS_LIMIT = 10
+
+
+class EvidenceItem(TypedDict):
+    quote: Annotated[
+        str,
+        Field(description="Exact quote from title, description, or params."),
+    ]
+    source: NotRequired[
+        Annotated[
+            str,
+            Field(description="Origin field such as title, description, or param key."),
+        ]
+    ]
+    value: NotRequired[
+        Annotated[FactValue, Field(description="Normalized value backed by the quote.")]
+    ]
+
+
+EvidenceValue = str | EvidenceItem | list[str | EvidenceItem]
+
+
+class PlanOut(TypedDict):
+    id: int
+    config: dict[str, Any]
+    state: str
+    revision: int
+    baseline: int
+    full: float | None
+    checked: float | None
+    paused: float | None
+
+
+class PlansOut(TypedDict):
+    plans: list[PlanOut]
+
+
+class StatusOut(TypedDict):
+    plan: PlanOut
+    run: Any
+    categories_seen: list[dict[str, Any]]
+    access: dict[str, Any]
+
+
+class EventsOut(TypedDict):
+    events: list[dict[str, Any]]
+    more: bool
+
+
+class MarkOut(TypedDict):
+    plan: int
+    id: int
+    first_seen: float
+    last_seen: float
+    scope: int
+    favorite: int
+    hidden: int
+    note: str
+    missing: float | None
+
+
+class ReviewOut(TypedDict):
+    decision: str
+    reason: str
+    facts: dict[str, FactValue]
+    evidence: dict[str, EvidenceValue]
+    unit: Unit
+    question: str
+    conflict: bool
+    photo_checked: bool
+    duplicate_of: int | None
+
+
+class OfferOut(TypedDict):
+    offer: dict[str, Any]
+    revision: int
+    history_count: int
+    reviews: list[dict[str, Any]]
+    reviews_total: int
+    comparison: dict[str, Any]
+    same_seller: list[dict[str, Any]]
+    same_seller_total: int
+    possible_reposts: list[dict[str, Any]]
+    sources: list[dict[str, Any]]
+    updates: list[dict[str, Any]]
+    updates_total: int
+    photos_total: int
+    unavailable_after_seconds: float | None
+    gaps: list[dict[str, Any]]
+    history: NotRequired[list[dict[str, Any]]]
+
+
+class ResultsOut(TypedDict):
+    source: str
+    snapshot: float
+    checked: float | None
+    revision: int
+    group: str
+    geography: str
+    error: str | None
+    unfinished_full: int | None
+    remaining: int
+    overlap: Any
+    visible_decisions: dict[str, int]
+    pending_reviews: int
+    categories_seen: list[dict[str, Any]]
+    total: int
+    items: list[dict[str, Any]]
+    page_size: int
+    offset: int
+    remaining_items: int
+    truncated: bool
+    cursor: str | None
+    coverage: NotRequired[dict[str, Any] | None]
+    gaps: NotRequired[list[Any]]
+    coverage_summary: NotRequired[Any]
 
 
 def _compile_safe_regex(pattern: str) -> None:
@@ -36,16 +154,26 @@ def _compile_safe_regex(pattern: str) -> None:
 
 class RankedQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    query: Text
-    category_id: PositiveInt | None = None
+    query: Text = Field(description="Search text sorted by OLX relevance.")
+    category_id: PositiveInt | None = Field(
+        default=None, description="Optional OLX category ID to scope the ranked search."
+    )
 
 
 class ExtractRule(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    key: Text
-    pattern: Pattern
-    value: str | int | float | bool | None = None
-    required: bool = False
+    key: Text = Field(description="Fact key stored in analysis.facts and evidence.")
+    pattern: Pattern = Field(
+        description="Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased."
+    )
+    value: FactValue = Field(
+        default=None,
+        description="Fixed value assigned on match; overrides pattern capture group.",
+    )
+    required: bool = Field(
+        default=False,
+        description="If true, listings without this extracted fact are held in check.",
+    )
 
     @field_validator("pattern")
     @classmethod
@@ -56,14 +184,43 @@ class ExtractRule(BaseModel):
 
 class Rules(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    exclude_title: list[Pattern] = Field(default_factory=list, max_length=50)
-    exclude_text: list[Pattern] = Field(default_factory=list, max_length=50)
-    require_text: list[Pattern] = Field(default_factory=list, max_length=30)
-    require_working: bool = False
-    extract: list[ExtractRule] = Field(default_factory=list, max_length=30)
-    compare_keys: list[Text] = Field(default_factory=list, max_length=20)
-    unit_default: Unit = "unknown"
-    require_unit: Literal["piece", "kit", "pair", "body"] | None = None
+    exclude_title: list[Pattern] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Case-insensitive regexes excluding listings by title.",
+    )
+    exclude_text: list[Pattern] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Case-insensitive regexes excluding listings by full text.",
+    )
+    require_text: list[Pattern] = Field(
+        default_factory=list,
+        max_length=30,
+        description="Regexes that must all match the listing text.",
+    )
+    require_working: bool = Field(
+        default=False,
+        description="Require explicit working-condition wording before matching.",
+    )
+    extract: list[ExtractRule] = Field(
+        default_factory=list,
+        max_length=30,
+        description="Declarative regex rules to extract normalized facts.",
+    )
+    compare_keys: list[Text] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Fact keys used (alongside unit) to group comparable price peers.",
+    )
+    unit_default: Unit = Field(
+        default="unknown",
+        description="Default selling unit when listing text does not specify one.",
+    )
+    require_unit: Literal["piece", "kit", "pair", "body"] | None = Field(
+        default=None,
+        description="Exclude or hold listings whose detected unit differs.",
+    )
 
     @field_validator("exclude_title", "exclude_text", "require_text")
     @classmethod
@@ -77,26 +234,78 @@ class Config(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
     )
-    goal: Text
-    queries: list[Text] = Field(default_factory=list, max_length=30)
-    ranked: list[RankedQuery] = Field(default_factory=list, max_length=30)
-    categories: list[PositiveInt] = Field(default_factory=list, max_length=20)
-    mode: Literal["personal", "resale"] = "personal"
-    criteria: str = ""
-    rules: Rules | None = None
-    other_cities: bool = False
-    shipping: NonNegativeFloat | None = None
-    costs: NonNegativeFloat = 0
-    resale_price: NonNegativeFloat | None = None
-    resale_basis: str = ""
-    bargain: float = Field(default=0, ge=0, lt=100)
+    goal: Text = Field(description="Concise description of the target product or need.")
+    queries: list[Text] = Field(
+        default_factory=list,
+        max_length=30,
+        description="Separate cross-category OLX search queries (newest first).",
+    )
+    ranked: list[RankedQuery] = Field(
+        default_factory=list,
+        max_length=30,
+        description="Relevance-sorted queries (optionally scoped to a category) to find older listings.",
+    )
+    categories: list[PositiveInt] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Broad OLX category IDs to scan directly.",
+    )
+    mode: Literal["personal", "resale"] = Field(
+        default="personal",
+        description="personal allows other cities; resale is restricted to Almaty.",
+    )
+    criteria: str = Field(
+        default="",
+        description="Human-readable decisive criteria shown in context.",
+    )
+    rules: Rules | None = Field(
+        default=None,
+        description="Optional declarative category rules (filters, regex extractors, compare keys, units).",
+    )
+    other_cities: bool = Field(
+        default=False,
+        description="Include cities outside Almaty (personal mode only).",
+    )
+    shipping: NonNegativeFloat | None = Field(
+        default=None,
+        description="Expected shipping cost in KZT; set 0 for local pickup.",
+    )
+    costs: NonNegativeFloat = Field(
+        default=0,
+        description="Additional non-shipping expenses in KZT (inspection, accessories, fees).",
+    )
+    resale_price: NonNegativeFloat | None = Field(
+        default=None,
+        description="Assumed resale exit price in KZT (resale mode).",
+    )
+    resale_basis: str = Field(
+        default="",
+        description="Evidence or rationale backing resale_price.",
+    )
+    bargain: float = Field(
+        default=0,
+        ge=0,
+        lt=100,
+        description="Expected negotiation discount percent (0 to <100).",
+    )
     alert_checks: bool = Field(
         default=True,
         description="Also notify on uncertain matches. Disabling can miss relevant listings. All remain in results.",
     )
-    alerts: list[Literal["new", "drop", "edit"]] = ["new", "drop", "edit"]
-    interval: int = Field(default=300, ge=60)
-    full_interval: int = Field(default=86400, ge=300)
+    alerts: list[Literal["new", "drop", "edit"]] = Field(
+        default=["new", "drop", "edit"],
+        description="Event kinds emitted by monitoring.",
+    )
+    interval: int = Field(
+        default=300,
+        ge=60,
+        description="Fresh check interval in seconds (>=60).",
+    )
+    full_interval: int = Field(
+        default=86400,
+        ge=300,
+        description="Full crawl interval in seconds (>=interval and >=300).",
+    )
 
     @model_validator(mode="after")
     def require_scope(self):
@@ -108,8 +317,21 @@ class Config(BaseModel):
         return self
 
 
-def plan(config: Config, replace: PositiveInt | None = None) -> dict:
-    """Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Queries are separate cross-category searches. Categories are broad OLX IDs. Add ranked queries for relevance-sorted results, optionally within a category. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
+def plan(
+    config: Annotated[
+        Config,
+        Field(
+            description="Full search configuration including scope and optional rules."
+        ),
+    ],
+    replace: Annotated[
+        PositiveInt | None,
+        Field(
+            description="Existing plan ID to replace completely; increments revision and resets baseline."
+        ),
+    ] = None,
+) -> PlanOut:
+    """Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent."""
     if config.mode == "resale" and config.other_cities:
         raise ValueError("Resale only in Almaty")
     values = config.model_dump()
@@ -136,12 +358,18 @@ def plan(config: Config, replace: PositiveInt | None = None) -> dict:
             p = db.execute("insert into plans(config) values(?)", (cfg,)).lastrowid
             if p is None:
                 raise ValueError("Failed to create plan")
-        return plan_row(db, p)
+        return cast("PlanOut", plan_row(db, p))
 
 
 def watch(
-    plan_id: PositiveInt, action: Literal["start", "pause", "resume", "delete"]
-) -> dict:
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    action: Annotated[
+        Literal["start", "pause", "resume", "delete"],
+        Field(
+            description="State transition: start (once->active), pause (active->paused), resume (paused->active), delete (archive)."
+        ),
+    ],
+) -> PlanOut:
     """Explicitly enable, pause, resume or remove monitoring. History survives deletion."""
     with connect() as db:
         db.execute("begin immediate")
@@ -188,38 +416,57 @@ def watch(
                 plan_id,
             ),
         )
-        return plan_row(db, plan_id)
+        return cast("PlanOut", plan_row(db, plan_id))
 
 
-def plans() -> dict:
+def plans() -> PlansOut:
     """List saved plans including paused and archived searches."""
     with connect() as db:
-        return {
-            "plans": [plan_row(db, x[0]) for x in db.execute("select id from plans")]
-        }
+        return cast(
+            "PlansOut",
+            {"plans": [plan_row(db, x[0]) for x in db.execute("select id from plans")]},
+        )
 
 
 def sync(
-    plan_id: PositiveInt,
-    budget: Annotated[int, Field(ge=1, le=100)] = 8,
-    mode: Literal["resume", "full", "fresh"] = "resume",
-) -> dict:
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    budget: Annotated[
+        int,
+        Field(ge=1, le=100, description="Maximum HTTP requests to spend in this call."),
+    ] = 8,
+    mode: Annotated[
+        Literal["resume", "full", "fresh"],
+        Field(
+            description="resume continues unfinished pages; full restarts from front; fresh checks overlapping first pages only."
+        ),
+    ] = "resume",
+) -> StatusOut:
     """Fetch public offers. Resume unfinished pages by default. Full restarts, fresh only checks overlapping first pages. Read todo and gaps."""
     with connect() as db:
-        return crawl.sync(db, plan_id, budget, mode)
+        return cast("StatusOut", crawl.sync(db, plan_id, budget, mode))
 
 
-def status(plan_id: PositiveInt, run_id: PositiveInt | None = None) -> dict:
+def status(
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    run_id: Annotated[
+        PositiveInt | None,
+        Field(description="Optional historical run ID belonging to this plan."),
+    ] = None,
+) -> StatusOut:
     """Last observation, request counts, scope, failures and remaining work."""
     with connect() as db:
-        return crawl.status(db, plan_id, run_id)
+        return cast("StatusOut", crawl.status(db, plan_id, run_id))
 
 
 def events(
-    plan_id: PositiveInt,
-    after: int = 0,
-    limit: Annotated[int, Field(ge=1, le=100)] = 30,
-) -> dict:
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    after: Annotated[
+        int, Field(description="Return only events with seq greater than this value.")
+    ] = 0,
+    limit: Annotated[
+        int, Field(ge=1, le=100, description="Maximum events to return.")
+    ] = 30,
+) -> EventsOut:
     """Local notification queue. Pass last seq as after. Use offer for history."""
     with connect() as db:
         plan_row(db, plan_id)
@@ -234,59 +481,118 @@ def events(
 
 
 def mark(
-    plan_id: PositiveInt,
-    offer_id: PositiveInt,
-    note: str | None = None,
-    favorite: bool | None = None,
-    hidden: bool | None = None,
-) -> dict:
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    offer_id: Annotated[PositiveInt, Field(description="Target listing ID.")],
+    note: Annotated[
+        str | None, Field(description="Personal note to save (leave null to keep).")
+    ] = None,
+    favorite: Annotated[
+        bool | None, Field(description="Favorite flag (leave null to keep).")
+    ] = None,
+    hidden: Annotated[
+        bool | None, Field(description="Hidden flag (leave null to keep).")
+    ] = None,
+) -> MarkOut:
     """Change only specified personal fields for this search."""
     with connect() as db:
         db.execute(
             "update items set note=coalesce(?,note),favorite=coalesce(?,favorite),hidden=coalesce(?,hidden) where plan=? and id=?",
             (note, favorite, hidden, plan_id, offer_id),
         )
-        return one(db, "select * from items where plan=? and id=?", plan_id, offer_id)
+        return cast(
+            "MarkOut",
+            one(db, "select * from items where plan=? and id=?", plan_id, offer_id),
+        )
 
 
-def review(
-    plan_id: PositiveInt,
-    offer_id: PositiveInt,
-    version: PositiveInt,
-    revision: PositiveInt,
-    decision: Literal["match", "exclude", "check"],
-    reason: Text,
-    facts: dict[str, str | int | float | bool | None],
-    evidence: dict,
-    unit: Unit,
-    question: str = "",
-    conflict: bool = False,
-    photo_checked: bool = False,
-    duplicate_of: PositiveInt | None = None,
-) -> dict:
-    """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
+def _has_quote(val: object) -> bool:
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, dict):
+        return bool(str(val.get("quote") or "").strip())
+    if isinstance(val, list):
+        return any(_has_quote(item) for item in val)
+    return False
 
-    def _has_quote(val: object) -> bool:
-        if isinstance(val, str):
-            return bool(val.strip())
-        if isinstance(val, dict):
-            return bool(str(val.get("quote") or "").strip())
-        if isinstance(val, list):
-            return any(_has_quote(item) for item in val)
-        return False
 
-    if (
-        not evidence
-        or not any(_has_quote(v) for v in evidence.values())
-        or not unit.strip()
-        or not reason.strip()
-        or (conflict and decision != "check")
-    ):
-        raise ValueError("Provide evidence; conflicts require check")
+def _validate_review(
+    decision: str,
+    reason: str,
+    facts: dict[str, FactValue],
+    evidence: dict[str, EvidenceValue],
+    unit: str,
+    question: str,
+    conflict: bool,
+) -> None:
+    if not evidence or not any(_has_quote(v) for v in evidence.values()):
+        raise ValueError("Provide evidence with at least one non-empty quote")
+    if not unit.strip():
+        raise ValueError("Unit must not be empty")
+    if not reason.strip():
+        raise ValueError("Reason must not be empty")
+    if conflict and decision != "check":
+        raise ValueError("Conflicts require decision='check'")
     if decision == "check" and not question.strip():
         raise ValueError("Missing seller question")
     if facts.get("price_unit") not in (None, "unknown", unit):
         raise ValueError("Unit conflicts with price_unit")
+
+
+def review(
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    offer_id: Annotated[PositiveInt, Field(description="Target listing ID.")],
+    version: Annotated[PositiveInt, Field(description="Listing version from offer().")],
+    revision: Annotated[PositiveInt, Field(description="Plan revision from offer().")],
+    decision: Annotated[
+        Literal["match", "exclude", "check"],
+        Field(description="Host verdict. Must be 'check' when conflict=true."),
+    ],
+    reason: Annotated[
+        Text, Field(description="Non-empty explanation supporting the decision.")
+    ],
+    facts: Annotated[
+        dict[str, FactValue],
+        Field(
+            description="Normalized facts. If 'price_unit' is set to a known unit, it must match 'unit'."
+        ),
+    ],
+    evidence: Annotated[
+        dict[str, EvidenceValue],
+        Field(
+            description="Maps fact keys to source quote strings, {quote, source?, value?} objects, or lists thereof."
+        ),
+    ],
+    unit: Annotated[
+        Unit,
+        Field(
+            description="Selling unit for the listed price (must agree with facts.price_unit if specified)."
+        ),
+    ],
+    question: Annotated[
+        str,
+        Field(description="Concrete seller question; required when decision='check'."),
+    ] = "",
+    conflict: Annotated[
+        bool,
+        Field(
+            description="True if listing sources disagree; requires decision='check'."
+        ),
+    ] = False,
+    photo_checked: Annotated[
+        bool,
+        Field(
+            description="True only after inspecting listing photos (rejected if listing has no photos)."
+        ),
+    ] = False,
+    duplicate_of: Annotated[
+        PositiveInt | None,
+        Field(
+            description="Canonical original listing ID in the same plan revision (no chains or self-links)."
+        ),
+    ] = None,
+) -> ReviewOut:
+    """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
+    _validate_review(decision, reason, facts, evidence, unit, question, conflict)
     result = dict(
         decision=decision,
         reason=reason,
@@ -335,28 +641,51 @@ def review(
             "insert or replace into reviews values(?,?,?,?,?,?)",
             (plan_id, offer_id, revision, version, time.time(), dump(result)),
         )
-        return result
+        return cast("ReviewOut", result)
 
 
 class ResaleScenario(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
     )
-    resale_price: Annotated[float, Field(gt=0)]
-    resale_basis: Text
-    costs: NonNegativeFloat
-    shipping: NonNegativeFloat | None = None
-    bargain: float = Field(default=0, ge=0, lt=100)
-    minimum_profit: NonNegativeFloat = 0
+    resale_price: Annotated[
+        float, Field(gt=0, description="Assumed exit price in KZT.")
+    ]
+    resale_basis: Text = Field(
+        description="Explicit rationale or comparable basis for resale_price."
+    )
+    costs: NonNegativeFloat = Field(description="Full non-shipping costs in KZT.")
+    shipping: NonNegativeFloat | None = Field(
+        default=None, description="Shipping cost in KZT; set 0 for pickup."
+    )
+    bargain: float = Field(
+        default=0,
+        ge=0,
+        lt=100,
+        description="Expected negotiation discount percent (0 to <100).",
+    )
+    minimum_profit: NonNegativeFloat = Field(
+        default=0, description="Target minimum net profit in KZT."
+    )
 
 
 def offer(
-    plan_id: PositiveInt,
-    offer_id: PositiveInt,
-    scenario: ResaleScenario | None = None,
-    include_history: bool = False,
-) -> dict:
-    """Open source fields, photos, evidence, seller and comparisons. Optional history snapshots via include_history=true. Optional one-off resale scenario in KZT replaces plan assumptions for this calculation only. Use an explicit basis and full costs, set shipping=0 for pickup."""
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    offer_id: Annotated[PositiveInt, Field(description="Target listing ID.")],
+    scenario: Annotated[
+        ResaleScenario | None,
+        Field(
+            description="One-off resale scenario in KZT (resale plans only); does not modify the plan."
+        ),
+    ] = None,
+    include_history: Annotated[
+        bool,
+        Field(
+            description="Include full version snapshots in history; false returns history_count only."
+        ),
+    ] = False,
+) -> OfferOut:
+    """Open source fields, photos, evidence, seller and comparisons. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
     with connect() as db:
         db.execute("begin")
         plan = plan_row(db, plan_id)
@@ -375,24 +704,58 @@ def offer(
         history = read("select * from history where id=? order by version", offer_id)
         for h in history:
             h["body"] = json.loads(h["body"])
+
+        seller_total = db.execute(
+            "select count(*) from offers where json_extract(body,'$.seller_id')=? and id!=?",
+            (x["seller_id"], offer_id),
+        ).fetchone()[0]
         seller = read(
             """select id,json_extract(body,'$.title') title,json_extract(body,'$.url') url from offers
-            where json_extract(body,'$.seller_id')=? and id!=?""",
+            where json_extract(body,'$.seller_id')=? and id!=?
+            order by last_seen desc, id desc limit ?""",
             x["seller_id"],
             offer_id,
+            _OFFER_LIST_LIMIT,
         )
-        reviews = read("select * from reviews where id=? and plan=?", offer_id, plan_id)
+
+        reviews_total = db.execute(
+            "select count(*) from reviews where id=? and plan=?",
+            (offer_id, plan_id),
+        ).fetchone()[0]
+        reviews = read(
+            "select * from reviews where id=? and plan=? order by at desc limit ?",
+            offer_id,
+            plan_id,
+            _OFFER_REVIEWS_LIMIT,
+        )
         for r in reviews:
             r["result"] = json.loads(r["result"])
+
+        updates_total = db.execute(
+            "select count(*) from updates where id=?", (offer_id,)
+        ).fetchone()[0]
+        updates = read(
+            "select * from updates where id=? order by rowid desc limit ?",
+            offer_id,
+            _OFFER_LIST_LIMIT,
+        )
+        updates.reverse()
+
+        photos = x.get("photos") or []
+        photos_total = len(photos)
+        if photos_total > _OFFER_LIST_LIMIT:
+            x = {**x, "photos": photos[:_OFFER_LIST_LIMIT]}
+
         end = next(
             (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
             None,
         )
-        payload = dict(
+        payload: dict[str, Any] = dict(
             offer=x,
             revision=plan["revision"],
             history_count=len(history),
             reviews=reviews,
+            reviews_total=reviews_total,
             comparison=market.quote(
                 x,
                 (
@@ -403,6 +766,7 @@ def offer(
                 config,
             ),
             same_seller=seller,
+            same_seller_total=seller_total,
             possible_reposts=[
                 dict(s, basis="same seller and title")
                 for s in seller
@@ -413,7 +777,9 @@ def offer(
                 offer_id,
                 plan_id,
             ),
-            updates=read("select * from updates where id=?", offer_id),
+            updates=updates,
+            updates_total=updates_total,
+            photos_total=photos_total,
             unavailable_after_seconds=end - x["first_seen"] if end else None,
             gaps=read(
                 "select payload from events where plan=? and kind='gap' and at>=?",
@@ -423,50 +789,101 @@ def offer(
         )
         if include_history:
             payload["history"] = history
-        return payload
+        return cast("OfferOut", payload)
 
 
 def results(
-    plan_id: PositiveInt,
-    group: Literal[
-        "all",
-        "match",
-        "unpriced",
-        "check",
-        "exclude",
-        "pending",
-        "favorite",
-        "hidden",
-        "remote",
+    plan_id: Annotated[PositiveInt, Field(description="Target plan ID.")],
+    group: Annotated[
+        Literal[
+            "all",
+            "match",
+            "unpriced",
+            "check",
+            "exclude",
+            "pending",
+            "favorite",
+            "hidden",
+            "remote",
+        ],
+        Field(
+            description="Result bucket. pending includes all listings not yet reviewed by host."
+        ),
     ] = "all",
-    text: str = "",
-    limit: Annotated[int, Field(ge=1, le=50)] | None = None,
-    cursor: str | None = None,
-    new_to_plan: PositiveInt | None = None,
-    min_price: NonNegativeFloat | None = None,
-    max_price: NonNegativeFloat | None = None,
-    category_id: PositiveInt | None = None,
-    exclude_arranged: bool = False,
-    sort: Literal["default", "price_asc", "price_desc", "newest", "discount"] = (
-        "default"
-    ),
-    compact: bool = True,
-) -> dict:
-    """Stable local snapshot. Each item has group (match, unpriced, remote, check, exclude), category_id and a normalized comparison dict. Filters (min_price, max_price, category_id, exclude_arranged) and sort apply after peer pricing so comparables stay intact. Use new_to_plan on a control search to see only IDs absent from the specified main plan. compact=true (default) returns coverage_summary instead of full coverage/gaps. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor with plan_id for next page (page_size is preserved)."""
+    text: Annotated[
+        str, Field(description="Optional local FTS5 full-text filter.")
+    ] = "",
+    limit: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            le=50,
+            description="Items per page (defaults to 10 or cursor's page_size).",
+        ),
+    ] = None,
+    cursor: Annotated[
+        str | None,
+        Field(
+            description="Pagination cursor from previous response. Omit filters or repeat the exact same filters."
+        ),
+    ] = None,
+    new_to_plan: Annotated[
+        PositiveInt | None,
+        Field(
+            description="On a control plan, return only IDs absent from this main plan ID."
+        ),
+    ] = None,
+    min_price: Annotated[
+        NonNegativeFloat | None,
+        Field(description="Minimum listing price in KZT (applied after peer pricing)."),
+    ] = None,
+    max_price: Annotated[
+        NonNegativeFloat | None,
+        Field(description="Maximum listing price in KZT (applied after peer pricing)."),
+    ] = None,
+    category_id: Annotated[
+        PositiveInt | None,
+        Field(description="Filter by OLX category ID (applied after peer pricing)."),
+    ] = None,
+    exclude_arranged: Annotated[
+        bool,
+        Field(description="Exclude listings with arranged/negotiable price_type."),
+    ] = False,
+    sort: Annotated[
+        Literal["default", "price_asc", "price_desc", "newest", "discount"],
+        Field(description="Sort order applied after peer pricing."),
+    ] = "default",
+    compact: Annotated[
+        bool,
+        Field(
+            description="true (default) returns coverage_summary; false returns full coverage and gaps."
+        ),
+    ] = True,
+) -> ResultsOut:
+    """Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price."""
+    request_filters = dict(
+        group=group,
+        text=text,
+        new_to_plan=new_to_plan,
+        min_price=min_price,
+        max_price=max_price,
+        category_id=category_id,
+        exclude_arranged=exclude_arranged,
+        sort=sort,
+    )
+    has_filters = (
+        group != "all"
+        or text != ""
+        or new_to_plan is not None
+        or min_price is not None
+        or max_price is not None
+        or category_id is not None
+        or exclude_arranged
+        or sort != "default"
+    )
     with connect() as db:
         now = time.time()
         if cursor:
-            if (
-                group != "all"
-                or text != ""
-                or new_to_plan is not None
-                or min_price is not None
-                or max_price is not None
-                or category_id is not None
-                or exclude_arranged
-                or sort != "default"
-            ):
-                raise ValueError("Do not combine filters or sort with cursor")
             token, _, offset = cursor.partition(":")
             if not offset.isdecimal() or len(offset) > 10:
                 raise ValueError("Expired or invalid view. Refresh results.")
@@ -478,6 +895,11 @@ def results(
             if not row:
                 raise ValueError("Expired or invalid view. Refresh results.")
             data = json.loads(row[0])
+            saved_filters = data.pop("filters", None)
+            if has_filters and request_filters != saved_filters:
+                raise ValueError(
+                    "Cursor filters do not match the saved view. Omit filters or call results without cursor."
+                )
             if start >= data["total"]:
                 raise ValueError("Expired or invalid view. Refresh results.")
             page_size = limit if limit is not None else data.get("page_size", 10)
@@ -499,12 +921,14 @@ def results(
                 sort=sort,
             )
             data["page_size"] = page_size
+            data["filters"] = request_filters
             db.execute("delete from views where expires<?", (now,))
             if data["total"] > page_size:
                 db.execute(
                     "insert into views values(?,?,?,?)",
                     (token, plan_id, now + 900, dump(data)),
                 )
+            data.pop("filters", None)
         items = data["items"][start : start + page_size]
         end = start + len(items)
         remaining_items = max(0, data["total"] - end)
@@ -527,7 +951,7 @@ def results(
                 if isinstance(coverage, dict)
                 else None
             )
-        return data
+        return cast("ResultsOut", data)
 
 
 TOOLS = [plan, plans, watch, sync, status, results, offer, review, mark, events]
