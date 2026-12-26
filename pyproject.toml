@@ -2,7 +2,7 @@
 name = "taberna"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["mcp>=2,<3"]
+dependencies = ["mcp>=2,<3", "pydantic>=2,<3"]
 [project.scripts]
 taberna = "taberna.app:main"
 [build-system]
