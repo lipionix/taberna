@@ -13,7 +13,7 @@ make setup
 ## Структура проекта
 
 - `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
+- `scripts/` — тонкий MCP-клиент (`client.py`), трассировка и архивы полевых симуляций (`mcp_tap.py`, `eval_archive.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии (`pilot.py`, `scenario.py`), офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
 - `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
 - `.agents/skills/` — проектные плейбуки для ИИ-агентов (Antigravity и Codex): `plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`.
 - `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), временные планы задач (`docs/plans/`) и архив закрытых аудитов (`docs/archive/`).
