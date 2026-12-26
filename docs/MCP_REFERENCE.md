@@ -129,7 +129,7 @@ Local write; req: plan_id, offer_id, version, revision, decision, reason, facts,
 | `evidence` | `object` | да | — | Fact key -> quote string, {quote, source?, value?}, or list. |
 | `unit` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | да | — | Selling unit. |
 | `question` | `string` | нет | `""` | Required if decision='check'. |
-| `conflict` | `boolean` | нет | `false` | True if sources disagree. |
+| `conflict` | `boolean` | нет | `false` | Boolean flag: true if sources disagree (not a text note). |
 | `photo_checked` | `boolean` | нет | `false` | True only after actually inspecting listing photos (e.g. via offer_photos). |
 | `duplicate_of` | `integer` \| `null` | нет | `null` | Original listing ID in same revision. |
 
@@ -223,7 +223,7 @@ Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete)
 | Поле | Тип | Обязательное | По умолчанию | Описание |
 |---|---|---|---|---|
 | `key` | `string` | да | — | Fact key stored in analysis.facts and evidence. |
-| `pattern` | `string` | да | — | Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased. |
+| `pattern` | `string` | да | — | Case-insensitive regex (max 200 chars). If value is omitted, capture group 1 (or the full match) is stored uppercased. |
 | `value` | `string` \| `integer` \| `number` \| `boolean` \| `null` | нет | `null` | Fixed value assigned on match; overrides pattern capture group. |
 | `required` | `boolean` | нет | `false` | If true, listings without this extracted fact are held in check. |
 | `scope` | `all` \| `title` \| `params` \| `title_params` \| `title_first` | нет | `"all"` | Sources scanned for this rule: all (default), title, params, title_params, or title_first (fallback to other sources only if title yields no match). |
@@ -259,7 +259,7 @@ Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete)
 | `evidence` | `object` | да | — | Fact key -> quote string, {quote, source?, value?}, or list. |
 | `unit` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | да | — | Selling unit. |
 | `question` | `string` | нет | `""` | Required if decision='check'. |
-| `conflict` | `boolean` | нет | `false` | True if sources disagree. |
+| `conflict` | `boolean` | нет | `false` | Boolean flag: true if sources disagree (not a text note). |
 | `photo_checked` | `boolean` | нет | `false` | True only after actually inspecting listing photos (e.g. via offer_photos). |
 | `duplicate_of` | `integer` \| `null` | нет | `null` | Original listing ID in same revision. |
 

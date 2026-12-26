@@ -252,6 +252,17 @@ def _visible(item: dict, group: str) -> bool:
     return True
 
 
+_COMPACT_RESALE_KEYS = (
+    "shipping_limit",
+    "shipping_limit_after_costs",
+    "break_even_resale",
+    "break_even_purchase",
+    "max_purchase",
+    "profit",
+    "bargain_profit",
+    "net_savings",
+)
+
 _EMPTY_COMPARISON: dict[str, object] = {
     "count": 0,
     "median": None,
@@ -586,6 +597,19 @@ def offer_detail(
         config = {**config, **scenario.model_dump()}
     x = next(pool(db, plan, offer_id), None)
     if not x:
+        other_plans = [
+            row[0]
+            for row in db.execute(
+                "select distinct plan from items where id=? order by plan",
+                (offer_id,),
+            ).fetchall()
+        ]
+        if other_plans:
+            plans_list = ", ".join(str(p) for p in other_plans)
+            raise ValueError(
+                f"Not found: offer {offer_id} in plan {plan_id} "
+                f"(exists in plan(s): {plans_list})"
+            )
         raise ValueError(f"Not found: offer {offer_id} in plan {plan_id}")
 
     def read(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -642,22 +666,21 @@ def offer_detail(
         (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
         None,
     )
+    comparison = market.quote(
+        x,
+        (item for item in pool(db, plan) if item["analysis"]["decision"] == "match"),
+        config,
+        allow_unverified_scenario=scenario is not None,
+    )
+    if len(comparison["examples"]) > OFFER_LIST_LIMIT:
+        comparison["examples"] = comparison["examples"][:OFFER_LIST_LIMIT]
     payload: dict[str, Any] = dict(
         offer=x,
         revision=plan["revision"],
         history_count=len(history),
         reviews=reviews,
         reviews_total=reviews_total,
-        comparison=market.quote(
-            x,
-            (
-                item
-                for item in pool(db, plan)
-                if item["analysis"]["decision"] == "match"
-            ),
-            config,
-            allow_unverified_scenario=scenario is not None,
-        ),
+        comparison=comparison,
         same_seller=seller,
         same_seller_total=seller_total,
         possible_reposts=reposts,
@@ -702,6 +725,9 @@ def offers_batch(
         if not x:
             missing.append(oid)
             continue
+        comparison = market.quote(x, matches, config)
+        if len(comparison["examples"]) > 3:
+            comparison["examples"] = comparison["examples"][:3]
         category = x.get("category")
         entry: dict[str, Any] = {
             "id": x["id"],
@@ -720,7 +746,7 @@ def offers_batch(
             "pending_detail": x["pending_detail"],
             "missing": x["missing"],
             "analysis": x["analysis"],
-            "comparison": market.quote(x, matches, config),
+            "comparison": comparison,
         }
         if include_details:
             entry["description"] = x["description"]
@@ -834,6 +860,20 @@ def results_page(
     if compact:
         if data["group"] == "pending":
             data["items"] = [brief(card) for card in items]
+        else:
+            data["items"] = [
+                {
+                    **card,
+                    "comparison": {
+                        k: v
+                        for k, v in card["comparison"].items()
+                        if not (k in _COMPACT_RESALE_KEYS and v is None)
+                    },
+                }
+                if isinstance(card.get("comparison"), dict)
+                else card
+                for card in items
+            ]
         coverage = data.pop("coverage", None)
         gaps = data.pop("gaps", [])
         data["coverage_summary"] = (

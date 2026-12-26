@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import sys
+from pathlib import Path
 
 from mcp import Client, StdioServerParameters
 from mcp.types import CallToolResult, ImageContent, TextContent
@@ -43,10 +45,16 @@ def response_text(result: CallToolResult) -> str:
     return "\n".join(parts)
 
 
-def format_result(result: CallToolResult) -> str:
+def format_result(
+    result: CallToolResult,
+    *,
+    save_images: Path | None = None,
+    prefix: str = "image",
+) -> str:
     if not result.content:
         raise ValueError("Expected an MCP response with content")
     parts: list[str] = []
+    img_idx = 0
     for block in result.content:
         if isinstance(block, TextContent):
             parts.append(block.text)
@@ -55,26 +63,77 @@ def format_result(result: CallToolResult) -> str:
                 block, "mimeType", "image"
             )
             size = len(block.data) if isinstance(block.data, str) else 0
-            parts.append(f"[image {mime} {size} b64 chars]")
+            if save_images is not None and isinstance(block.data, str):
+                save_images.mkdir(parents=True, exist_ok=True)
+                ext = mime.split("/")[-1].split(";")[0] if "/" in mime else "bin"
+                out_path = save_images / f"{prefix}_{img_idx}.{ext}"
+                out_path.write_bytes(base64.b64decode(block.data))
+                parts.append(f"[image saved: {out_path} ({mime}, {size} b64 chars)]")
+                img_idx += 1
+            else:
+                parts.append(
+                    f"[image {mime} {size} b64 chars; CLI does not display images, "
+                    "pass --save-images <dir> to save]"
+                )
         else:
             raise ValueError(f"Unsupported MCP content block: {type(block).__name__}")
     return "\n".join(parts)
 
 
+def _format_resource_contents(contents: list[object]) -> str:
+    parts: list[str] = []
+    for item in contents:
+        text = getattr(item, "text", None)
+        if isinstance(text, str):
+            parts.append(text)
+        else:
+            parts.append(repr(item))
+    return "\n".join(parts)
+
+
 async def main() -> None:
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--trace", default=None)
-    args, calls = parser.parse_known_args()
+    parser = argparse.ArgumentParser(
+        description="Thin stdio MCP client. Pass one JSON [tool, args] per argument."
+    )
+    parser.add_argument("--trace", default=None, help="Path to MCP tap trace file.")
+    parser.add_argument(
+        "--resource",
+        action="append",
+        default=[],
+        help="Read an MCP resource URI (e.g. taberna://guide/rules).",
+    )
+    parser.add_argument(
+        "--save-images",
+        type=Path,
+        default=None,
+        help="Directory to save ImageContent blocks instead of printing size only.",
+    )
+    parser.add_argument(
+        "calls",
+        nargs="*",
+        help="Tool calls as JSON arrays, e.g. '[\"plans\", {}]'.",
+    )
+    args = parser.parse_args()
     async with Client(server_parameters(args.trace), raise_exceptions=True) as client:
-        if not calls:
+        if not args.calls and not args.resource:
             print(client.instructions)
             for tool in (await client.list_tools()).tools:
                 print(tool.name, tool.description, json.dumps(tool.input_schema))
             return
-        for line in calls:
+        for uri in args.resource:
+            res = await client.read_resource(uri)
+            print(_format_resource_contents(list(res.contents)), flush=True)
+        for call_idx, line in enumerate(args.calls):
             name, tool_args = json.loads(line)
             result = await client.call_tool(name, tool_args)
-            print(format_result(result), flush=True)
+            print(
+                format_result(
+                    result,
+                    save_images=args.save_images,
+                    prefix=f"{call_idx}_{name}",
+                ),
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

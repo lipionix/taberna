@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активный план**: нет (выполненный `eval-archive.md` реализован и удалён).
-- **Последний этап** — `scripts/mcp_tap.py` + `scripts/eval_archive.py` (`pack`/`list`/`show`/`compare`/`unpack`) + `--trace` и многоблочные ответы в `scripts/client.py` + интеграция в `field-eval` и `AGENTS.md`. `src/taberna/`, SQLite v3 и MCP-контракт не менялись.
-- **Следующий шаг**: по запросу — независимая выборка пилота / экспорт избранного в Markdown / полевая симуляция `field-eval` с автоматическим архивированием в `.private/evals/`.
-- **Не проверены** живой OLX, независимая выборка пилота и `make smoke-systemd` на этом этапе.
+- **Активный план**: нет (`docs/plans/` пуст; план `field-eval-p0-p2.md` реализован и удалён).
+- **Последний этап** — выполнены фиксы P0.1–P0.3, P1.1–P1.3, P2.1–P2.2 по итогам 4 живых `field-eval` прогонов (`selection.py`, `pricing.py`, `catalog.py`, `instructions.md`, `guides.py`, `schemas.py`, `scripts/client.py`, тесты, `docs/MCP_REFERENCE.md`, снапшот контракта).
+- **Следующий шаг**: при необходимости провести повторный `field-eval` на свежем MCP для проверки исправлений на живом OLX (не забудьте перезапустить `taberna` MCP в IDE после коммита).
+- **Не проверены** живой OLX на новых исправлениях, независимая выборка пилота и `make smoke-systemd`.

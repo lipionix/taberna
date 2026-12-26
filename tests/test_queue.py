@@ -442,3 +442,64 @@ class ReviewQueue(Case):
         ]
         self.assertEqual(desc_ids[:2], [5, 6])
         self.assertEqual(set(desc_ids[2:]), {1, 2, 3, 4})
+
+    def test_offers_examples_capped_compact_resale_omitted_and_cross_plan_hint(self):
+        items = [
+            dict(
+                lot(i, price=10000 + i * 100, desc="Товар исправен"),
+                title=f"Товар ABC100 номер {i}",
+                user={"id": 1000 + i},
+            )
+            for i in range(1, 26)
+        ]
+        p1 = self.prepare(
+            items,
+            rules=api.Rules(
+                unit_default="piece",
+                compare_keys=["model"],
+                extract=[api.ExtractRule(key="model", pattern=r"\bABC100\b")],
+            ),
+        )
+        batch = api.offers(p1, [1, 2, 3], include_details=False)
+        self.assertEqual(batch["offers"][0]["comparison"]["count"], 24)
+        self.assertEqual(len(batch["offers"][0]["comparison"]["examples"]), 3)
+        detail = api.offer(p1, 1)
+        self.assertEqual(detail["comparison"]["count"], 24)
+        self.assertEqual(len(detail["comparison"]["examples"]), 20)
+
+        compact_page = api.results(p1, "all", limit=10, compact=True)
+        full_page = api.results(p1, "all", limit=10, compact=False)
+        resale_keys = (
+            "shipping_limit",
+            "shipping_limit_after_costs",
+            "break_even_resale",
+            "break_even_purchase",
+            "max_purchase",
+            "profit",
+            "bargain_profit",
+            "net_savings",
+        )
+        self.assertTrue(
+            all(
+                not any(k in card["comparison"] for k in resale_keys)
+                for card in compact_page["items"]
+            )
+        )
+        self.assertTrue(
+            any(
+                any(k in card["comparison"] for k in resale_keys)
+                for card in full_page["items"]
+            )
+        )
+
+        p2 = api.plan(
+            api.Config(
+                goal="Другой товар",
+                mode="personal",
+                queries=["товар"],
+                ranked=[],
+                categories=[1],
+            )
+        )["id"]
+        with self.assertRaisesRegex(ValueError, rf"exists in plan\(s\): {p1}"):
+            api.offer(p2, 1)

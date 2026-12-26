@@ -347,7 +347,7 @@ def quote(
     result["examples"] = examples
     result["count"] = len(examples)
     if not examples:
-        result["reason"] = "Нет независимых сопоставимых предложений"
+        result["reason"] = "Нет независимых сопоставимых предложений (нужно ≥3)"
         return result
     prices = [e["price"] for e in examples]
     midpoint = median(prices)
@@ -356,7 +356,7 @@ def quote(
     if len(prices) >= 2 and prices[-1] / prices[0] >= 2:
         result["warnings"].append("Большой разброс цен аналогов")
     if len(prices) < 3:
-        result["reason"] = "Меньше трёх аналогов, процент скидки не рассчитан"
+        result["reason"] = "Меньше 3 независимых аналогов, процент скидки не рассчитан"
     else:
         result["discount_pct"] = round((midpoint - target_price) / midpoint * 100, 2)
         result["reason"] = "Сравнение с медианой цен предложений"

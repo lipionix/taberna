@@ -291,6 +291,35 @@ def _join_units(text: str) -> str:
     )
 
 
+def _is_decisive_mismatch(
+    key: str,
+    actual: object,
+    expected: tuple,
+    sources: set[str],
+    rules: dict | None,
+    required_rule_keys: set[str],
+    mismatches: set[str],
+) -> bool:
+    inferred = key == "model" and not any(
+        rule["key"] == key for rule in (rules or {}).get("extract", [])
+    )
+    if inferred:
+        # Different numbers in one explicit series (e.g. T14 vs T15).
+        return (
+            "title" in sources
+            and isinstance(actual, str)
+            and any(
+                isinstance(exp, str)
+                and (series := re.fullmatch(r"([A-Z]+)\d+", exp))
+                and re.fullmatch(series[1] + r"\d+", actual)
+                for exp in expected
+            )
+        )
+    return (rules is None or key in required_rule_keys) and (
+        sources != {"description"} or len(mismatches) > 1
+    )
+
+
 def _match_target(
     target: dict,
     facts: dict,
@@ -323,6 +352,7 @@ def _match_target(
         and facts.get(key) not in (None, "unknown", *expected)
     }
     uncertain = []
+    soft_mismatch: list[str] = []
     for key in sorted(keys):
         expected = target_values(target.get(key))
         actual = facts.get(key)
@@ -331,28 +361,27 @@ def _match_target(
                 continue
             if actual not in (None, "unknown"):
                 sources = {entry["source"] for entry in evidence.get(key, [])}
-                inferred = key == "model" and not any(
-                    rule["key"] == key for rule in (rules or {}).get("extract", [])
-                )
-                if inferred:
-                    # Different numbers in one explicit series (e.g. T14 vs T15).
-                    decisive = (
-                        "title" in sources
-                        and isinstance(actual, str)
-                        and any(
-                            isinstance(exp, str)
-                            and (series := re.fullmatch(r"([A-Z]+)\d+", exp))
-                            and re.fullmatch(series[1] + r"\d+", actual)
-                            for exp in expected
-                        )
-                    )
-                else:
-                    decisive = sources != {"description"} or len(mismatches) > 1
-                if decisive:
+                if _is_decisive_mismatch(
+                    key,
+                    actual,
+                    expected,
+                    sources,
+                    rules,
+                    required_rule_keys,
+                    mismatches,
+                ):
                     return ("exclude", f"Не совпадает характеристика «{key}»", "")
+                if rules is not None and key not in required_rule_keys:
+                    soft_mismatch.append(key)
             uncertain.append(key)
         elif key in required_rule_keys and actual in (None, "unknown"):
             uncertain.append(key)
+    if soft_mismatch:
+        return (
+            "check",
+            f"Не совпадает характеристика «{soft_mismatch[0]}»",
+            _question(uncertain),
+        )
     if uncertain:
         return (
             "check",
@@ -463,7 +492,6 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
         decision == "match"
         and offer.get("price")
         and profile.is_currency(offer.get("currency"))
-        and facts.get("price_unit") not in (None, "unknown")
         and has_other_price(offer)
     ):
         decision, reason, question = (

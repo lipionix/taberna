@@ -1474,7 +1474,7 @@
                 "type": "string"
               },
               "pattern": {
-                "description": "Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased.",
+                "description": "Case-insensitive regex (max 200 chars). If value is omitted, capture group 1 (or the full match) is stored uppercased.",
                 "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
@@ -2440,7 +2440,7 @@
         "properties": {
           "conflict": {
             "default": false,
-            "description": "True if sources disagree.",
+            "description": "Boolean flag: true if sources disagree (not a text note).",
             "type": "boolean"
           },
           "decision": {
@@ -2780,7 +2780,7 @@
             "properties": {
               "conflict": {
                 "default": false,
-                "description": "True if sources disagree.",
+                "description": "Boolean flag: true if sources disagree (not a text note).",
                 "type": "boolean"
               },
               "decision": {

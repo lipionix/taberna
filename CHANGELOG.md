@@ -20,6 +20,16 @@
 
 ### Исправлено
 
+- Фиксы P0–P2 по итогам 4 живых `field-eval` прогонов на `olx.kz` (архивы в `.private/evals/`):
+  - **P0.1 (`market/selection.py`)**: несовпадение необязательных `compare_keys` больше не исключает лот — такие расхождения переводятся в `check`; жёсткий `exclude` сохранён только для `required: true` правил и выведенных серий модели (`rules is None`).
+  - **P0.2 (`catalog.py`)**: ограничена длина `comparison.examples` в `offer()` (`OFFER_LIST_LIMIT = 20`) и `offers()` (до 3 примеров) при сохранении полного `comparison.count`.
+  - **P0.3 (`market/selection.py`)**: убран гейт `price_unit not in (None, "unknown")` перед `has_other_price()`, чтобы расхождение цены в поле и тексте переводило `match` в `check` даже без `unit_default`.
+  - **P1.1 (`catalog.py`)**: `results(..., compact=true)` для групп `!= "pending"` теперь убирает пустые `None`-поля `resale` из `comparison`.
+  - **P1.2 (`instructions.md`, `guides.py`, `schemas.py`)**: добавлены ограничения `mode: "personal" | "resale"`, лимит `extract.pattern` (200 символов) и совет по комбо-атрибутам, `conflict: bool`, порог ≥3 аналогов для `group="match"` vs `group="unpriced"`, и значение `price_type="arranged"`; синхронизировано описание `compare_keys` в `taberna://guide/rules`.
+  - **P1.3 (`catalog.py`)**: ошибка `offer(plan_id, offer_id)` теперь подсказывает, в каких других планах существует этот `offer_id`.
+  - **P2.1 (`scripts/client.py`)**: исправлен `--help` (код 0), добавлены `--resource <uri>` и `--save-images <dir>` с явным сообщением о том, что CLI не отображает изображения.
+  - **P2.2 (`market/pricing.py`)**: в `comparison.reason` явно указан минимальный порог `(нужно ≥3)` / `Меньше 3 независимых аналогов`.
+
 - MCP UX hardening для слабых моделей и lazy/codemode-харнессов: первые ≤120 символов docstring всех 13 инструментов в `api.py` теперь содержат обязательные аргументы, числовые лимиты, ключевые поля ответа и признак локальности/HTTP; в `instructions.md` расширены `Quick signatures` до всех 13 инструментов и добавлены правила по бюджету (`max_price` + `group="unpriced"`), дедупликации планов (`new_to_plan`) и запрету скрывать `remaining_items` / `unfinished_full` (синхронизировано с `guides.py`); в `scripts/gen_mcp_docs.py` экранирован `|` в описаниях инструментов; добавлен регрессионный тест префиксов `[:120]` в `tests/test_contract.py`.
 - Многозначные цели (`goal` / `criteria` / `queries` / `ranked`) с правилами `ExtractRule` больше не теряются при извлечении целевых фактов (`requested_facts` возвращает кортежи значений, `_scope_matches` всегда разрешает `source="plan"`, а `selection.py` и `queue.py` поддерживают кортежи через `target_values`). Явные формулировки дефекта в тексте (`есть нюанс/минус/дефект/проблем`, `из минусов`) переводят `match` в `check` даже при `require_working=false`.
 - MCP-сервер (`_StrictMCPServer` в `app.py`) теперь отклоняет неизвестные верхнеуровневые аргументы инструментов с `ToolError` и перечнем допустимых параметров, а в `input_schema` всех инструментов выставляется `additionalProperties: false`.

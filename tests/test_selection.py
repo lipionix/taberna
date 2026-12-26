@@ -307,12 +307,25 @@ class FieldEdgeCasesTest(unittest.TestCase):
                 "compare_keys": ["code"],
             },
         }
+        for item in (
+            dict(title="X20"),
+            dict(title="Device", params={"code": "X20"}),
+            dict(title="Device", description="X20"),
+        ):
+            self.assertEqual(market.assess(item, plan)["decision"], "check")
+        req_plan = {
+            "goal": "X10",
+            "rules": {
+                "extract": [{"key": "code", "pattern": r"\bX\d+\b", "required": True}],
+                "compare_keys": ["code"],
+            },
+        }
         for item, expected in [
             (dict(title="X20"), "exclude"),
             (dict(title="Device", params={"code": "X20"}), "exclude"),
             (dict(title="Device", description="X20"), "check"),
         ]:
-            self.assertEqual(market.assess(item, plan)["decision"], expected)
+            self.assertEqual(market.assess(item, req_plan)["decision"], expected)
 
     def test_exchange_with_sale_clues(self):
         for text in ("Продам за 250 000 тг или обмен", "250 тыс", "Продам или обменяю"):
@@ -912,6 +925,21 @@ class UxSimulationRegressionTest(Case):
             assess({"title": "Model Gamma", "description": "good"}, plan_const)[
                 "decision"
             ],
+            "check",
+        )
+        plan_const_req = {
+            **plan_const,
+            "rules": {
+                **plan_const["rules"],
+                "extract": [
+                    {**r, "required": True} for r in plan_const["rules"]["extract"]
+                ],
+            },
+        }
+        self.assertEqual(
+            assess({"title": "Model Gamma", "description": "good"}, plan_const_req)[
+                "decision"
+            ],
             "exclude",
         )
 
@@ -962,7 +990,7 @@ class UxSimulationRegressionTest(Case):
             assess({"title": "Brand Gamma", "description": ""}, plan_elliptic)[
                 "decision"
             ],
-            "exclude",
+            "check",
         )
 
         # 3. Multi-value capture group and compare_keys isolation.
@@ -1014,7 +1042,7 @@ class UxSimulationRegressionTest(Case):
         }
         self.assertEqual(beta_item["analysis"]["decision"], "match")
         self.assertEqual(
-            assess({"title": "Device Gen3"}, plan_cap)["decision"], "exclude"
+            assess({"title": "Device Gen3"}, plan_cap)["decision"], "check"
         )
         # Beta must NOT be compared against Gen1 peers.
         cmp_beta = quote(beta_item, alpha_items, plan_cap)
@@ -1098,3 +1126,20 @@ class UxSimulationRegressionTest(Case):
                 self.assertEqual(res["decision"], "check")
         clean = assess({"title": "Widget X1", "description": "без дефектов"}, plan)
         self.assertEqual(clean["decision"], "match")
+
+    def test_other_price_checked_without_unit_default(self):
+        from taberna.market import assess
+
+        plan = {"goal": "Widget X1", "mode": "personal", "other_cities": True}
+        res = assess(
+            {
+                "title": "Widget X1",
+                "price": 33000,
+                "currency": "KZT",
+                "description": "Цена 40 тыс., торга нет",
+            },
+            plan,
+        )
+        self.assertEqual(res["decision"], "check")
+        self.assertEqual(res["unit"], "unknown")
+        self.assertIn("другая сумма", res["reason"])

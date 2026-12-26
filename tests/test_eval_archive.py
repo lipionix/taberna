@@ -147,7 +147,8 @@ class TestMcpTapAndClient(unittest.TestCase):
         self.assertEqual(mcp_client.response_text(result), "Photo summary")
         rendered = mcp_client.format_result(result)
         self.assertIn("Photo summary", rendered)
-        self.assertIn("[image image/jpeg 8 b64 chars]", rendered)
+        self.assertIn("[image image/jpeg 8 b64 chars;", rendered)
+        self.assertIn("--save-images", rendered)
 
     def test_end_to_end_stdio_proxy_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

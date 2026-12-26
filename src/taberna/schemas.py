@@ -96,7 +96,9 @@ ReviewEvidence = Annotated[
 ]
 ReviewUnit = Annotated[Unit, Field(description="Selling unit.")]
 ReviewQuestion = Annotated[str, Field(description="Required if decision='check'.")]
-ReviewConflict = Annotated[bool, Field(description="True if sources disagree.")]
+ReviewConflict = Annotated[
+    bool, Field(description="Boolean flag: true if sources disagree (not a text note).")
+]
 ReviewPhotoChecked = Annotated[
     bool,
     Field(
@@ -594,7 +596,10 @@ class ExtractRule(BaseModel):
     )
     key: Text = Field(description="Fact key stored in analysis.facts and evidence.")
     pattern: Pattern = Field(
-        description="Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased."
+        description=(
+            "Case-insensitive regex (max 200 chars). If value is omitted, "
+            "capture group 1 (or the full match) is stored uppercased."
+        )
     )
     value: FactValue = Field(
         default=None,

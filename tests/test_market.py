@@ -524,3 +524,9 @@ class BacklogRegressions(unittest.TestCase):
         result = quote(offer(1), peers + [offer(7, 17000)], plan)
         self.assertEqual(result["median"], 18000)
         self.assertFalse(any("по РК" in w for w in result["warnings"]))
+
+    def test_quote_reason_states_minimum_peer_threshold(self):
+        empty = quote(offer(1), [], RAM)
+        self.assertIn("≥3", empty["reason"])
+        few = quote(offer(1), [offer(2, 18000), offer(3, 19000)], RAM)
+        self.assertIn("3", few["reason"])

@@ -27,14 +27,15 @@ Prompts available: `search_personal`, `evaluate_resale`, `triage_queue`, `check_
 - Use `exclude_text` for title and description only. Use `exclude_params` for structured fields.
 - Quick signatures (unknown top-level arguments are rejected):
   - `plans() -> {plans}` includes items_in_scope, pending_reviews, favorites_count, unfinished_full, gaps_count. In plans, status and results, checked_age_seconds is the age of the last check or null if unknown.
-  - `plan(config={goal, mode, criteria: str, queries: [str], ranked: [{query, category_id?}], categories: [int], rules?: {extract: [ExtractRule], ...}}, replace?) -> {id, revision, state}`
+  - `plan(config={goal, mode: "personal"|"resale", criteria: str, queries: [str], ranked: [{query, category_id?}], categories: [int], rules?: {extract: [ExtractRule], ...}}, replace?) -> {id, revision, state}`
+  - `extract.pattern` max length is 200 chars; for combo attributes (e.g. 2-in-1), use separate boolean keys so different values on one key do not set `conflict=true`.
   - `sync(plan_id, budget=8 [1..100], mode="resume"|"full"|"fresh"|"retry") -> {plan, run, items_in_scope, pending_reviews, ...}`
   - `status(plan_id, run_id?) -> {plan, run, items_in_scope, pending_reviews, categories_seen, access}`
-  - `results(plan_id, group=..., limit<=50 [def 15 pending / 10 other], min_price?, max_price?, include_unpriced=false, text?, category_id?, new_to_plan?, cursor?, compact=true) -> {items, total, remaining_items, truncated, cursor, overlap}` (no `offset`)
+  - `results(plan_id, group=..., limit<=50 [def 15 pending / 10 other], min_price?, max_price?, include_unpriced=false, text?, category_id?, new_to_plan?, cursor?, compact=true) -> {items, total, remaining_items, truncated, cursor, overlap}` (no `offset`). `group="match"` requires >=3 independent peers; otherwise `match` lots appear in `group="unpriced"` (still counted in `visible_decisions.match`). `price_type="arranged"` on OLX.kz means negotiable price with a real asking amount.
   - `offers(plan_id, offer_ids [1..25], include_details=true) -> {revision, offers, missing}`
   - `offer(plan_id, offer_id, scenario?, include_history=false) -> {offer, comparison, revision, photos_total, ...}`
   - `offer_photos(plan_id, offer_id, indices?, limit=3 [1..4], max_dim=1024 [320..1600]) -> {loaded, errors, ...} + ImageContent`
-  - `review_batch(plan_id, items [1..25]) -> {saved, errors, saved_count, error_count}` (or single `review(...)`)
+  - `review_batch(plan_id, items [1..25]) -> {saved, errors, saved_count, error_count}` (or single `review(...)`; `conflict` is a `bool`, not a string)
   - `mark(plan_id, offer_id, note?, favorite?, hidden?)`, `events(plan_id, after=0, limit=30 [1..100])`, `watch(plan_id, action)`
 - When the user specifies an explicit budget, filter `results` with `max_price` immediately and check `unpriced_excluded` (missing prices before final group routing). Repeat with `include_unpriced=true` to inspect those listings. Check `group="unpriced"` separately for matches without a discount estimate.
 - When running multiple plans for the same topic, deduplicate additional plans via `results(plan_id=<extra>, new_to_plan=<main>)` instead of re-scanning overlapping IDs.
