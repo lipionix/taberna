@@ -601,14 +601,18 @@ def results_page(
     if cursor:
         token, _, offset = cursor.partition(":")
         if not offset.isdecimal() or len(offset) > 10:
-            raise ValueError("Expired or invalid view. Refresh results.")
+            raise ValueError(
+                "Expired or invalid view. Refresh results without cursor using the same filters."
+            )
         start = int(offset)
         row = db.execute(
             "select body from views where token=? and plan=? and expires>?",
             (token, plan_id, now),
         ).fetchone()
         if not row:
-            raise ValueError("Expired or invalid view. Refresh results.")
+            raise ValueError(
+                "Expired or invalid view. Refresh results without cursor using the same filters."
+            )
         data = json.loads(row[0])
         saved_filters = data.pop("filters", None)
         if has_filters and request_filters != saved_filters:
@@ -616,7 +620,9 @@ def results_page(
                 "Cursor filters do not match the saved view. Omit filters or call results without cursor."
             )
         if start >= data["total"]:
-            raise ValueError("Expired or invalid view. Refresh results.")
+            raise ValueError(
+                "Expired or invalid view. Refresh results without cursor using the same filters."
+            )
         page_size = limit if limit is not None else data.get("page_size", 10)
     else:
         token = secrets.token_hex(12)

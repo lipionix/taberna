@@ -71,7 +71,19 @@ ReviewFacts = Annotated[
 ]
 ReviewEvidence = Annotated[
     dict[str, EvidenceValue],
-    Field(description="Fact key -> quote string, {quote, source?, value?}, or list."),
+    Field(
+        description="Fact key -> quote string, {quote, source?, value?}, or list.",
+        examples=[
+            {
+                "condition": "working",
+                "price_unit": {
+                    "quote": "price for the full set",
+                    "source": "description",
+                    "value": "kit",
+                },
+            }
+        ],
+    ),
 ]
 ReviewUnit = Annotated[Unit, Field(description="Selling unit.")]
 ReviewQuestion = Annotated[str, Field(description="Required if decision='check'.")]
@@ -100,10 +112,35 @@ class PlansOut(TypedDict):
     plans: list[PlanRow]
 
 
+class CategorySeen(TypedDict):
+    category_id: Annotated[int | None, Field(description="OLX category ID.")]
+    count: Annotated[int, Field(description="Listings observed in this category.")]
+
+
+class OverlapInfo(TypedDict):
+    other_plan: Annotated[int, Field(description="Main plan ID compared against.")]
+    other_revision: Annotated[int, Field(description="Revision of the compared plan.")]
+    other_checked: Annotated[
+        float | None, Field(description="Last check timestamp of the compared plan.")
+    ]
+    common: Annotated[int, Field(description="IDs present in both plans.")]
+    only_here: Annotated[int, Field(description="IDs unique to this control plan.")]
+    only_other: Annotated[int, Field(description="IDs unique to the compared plan.")]
+
+
+class CoverageSummary(TypedDict):
+    run_id: Annotated[int | None, Field(description="Run ID covered by this summary.")]
+    search_ids: Annotated[
+        int | None, Field(description="Distinct listing IDs found via search segments.")
+    ]
+    gaps_count: Annotated[int, Field(description="Number of recorded crawl gaps.")]
+    remaining: Annotated[int, Field(description="Pending segments/pages in the run.")]
+
+
 class StatusOut(TypedDict):
     plan: PlanRow
     run: Any
-    categories_seen: list[dict[str, Any]]
+    categories_seen: list[CategorySeen]
     access: AccessState
 
 
@@ -179,10 +216,10 @@ class ResultsOut(TypedDict):
     error: str | None
     unfinished_full: int | None
     remaining: int
-    overlap: Any
+    overlap: OverlapInfo | None
     visible_decisions: dict[str, int]
     pending_reviews: int
-    categories_seen: list[dict[str, Any]]
+    categories_seen: list[CategorySeen]
     total: int
     items: list[dict[str, Any]]
     page_size: int
@@ -192,7 +229,7 @@ class ResultsOut(TypedDict):
     cursor: str | None
     coverage: NotRequired[dict[str, Any] | None]
     gaps: NotRequired[list[Any]]
-    coverage_summary: NotRequired[Any]
+    coverage_summary: NotRequired[CoverageSummary | None]
 
 
 def _compile_safe_regex(pattern: str) -> None:
@@ -213,7 +250,24 @@ class RankedQuery(BaseModel):
 
 
 class ExtractRule(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "key": "brand",
+                    "pattern": r"\b(acme|globex)\b",
+                    "required": True,
+                },
+                {
+                    "key": "price_unit",
+                    "pattern": r"\bfor the set\b",
+                    "value": "kit",
+                },
+            ]
+        },
+    )
     key: Text = Field(description="Fact key stored in analysis.facts and evidence.")
     pattern: Pattern = Field(
         description="Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased."
@@ -235,7 +289,27 @@ class ExtractRule(BaseModel):
 
 
 class Rules(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "require_working": True,
+                    "require_unit": "piece",
+                    "exclude_title": [r"\bcase only\b"],
+                    "compare_keys": ["brand", "capacity"],
+                    "extract": [
+                        {
+                            "key": "brand",
+                            "pattern": r"\b(acme|globex)\b",
+                            "required": True,
+                        }
+                    ],
+                }
+            ]
+        },
+    )
     exclude_title: list[Pattern] = Field(
         default_factory=list,
         max_length=50,
@@ -387,7 +461,21 @@ class ReviewBatchItem(BaseModel):
 
 class ResaleScenario(BaseModel):
     model_config = ConfigDict(
-        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+        extra="forbid",
+        allow_inf_nan=False,
+        str_strip_whitespace=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "resale_price": 18000,
+                    "resale_basis": "Median of 4 comparable Almaty listings",
+                    "costs": 1000,
+                    "shipping": 500,
+                    "bargain": 0,
+                    "minimum_profit": 2500,
+                }
+            ]
+        },
     )
     resale_price: Annotated[
         float, Field(gt=0, description="Assumed exit price in KZT.")

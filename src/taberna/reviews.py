@@ -27,11 +27,15 @@ def _validate_review(item: ReviewBatchItem) -> None:
     if not item.reason.strip():
         raise ValueError("Reason must not be empty")
     if item.conflict and item.decision != "check":
-        raise ValueError("Conflicts require decision='check'")
+        raise ValueError(
+            "Conflicts require decision='check' (set decision='check' and provide a seller question)"
+        )
     if item.decision == "check" and not item.question.strip():
-        raise ValueError("Missing seller question")
+        raise ValueError("Missing seller question (required when decision='check')")
     if item.facts.get("price_unit") not in (None, "unknown", item.unit):
-        raise ValueError("Unit conflicts with price_unit")
+        raise ValueError(
+            f"Unit conflicts with price_unit ('{item.unit}' vs '{item.facts.get('price_unit')}'); align unit and facts.price_unit"
+        )
 
 
 def save_review(
@@ -55,11 +59,13 @@ def save_review(
         plan_id,
         item.offer_id,
     )
-    if (row["version"], plan_row(db, plan_id)["revision"]) != (
-        item.version,
-        item.revision,
-    ):
-        raise ValueError("Version conflict. Reopen offer and reassess.")
+    actual_version = row["version"]
+    actual_revision = plan_row(db, plan_id)["revision"]
+    if (actual_version, actual_revision) != (item.version, item.revision):
+        raise ValueError(
+            f"Version conflict. Expected version={actual_version}, revision={actual_revision}; "
+            "reopen offer and reassess."
+        )
     if row["scope"] != item.revision:
         raise ValueError("Outside current search")
     if item.photo_checked and not json.loads(row["body"])["photos"]:

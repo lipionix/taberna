@@ -180,3 +180,100 @@ class ContractTest(unittest.TestCase):
         ):
             main()
         mock_run.assert_called_once_with()
+
+    def test_mcp_contract_snapshot_matches_server(self) -> None:
+        from pathlib import Path
+
+        from scripts.gen_mcp_docs import SNAP_PATH, build_snapshot
+
+        expected = json.loads(Path(SNAP_PATH).read_text(encoding="utf-8"))
+        actual = build_snapshot()
+        self.assertEqual(
+            actual,
+            expected,
+            "MCP contract changed. Run `make docs-sync` and update instructions.md/guides if needed.",
+        )
+
+    def test_instructions_cover_tools_resources_prompts_and_modes(self) -> None:
+        import asyncio
+
+        server = _build_server()
+        tools = asyncio.run(server.list_tools())
+        resources = asyncio.run(server.list_resources())
+        prompts = asyncio.run(server.list_prompts())
+
+        for tool in tools:
+            with self.subTest(tool=tool.name):
+                self.assertIn(tool.name, INSTRUCTIONS)
+        for res in resources:
+            with self.subTest(resource=str(res.uri)):
+                self.assertIn(str(res.uri), INSTRUCTIONS)
+        for prompt in prompts:
+            with self.subTest(prompt=prompt.name):
+                self.assertIn(prompt.name, INSTRUCTIONS)
+        for mode in ("resume", "full", "fresh", "retry"):
+            with self.subTest(sync_mode=mode):
+                self.assertIn(mode, INSTRUCTIONS)
+
+    def test_mcp_resources_and_prompts_readable(self) -> None:
+        import asyncio
+        import os
+        import tempfile
+
+        server = _build_server()
+        resources = asyncio.run(server.list_resources())
+        self.assertEqual(
+            {str(r.uri) for r in resources},
+            {
+                "taberna://guide/rules",
+                "taberna://guide/review-contract",
+                "taberna://guide/workflows",
+                "taberna://plans",
+            },
+        )
+        for uri in (
+            "taberna://guide/rules",
+            "taberna://guide/review-contract",
+            "taberna://guide/workflows",
+        ):
+            content = asyncio.run(server.read_resource(uri))
+            self.assertTrue(content)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"TABERNA_HOME": tmp}),
+        ):
+            plans_res = asyncio.run(server.read_resource("taberna://plans"))
+            self.assertTrue(plans_res)
+            raw = (
+                plans_res[0].content
+                if hasattr(plans_res[0], "content")
+                else str(plans_res[0])
+            )
+            self.assertEqual(json.loads(raw), {"plans": []})
+
+        prompts = asyncio.run(server.list_prompts())
+        self.assertEqual(
+            {p.name for p in prompts},
+            {"search_personal", "evaluate_resale", "triage_queue", "check_updates"},
+        )
+        p1 = asyncio.run(server.get_prompt("search_personal", {"goal": "widget"}))
+        self.assertTrue(p1.messages)
+        p2 = asyncio.run(
+            server.get_prompt(
+                "search_personal", {"goal": "widget", "budget_kzt": "10000"}
+            )
+        )
+        self.assertIn("10000", str(p2.messages[0].content))
+        p3 = asyncio.run(server.get_prompt("evaluate_resale", {"goal": "widget"}))
+        self.assertTrue(p3.messages)
+        p4 = asyncio.run(
+            server.get_prompt(
+                "evaluate_resale", {"goal": "widget", "target_profit_kzt": "5000"}
+            )
+        )
+        self.assertIn("5000", str(p4.messages[0].content))
+        p5 = asyncio.run(server.get_prompt("triage_queue", {"plan_id": "1"}))
+        self.assertIn("plan 1", str(p5.messages[0].content))
+        p6 = asyncio.run(server.get_prompt("check_updates", {"plan_id": "1"}))
+        self.assertIn("plan 1", str(p6.messages[0].content))

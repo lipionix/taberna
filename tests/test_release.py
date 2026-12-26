@@ -57,8 +57,10 @@ class Release(Case):
         compact = api.results(1, group="check", limit=1)
         self.assertNotIn("coverage", compact)
         self.assertNotIn("gaps", compact)
-        self.assertEqual(compact["coverage_summary"]["search_ids"], 2)
-        self.assertEqual(compact["coverage_summary"]["gaps_count"], 0)
+        summary = compact["coverage_summary"]
+        assert summary is not None
+        self.assertEqual(summary["search_ids"], 2)
+        self.assertEqual(summary["gaps_count"], 0)
         self.assertEqual(compact["page_size"], 1)
         self.assertEqual(compact["offset"], 0)
         self.assertEqual(compact["remaining_items"], compact["total"] - 1)

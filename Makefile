@@ -1,6 +1,6 @@
 PYTHON ?= 3.13
 
-.PHONY: help sync lock-check lint format format-check typecheck shellcheck test-fast test build smoke smoke-systemd clean check
+.PHONY: help sync lock-check docs-sync docs-check lint format format-check typecheck shellcheck test-fast test build smoke smoke-systemd clean check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -10,6 +10,12 @@ sync: ## Install locked dependencies for PYTHON
 
 lock-check: ## Verify uv.lock matches pyproject.toml
 	uv lock --check
+
+docs-sync: ## Regenerate docs/MCP_REFERENCE.md and tests/mcp_contract.snapshot.json
+	uv run --locked python -m scripts.gen_mcp_docs
+
+docs-check: ## Verify MCP reference docs and snapshot match the server
+	uv run --locked python -m scripts.gen_mcp_docs --check
 
 lint: ## Run ruff linter
 	uv run --locked ruff check src scripts tests
@@ -48,4 +54,4 @@ smoke-systemd: ## Offline smoke test including temporary systemd user unit
 clean: ## Remove build and cache artifacts
 	rm -rf dist build .coverage .coverage.* .ruff_cache .pytest_cache
 
-check: lock-check lint format-check typecheck shellcheck test build smoke ## Run full verification suite (no systemd)
+check: lock-check docs-check lint format-check typecheck shellcheck test build smoke ## Run full verification suite (no systemd)

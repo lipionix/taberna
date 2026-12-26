@@ -1,0 +1,176 @@
+"""MCP resources (guides and dynamic plans) and prompt templates."""
+
+RULES_GUIDE = """# Taberna: Declarative `Config.rules` Guide
+
+Taberna's core is category-agnostic. Pass optional declarative `rules` inside `plan(config=...)` to express filters, regex extractors, comparison keys, and selling-unit rules for any product type.
+
+## Fields
+
+- `exclude_title`: list of case-insensitive regexes (max 50, <=200 chars each) excluding listings by title.
+- `exclude_text`: list of case-insensitive regexes (max 50) excluding listings by full text (title + description + params).
+- `require_text`: list of regexes (max 30) that must **all** match the listing text.
+- `require_working`: boolean (`false` default). If `true`, listings need explicit working-condition wording before matching.
+- `extract`: list of `ExtractRule` objects (max 30):
+  - `key`: fact name stored in `analysis.facts` and `analysis.evidence`.
+  - `pattern`: case-insensitive regex. If `value` is omitted, capture group 1 (or the full match) is stored uppercased.
+  - `value`: optional fixed scalar (`str | int | float | bool | null`) overriding the capture group.
+  - `required`: if `true`, listings missing this fact are held in `check`.
+- `compare_keys`: list of fact keys (max 20) used alongside `unit` to group comparable price peers.
+- `unit_default`: fallback selling unit (`unknown`, `piece`, `kit`, `pair`, `body`).
+- `require_unit`: optional required unit (`piece`, `kit`, `pair`, `body`); mismatched units are held or excluded.
+
+## Regex constraints
+
+- All regexes are compiled with `re.IGNORECASE`.
+- Nested quantifiers such as `(a+)+` are rejected to prevent catastrophic backtracking.
+
+## Generic example
+
+```json
+{
+  "goal": "Example product",
+  "queries": ["keyword 1", "keyword 2"],
+  "ranked": [{"query": "brand", "category_id": 100}],
+  "categories": [100],
+  "rules": {
+    "require_working": true,
+    "require_unit": "piece",
+    "exclude_title": ["\\\\bcase only\\\\b"],
+    "compare_keys": ["brand", "capacity"],
+    "extract": [
+      {"key": "brand", "pattern": "\\\\b(acme|globex)\\\\b", "required": true},
+      {"key": "capacity", "pattern": "\\\\b(100|200)\\\\s*w\\\\b", "required": true},
+      {"key": "price_unit", "pattern": "\\\\bfor the set\\\\b", "value": "kit"}
+    ]
+  }
+}
+```
+"""
+
+REVIEW_CONTRACT_GUIDE = """# Taberna: Review Contract (`review` / `review_batch`)
+
+Reviews are versioned snapshots tied to a specific `(plan_id, offer_id, revision, version)`.
+
+## Required invariants
+
+- `version` and `revision`: must match the current values returned by `offer` or `offers`. If stale, reopen the offer and reassess.
+- `evidence`: non-empty dict mapping fact keys to at least one non-empty quote. Supported shapes per key:
+  - string: `"exact quote from listing"`
+  - object: `{"quote": "exact quote", "source": "description", "value": "normalized"}`
+  - list of strings/objects (e.g. when preserving conflicting sources).
+- `decision`: `"match"`, `"exclude"`, or `"check"`.
+  - When `conflict: true`, `decision` **must** be `"check"`.
+  - When `decision: "check"`, `question` **must** be non-empty.
+- `unit`: `"unknown"`, `"piece"`, `"kit"`, `"pair"`, or `"body"`.
+  - If `facts.price_unit` is present and not `"unknown"`, it **must** equal `unit`.
+- `photo_checked`: set `true` only after actually inspecting listing photos. Rejected if the listing has no photos.
+- `duplicate_of`: optional listing ID of the original inside the same revision. Do not self-reference or chain duplicates (link all duplicates directly to one original).
+
+## Batch triage
+
+Use `review_batch(plan_id=..., items=[...])` for up to 25 reviews per call. Invalid items are rolled back individually via SQLite savepoints and reported in `errors` without discarding valid items in `saved`.
+"""
+
+WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
+
+## 1. Initial discovery
+1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Pass declarative `rules` for the target category.
+2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`todo`, `gaps`, `coverage.unresolved`, `categories_seen`).
+3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
+4. Read `results(plan_id=..., group="match")` (and `unpriced`, `check`, `pending`). Use `min_price`/`max_price`, `category_id`, `sort`, `exclude_arranged`, and `text` to slice large snapshots when `truncated: true`.
+5. Pass `compact=false` to `results` or call `status` for full `coverage` and `gaps`.
+
+## 2. Control plan cross-check
+1. Create a second plan with alternative wording, bare brand/feature queries, and target `categories_seen`.
+2. Sync the control plan.
+3. Call `results(plan_id=<control>, new_to_plan=<main>)` (and `group="check"`). Inspect `overlap` (`common`, `only_here`, `only_other`).
+
+## 3. Queue triage
+1. Fetch `results(plan_id=..., group="pending", limit=25)`.
+2. Inspect details in batch via `offers(plan_id=..., offer_ids=[...])`.
+3. Call `offer(plan_id=..., offer_id=...)` only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true`.
+4. Save decisions in batch via `review_batch(plan_id=..., items=[...])`.
+
+## 4. Resale evaluation (Almaty only)
+1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
+2. Call `offer(plan_id=..., offer_id=..., scenario={resale_price, resale_basis, costs, shipping, bargain, minimum_profit})` to test assumptions without modifying the plan.
+3. Report break-even resale, break-even purchase, max purchase, downside, and clearly label asking prices as unverified ask data.
+
+## 5. Monitoring (only when requested)
+1. Call `watch(plan_id=..., action="start")` to enable active monitoring.
+2. Check updates via `status(plan_id=...)` and `events(plan_id=..., after=<last_seq>)`.
+3. Use `watch` with `pause`, `resume`, or `delete` (history survives deletion).
+"""
+
+RESOURCE_GUIDES: dict[str, tuple[str, str, str]] = {
+    "taberna://guide/rules": (
+        "rules-guide",
+        "Declarative Config.rules guide with regex constraints and a generic JSON example.",
+        RULES_GUIDE,
+    ),
+    "taberna://guide/review-contract": (
+        "review-contract-guide",
+        "Review and review_batch contract: evidence formats, conflict/unit rules, and duplicate handling.",
+        REVIEW_CONTRACT_GUIDE,
+    ),
+    "taberna://guide/workflows": (
+        "workflows-guide",
+        "Standard Taberna call chains: discovery, control plan, batch triage, resale scenario, and monitoring.",
+        WORKFLOWS_GUIDE,
+    ),
+}
+
+
+def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
+    budget_note = f" Budget limit: {budget_kzt} KZT." if budget_kzt.strip() else ""
+    return (
+        f"Find personal-use OLX.kz listings for: {goal}.{budget_note}\n"
+        "1. Clarify only decisive attributes.\n"
+        "2. Read taberna://guide/rules if needed, then create a plan with RU/KK queries, "
+        "ranked queries, broad categories, and declarative rules.\n"
+        "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
+        "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
+        "5. Triage pending/check listings with offers + review_batch (read taberna://guide/review-contract).\n"
+        "6. Report matches, unpriced/remote options, gaps, remaining_items, and concrete seller questions. "
+        "Do not call watch unless asked."
+    )
+
+
+def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
+    profit_note = (
+        f" Target minimum profit: {target_profit_kzt} KZT."
+        if target_profit_kzt.strip()
+        else ""
+    )
+    return (
+        f"Evaluate resale opportunities in Almaty on OLX.kz for: {goal}.{profit_note}\n"
+        "1. Create a plan with mode='resale', other_cities=false, RU/KK queries, ranked queries, "
+        "categories, and declarative rules (see taberna://guide/rules).\n"
+        "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
+        "3. Triage pending listings with offers + review_batch.\n"
+        "4. For top candidates, call offer(scenario=...) with grounded resale_price, resale_basis, "
+        "costs, shipping, and minimum_profit without editing the plan.\n"
+        "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."
+    )
+
+
+def prompt_triage_queue(plan_id: str) -> str:
+    return (
+        f"Triage the pending review queue for Taberna plan {plan_id}.\n"
+        "1. Read taberna://guide/review-contract.\n"
+        f"2. Call results(plan_id={plan_id}, group='pending', limit=25).\n"
+        "3. Load full text and params via offers(plan_id=..., offer_ids=[...]).\n"
+        "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history.\n"
+        "5. Save decisions in batch via review_batch(plan_id=..., items=[...]) with exact quotes in evidence.\n"
+        "6. Report saved count, any errors, remaining pending count, and items with photo_checked=false."
+    )
+
+
+def prompt_check_updates(plan_id: str) -> str:
+    return (
+        f"Check monitoring updates for Taberna plan {plan_id}.\n"
+        f"1. Call status(plan_id={plan_id}) and inspect todo, gaps, error, unfinished_full, and access.\n"
+        f"2. Call events(plan_id={plan_id}, after=0) and continue paging with the last seq if more=true.\n"
+        "3. Inspect changed/new listings with offers/offer and update reviews if version changed.\n"
+        "4. Summarize new items, price drops, edits, gaps, and any unresolved segments."
+    )

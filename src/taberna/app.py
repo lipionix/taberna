@@ -9,7 +9,8 @@ from typing import cast
 
 from pydantic import validate_call
 
-from .api import TOOLS, StatusOut
+from . import guides
+from .api import TOOLS, StatusOut, plans
 from .db import connect, dump
 from .schemas import PlanId, SyncBudget, SyncMode
 
@@ -93,6 +94,51 @@ def _register_sync(server, annotation, doc: str) -> None:
     )(sync_tool)
 
 
+def _register_resources(server) -> None:
+    for uri, (name, description, content) in guides.RESOURCE_GUIDES.items():
+
+        def make_reader(text: str):
+            def read_guide() -> str:
+                return text
+
+            return read_guide
+
+        server.resource(
+            uri,
+            name=name,
+            description=description,
+            mime_type="text/markdown",
+        )(make_reader(content))
+
+    @server.resource(
+        "taberna://plans",
+        name="plans-list",
+        description="Current saved plans including paused and archived searches (JSON).",
+        mime_type="application/json",
+    )
+    def read_plans() -> str:
+        return dump(plans())
+
+
+def _register_prompts(server) -> None:
+    server.prompt(
+        name="search_personal",
+        description="End-to-end personal search workflow on OLX.kz with control plan and triage.",
+    )(guides.prompt_search_personal)
+    server.prompt(
+        name="evaluate_resale",
+        description="End-to-end Almaty resale evaluation workflow with break-even scenarios.",
+    )(guides.prompt_evaluate_resale)
+    server.prompt(
+        name="triage_queue",
+        description="Batch-triage pending listings using offers and review_batch.",
+    )(guides.prompt_triage_queue)
+    server.prompt(
+        name="check_updates",
+        description="Check active monitoring status and new events for a plan.",
+    )(guides.prompt_check_updates)
+
+
 def _build_server():
     from mcp.server.mcpserver import MCPServer
 
@@ -112,6 +158,8 @@ def _build_server():
             annotations=annotations[fn.__name__],
             structured_output=True,
         )(fn)
+    _register_resources(server)
+    _register_prompts(server)
     return server
 
 

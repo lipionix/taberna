@@ -45,6 +45,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --python "${{ matrix.python-version }}"
 
+      - name: Check MCP docs and contract snapshot
+        run: uv run --locked --no-sync python -m scripts.gen_mcp_docs --check
+
       - name: Lint
         run: uv run --locked --no-sync ruff check src scripts tests
 

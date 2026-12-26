@@ -51,6 +51,7 @@ source-include = [
     "scripts/*.py",
     "scripts/*.sh",
     "tests/*.py",
+    "tests/mcp_contract.snapshot.json",
     "uv.lock",
 ]
 source-exclude = [".env", ".env.*", ".private", "*.sqlite*", "*.db", "*.jsonl"]

@@ -1,0 +1,2545 @@
+{
+  "prompts": [
+    {
+      "arguments": [
+        {
+          "description": "",
+          "name": "plan_id",
+          "required": true
+        }
+      ],
+      "description": "Check active monitoring status and new events for a plan.",
+      "name": "check_updates"
+    },
+    {
+      "arguments": [
+        {
+          "description": "",
+          "name": "goal",
+          "required": true
+        },
+        {
+          "description": "",
+          "name": "target_profit_kzt",
+          "required": false
+        }
+      ],
+      "description": "End-to-end Almaty resale evaluation workflow with break-even scenarios.",
+      "name": "evaluate_resale"
+    },
+    {
+      "arguments": [
+        {
+          "description": "",
+          "name": "goal",
+          "required": true
+        },
+        {
+          "description": "",
+          "name": "budget_kzt",
+          "required": false
+        }
+      ],
+      "description": "End-to-end personal search workflow on OLX.kz with control plan and triage.",
+      "name": "search_personal"
+    },
+    {
+      "arguments": [
+        {
+          "description": "",
+          "name": "plan_id",
+          "required": true
+        }
+      ],
+      "description": "Batch-triage pending listings using offers and review_batch.",
+      "name": "triage_queue"
+    }
+  ],
+  "resources": [
+    {
+      "description": "Review and review_batch contract: evidence formats, conflict/unit rules, and duplicate handling.",
+      "mime_type": "text/markdown",
+      "name": "review-contract-guide",
+      "uri": "taberna://guide/review-contract"
+    },
+    {
+      "description": "Declarative Config.rules guide with regex constraints and a generic JSON example.",
+      "mime_type": "text/markdown",
+      "name": "rules-guide",
+      "uri": "taberna://guide/rules"
+    },
+    {
+      "description": "Standard Taberna call chains: discovery, control plan, batch triage, resale scenario, and monitoring.",
+      "mime_type": "text/markdown",
+      "name": "workflows-guide",
+      "uri": "taberna://guide/workflows"
+    },
+    {
+      "description": "Current saved plans including paused and archived searches (JSON).",
+      "mime_type": "application/json",
+      "name": "plans-list",
+      "uri": "taberna://plans"
+    }
+  ],
+  "tools": [
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "Local notification queue. Pass last seq as after. Use offer for history.",
+      "input_schema": {
+        "properties": {
+          "after": {
+            "default": 0,
+            "description": "Return only events with seq greater than this value.",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 30,
+            "description": "Maximum events to return.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "name": "events",
+      "output_schema": {
+        "properties": {
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "more"
+        ],
+        "title": "EventsOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": false
+      },
+      "description": "Change only specified personal fields for this search.",
+      "input_schema": {
+        "properties": {
+          "favorite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Favorite flag (leave null to keep)."
+          },
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Hidden flag (leave null to keep)."
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Personal note to save (leave null to keep)."
+          },
+          "offer_id": {
+            "description": "Target listing ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_id"
+        ],
+        "type": "object"
+      },
+      "name": "mark",
+      "output_schema": {
+        "properties": {
+          "favorite": {
+            "type": "integer"
+          },
+          "first_seen": {
+            "type": "number"
+          },
+          "hidden": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "last_seen": {
+            "type": "number"
+          },
+          "missing": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan",
+          "id",
+          "first_seen",
+          "last_seen",
+          "scope",
+          "favorite",
+          "hidden",
+          "note",
+          "missing"
+        ],
+        "title": "MarkOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts.",
+      "input_schema": {
+        "$defs": {
+          "ResaleScenario": {
+            "additionalProperties": false,
+            "examples": [
+              {
+                "bargain": 0,
+                "costs": 1000,
+                "minimum_profit": 2500,
+                "resale_basis": "Median of 4 comparable Almaty listings",
+                "resale_price": 18000,
+                "shipping": 500
+              }
+            ],
+            "properties": {
+              "bargain": {
+                "default": 0,
+                "description": "Expected negotiation discount percent (0 to <100).",
+                "exclusiveMaximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "costs": {
+                "description": "Full non-shipping costs in KZT.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "minimum_profit": {
+                "default": 0,
+                "description": "Target minimum net profit in KZT.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "resale_basis": {
+                "description": "Explicit rationale or comparable basis for resale_price.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "resale_price": {
+                "description": "Assumed exit price in KZT.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "shipping": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Shipping cost in KZT; set 0 for pickup."
+              }
+            },
+            "required": [
+              "resale_price",
+              "resale_basis",
+              "costs"
+            ],
+            "title": "ResaleScenario",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "include_history": {
+            "default": false,
+            "description": "Include full version snapshots in history; false returns history_count only.",
+            "type": "boolean"
+          },
+          "offer_id": {
+            "description": "Target listing ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "scenario": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResaleScenario"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "One-off resale scenario in KZT (resale plans only); does not modify the plan."
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_id"
+        ],
+        "type": "object"
+      },
+      "name": "offer",
+      "output_schema": {
+        "properties": {
+          "comparison": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "gaps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "history_count": {
+            "type": "integer"
+          },
+          "offer": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "photos_total": {
+            "type": "integer"
+          },
+          "possible_reposts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "possible_reposts_total": {
+            "type": "integer"
+          },
+          "reviews": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reviews_total": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "same_seller": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "same_seller_total": {
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unavailable_after_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updates": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "updates_total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "offer",
+          "revision",
+          "history_count",
+          "reviews",
+          "reviews_total",
+          "comparison",
+          "same_seller",
+          "same_seller_total",
+          "possible_reposts",
+          "possible_reposts_total",
+          "sources",
+          "updates",
+          "updates_total",
+          "photos_total",
+          "unavailable_after_seconds",
+          "gaps"
+        ],
+        "title": "OfferOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "Compact batch view of multiple offers for reviewing queues.",
+      "input_schema": {
+        "properties": {
+          "include_details": {
+            "default": true,
+            "description": "Include description and params (true by default).",
+            "type": "boolean"
+          },
+          "offer_ids": {
+            "description": "Up to 25 listing IDs.",
+            "items": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "type": "array"
+          },
+          "plan_id": {
+            "description": "Plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_ids"
+        ],
+        "type": "object"
+      },
+      "name": "offers",
+      "output_schema": {
+        "properties": {
+          "missing": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "offers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "offers",
+          "missing"
+        ],
+        "title": "OffersOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "description": "Create a one-off plan or replace its entire configuration. Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent.",
+      "input_schema": {
+        "$defs": {
+          "Config": {
+            "additionalProperties": false,
+            "properties": {
+              "alert_checks": {
+                "default": true,
+                "description": "Also notify on uncertain matches. Disabling can miss relevant listings. All remain in results.",
+                "type": "boolean"
+              },
+              "alerts": {
+                "default": [
+                  "new",
+                  "drop",
+                  "edit"
+                ],
+                "description": "Event kinds emitted by monitoring.",
+                "items": {
+                  "enum": [
+                    "new",
+                    "drop",
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "bargain": {
+                "default": 0,
+                "description": "Expected negotiation discount percent (0 to <100).",
+                "exclusiveMaximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "categories": {
+                "description": "Broad OLX category IDs to scan directly.",
+                "items": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "costs": {
+                "default": 0,
+                "description": "Additional non-shipping expenses in KZT (inspection, accessories, fees).",
+                "minimum": 0,
+                "type": "number"
+              },
+              "criteria": {
+                "default": "",
+                "description": "Human-readable decisive criteria shown in context.",
+                "type": "string"
+              },
+              "full_interval": {
+                "default": 86400,
+                "description": "Full crawl interval in seconds (>=interval and >=300).",
+                "minimum": 300,
+                "type": "integer"
+              },
+              "goal": {
+                "description": "Concise description of the target product or need.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "interval": {
+                "default": 300,
+                "description": "Fresh check interval in seconds (>=60).",
+                "minimum": 60,
+                "type": "integer"
+              },
+              "mode": {
+                "default": "personal",
+                "description": "personal allows other cities; resale is restricted to Almaty.",
+                "enum": [
+                  "personal",
+                  "resale"
+                ],
+                "type": "string"
+              },
+              "other_cities": {
+                "default": false,
+                "description": "Include cities outside Almaty (personal mode only).",
+                "type": "boolean"
+              },
+              "queries": {
+                "description": "Separate cross-category OLX search queries (newest first).",
+                "items": {
+                  "maxLength": 500,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "ranked": {
+                "description": "Relevance-sorted queries (optionally scoped to a category) to find older listings.",
+                "items": {
+                  "$ref": "#/$defs/RankedQuery"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "resale_basis": {
+                "default": "",
+                "description": "Evidence or rationale backing resale_price.",
+                "type": "string"
+              },
+              "resale_price": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Assumed resale exit price in KZT (resale mode)."
+              },
+              "rules": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Rules"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional declarative category rules (filters, regex extractors, compare keys, units)."
+              },
+              "shipping": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Expected shipping cost in KZT; set 0 for local pickup."
+              }
+            },
+            "required": [
+              "goal"
+            ],
+            "title": "Config",
+            "type": "object"
+          },
+          "ExtractRule": {
+            "additionalProperties": false,
+            "examples": [
+              {
+                "key": "brand",
+                "pattern": "\\b(acme|globex)\\b",
+                "required": true
+              },
+              {
+                "key": "price_unit",
+                "pattern": "\\bfor the set\\b",
+                "value": "kit"
+              }
+            ],
+            "properties": {
+              "key": {
+                "description": "Fact key stored in analysis.facts and evidence.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "pattern": {
+                "description": "Case-insensitive regex. If value is omitted, capture group 1 (or the full match) is stored uppercased.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "required": {
+                "default": false,
+                "description": "If true, listings without this extracted fact are held in check.",
+                "type": "boolean"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Fixed value assigned on match; overrides pattern capture group."
+              }
+            },
+            "required": [
+              "key",
+              "pattern"
+            ],
+            "title": "ExtractRule",
+            "type": "object"
+          },
+          "RankedQuery": {
+            "additionalProperties": false,
+            "properties": {
+              "category_id": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional OLX category ID to scope the ranked search."
+              },
+              "query": {
+                "description": "Search text sorted by OLX relevance.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "RankedQuery",
+            "type": "object"
+          },
+          "Rules": {
+            "additionalProperties": false,
+            "examples": [
+              {
+                "compare_keys": [
+                  "brand",
+                  "capacity"
+                ],
+                "exclude_title": [
+                  "\\bcase only\\b"
+                ],
+                "extract": [
+                  {
+                    "key": "brand",
+                    "pattern": "\\b(acme|globex)\\b",
+                    "required": true
+                  }
+                ],
+                "require_unit": "piece",
+                "require_working": true
+              }
+            ],
+            "properties": {
+              "compare_keys": {
+                "description": "Fact keys used (alongside unit) to group comparable price peers.",
+                "items": {
+                  "maxLength": 500,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "exclude_text": {
+                "description": "Case-insensitive regexes excluding listings by full text.",
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "exclude_title": {
+                "description": "Case-insensitive regexes excluding listings by title.",
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "extract": {
+                "description": "Declarative regex rules to extract normalized facts.",
+                "items": {
+                  "$ref": "#/$defs/ExtractRule"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "require_text": {
+                "description": "Regexes that must all match the listing text.",
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "require_unit": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "piece",
+                      "kit",
+                      "pair",
+                      "body"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Exclude or hold listings whose detected unit differs."
+              },
+              "require_working": {
+                "default": false,
+                "description": "Require explicit working-condition wording before matching.",
+                "type": "boolean"
+              },
+              "unit_default": {
+                "default": "unknown",
+                "description": "Default selling unit when listing text does not specify one.",
+                "enum": [
+                  "unknown",
+                  "piece",
+                  "kit",
+                  "pair",
+                  "body"
+                ],
+                "type": "string"
+              }
+            },
+            "title": "Rules",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "config": {
+            "$ref": "#/$defs/Config",
+            "description": "Full search configuration including scope and optional rules."
+          },
+          "replace": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing plan ID to replace completely; increments revision and resets baseline."
+          }
+        },
+        "required": [
+          "config"
+        ],
+        "type": "object"
+      },
+      "name": "plan",
+      "output_schema": {
+        "properties": {
+          "baseline": {
+            "type": "integer"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "full": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "config",
+          "state",
+          "revision",
+          "baseline",
+          "full",
+          "checked",
+          "paused"
+        ],
+        "title": "PlanOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "List saved plans including paused and archived searches.",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "plans",
+      "output_schema": {
+        "$defs": {
+          "PlanRow": {
+            "properties": {
+              "baseline": {
+                "type": "integer"
+              },
+              "checked": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "config": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "full": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "integer"
+              },
+              "paused": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "once",
+                  "active",
+                  "paused",
+                  "deleted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "config",
+              "revision",
+              "state",
+              "baseline",
+              "checked",
+              "full",
+              "paused"
+            ],
+            "title": "PlanRow",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/$defs/PlanRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "title": "PlansOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "Stable local snapshot. Filters and sort apply after peer pricing so comparables stay intact. price_mentions are unverified text, never treated as the listing price.",
+      "input_schema": {
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter by OLX category ID (applied after peer pricing)."
+          },
+          "compact": {
+            "default": true,
+            "description": "true (default) returns coverage_summary; false returns full coverage and gaps.",
+            "type": "boolean"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Pagination cursor from previous response. Omit filters or repeat the exact same filters."
+          },
+          "exclude_arranged": {
+            "default": false,
+            "description": "Exclude listings with arranged/negotiable price_type.",
+            "type": "boolean"
+          },
+          "group": {
+            "default": "all",
+            "description": "Result bucket. pending includes all listings not yet reviewed by host.",
+            "enum": [
+              "all",
+              "match",
+              "unpriced",
+              "check",
+              "exclude",
+              "pending",
+              "favorite",
+              "hidden",
+              "remote"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Items per page (defaults to 10 or cursor's page_size)."
+          },
+          "max_price": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Maximum listing price in KZT (applied after peer pricing)."
+          },
+          "min_price": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Minimum listing price in KZT (applied after peer pricing)."
+          },
+          "new_to_plan": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "On a control plan, return only IDs absent from this main plan ID."
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "sort": {
+            "default": "default",
+            "description": "Sort order applied after peer pricing.",
+            "enum": [
+              "default",
+              "price_asc",
+              "price_desc",
+              "newest",
+              "discount"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "description": "Optional local FTS5 full-text filter.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "name": "results",
+      "output_schema": {
+        "$defs": {
+          "CategorySeen": {
+            "properties": {
+              "category_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX category ID."
+              },
+              "count": {
+                "description": "Listings observed in this category.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "category_id",
+              "count"
+            ],
+            "title": "CategorySeen",
+            "type": "object"
+          },
+          "CoverageSummary": {
+            "properties": {
+              "gaps_count": {
+                "description": "Number of recorded crawl gaps.",
+                "type": "integer"
+              },
+              "remaining": {
+                "description": "Pending segments/pages in the run.",
+                "type": "integer"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Run ID covered by this summary."
+              },
+              "search_ids": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Distinct listing IDs found via search segments."
+              }
+            },
+            "required": [
+              "run_id",
+              "search_ids",
+              "gaps_count",
+              "remaining"
+            ],
+            "title": "CoverageSummary",
+            "type": "object"
+          },
+          "OverlapInfo": {
+            "properties": {
+              "common": {
+                "description": "IDs present in both plans.",
+                "type": "integer"
+              },
+              "only_here": {
+                "description": "IDs unique to this control plan.",
+                "type": "integer"
+              },
+              "only_other": {
+                "description": "IDs unique to the compared plan.",
+                "type": "integer"
+              },
+              "other_checked": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last check timestamp of the compared plan."
+              },
+              "other_plan": {
+                "description": "Main plan ID compared against.",
+                "type": "integer"
+              },
+              "other_revision": {
+                "description": "Revision of the compared plan.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "other_plan",
+              "other_revision",
+              "other_checked",
+              "common",
+              "only_here",
+              "only_other"
+            ],
+            "title": "OverlapInfo",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "categories_seen": {
+            "items": {
+              "$ref": "#/$defs/CategorySeen"
+            },
+            "type": "array"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CoverageSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gaps": {
+            "items": {},
+            "type": "array"
+          },
+          "geography": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OverlapInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "pending_reviews": {
+            "type": "integer"
+          },
+          "remaining": {
+            "type": "integer"
+          },
+          "remaining_items": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "snapshot": {
+            "type": "number"
+          },
+          "source": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "unfinished_full": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "visible_decisions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "source",
+          "snapshot",
+          "checked",
+          "revision",
+          "group",
+          "geography",
+          "error",
+          "unfinished_full",
+          "remaining",
+          "overlap",
+          "visible_decisions",
+          "pending_reviews",
+          "categories_seen",
+          "total",
+          "items",
+          "page_size",
+          "offset",
+          "remaining_items",
+          "truncated",
+          "cursor"
+        ],
+        "title": "ResultsOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": false
+      },
+      "description": "Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews.",
+      "input_schema": {
+        "$defs": {
+          "EvidenceItem": {
+            "properties": {
+              "quote": {
+                "description": "Exact quote from title, description, or params.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Origin field such as title, description, or param key.",
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Normalized value backed by the quote."
+              }
+            },
+            "required": [
+              "quote"
+            ],
+            "title": "EvidenceItem",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "conflict": {
+            "default": false,
+            "description": "True if sources disagree.",
+            "type": "boolean"
+          },
+          "decision": {
+            "description": "Verdict; must be 'check' when conflict=true.",
+            "enum": [
+              "match",
+              "exclude",
+              "check"
+            ],
+            "type": "string"
+          },
+          "duplicate_of": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Original listing ID in same revision."
+          },
+          "evidence": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/EvidenceItem"
+                },
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "$ref": "#/$defs/EvidenceItem"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "description": "Fact key -> quote string, {quote, source?, value?}, or list.",
+            "examples": [
+              {
+                "condition": "working",
+                "price_unit": {
+                  "quote": "price for the full set",
+                  "source": "description",
+                  "value": "kit"
+                }
+              }
+            ],
+            "type": "object"
+          },
+          "facts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Facts; known price_unit must match unit.",
+            "type": "object"
+          },
+          "offer_id": {
+            "description": "Target listing ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "photo_checked": {
+            "default": false,
+            "description": "True if photos inspected.",
+            "type": "boolean"
+          },
+          "plan_id": {
+            "description": "Plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "question": {
+            "default": "",
+            "description": "Required if decision='check'.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Explanation.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "revision": {
+            "description": "Revision from offer.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "unit": {
+            "description": "Selling unit.",
+            "enum": [
+              "unknown",
+              "piece",
+              "kit",
+              "pair",
+              "body"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "Version from offer.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "offer_id",
+          "version",
+          "revision",
+          "decision",
+          "reason",
+          "facts",
+          "evidence",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "name": "review",
+      "output_schema": {
+        "$defs": {
+          "EvidenceItem": {
+            "properties": {
+              "quote": {
+                "description": "Exact quote from title, description, or params.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Origin field such as title, description, or param key.",
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Normalized value backed by the quote."
+              }
+            },
+            "required": [
+              "quote"
+            ],
+            "title": "EvidenceItem",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "conflict": {
+            "type": "boolean"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "duplicate_of": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/EvidenceItem"
+                },
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "$ref": "#/$defs/EvidenceItem"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "facts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "photo_checked": {
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "unit": {
+            "enum": [
+              "unknown",
+              "piece",
+              "kit",
+              "pair",
+              "body"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "facts",
+          "evidence",
+          "unit",
+          "question",
+          "conflict",
+          "photo_checked",
+          "duplicate_of"
+        ],
+        "title": "ReviewOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": false
+      },
+      "description": "Save multiple versioned host reviews in one call.",
+      "input_schema": {
+        "$defs": {
+          "EvidenceItem": {
+            "additionalProperties": false,
+            "properties": {
+              "quote": {
+                "description": "Exact quote from title, description, or params.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Origin field such as title, description, or param key.",
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Normalized value backed by the quote."
+              }
+            },
+            "required": [
+              "quote"
+            ],
+            "title": "EvidenceItem",
+            "type": "object"
+          },
+          "ReviewBatchItem": {
+            "additionalProperties": false,
+            "properties": {
+              "conflict": {
+                "default": false,
+                "description": "True if sources disagree.",
+                "type": "boolean"
+              },
+              "decision": {
+                "description": "Verdict; must be 'check' when conflict=true.",
+                "enum": [
+                  "match",
+                  "exclude",
+                  "check"
+                ],
+                "type": "string"
+              },
+              "duplicate_of": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Original listing ID in same revision."
+              },
+              "evidence": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/$defs/EvidenceItem"
+                    },
+                    {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/EvidenceItem"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "description": "Fact key -> quote string, {quote, source?, value?}, or list.",
+                "examples": [
+                  {
+                    "condition": "working",
+                    "price_unit": {
+                      "quote": "price for the full set",
+                      "source": "description",
+                      "value": "kit"
+                    }
+                  }
+                ],
+                "type": "object"
+              },
+              "facts": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "description": "Facts; known price_unit must match unit.",
+                "type": "object"
+              },
+              "offer_id": {
+                "description": "Listing ID.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              "photo_checked": {
+                "default": false,
+                "description": "True if photos inspected.",
+                "type": "boolean"
+              },
+              "question": {
+                "default": "",
+                "description": "Required if decision='check'.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Explanation.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "revision": {
+                "description": "Revision from offer/offers.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              "unit": {
+                "description": "Selling unit.",
+                "enum": [
+                  "unknown",
+                  "piece",
+                  "kit",
+                  "pair",
+                  "body"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "description": "Version from offer/offers.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "offer_id",
+              "version",
+              "revision",
+              "decision",
+              "reason",
+              "facts",
+              "evidence",
+              "unit"
+            ],
+            "title": "ReviewBatchItem",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "items": {
+            "description": "Up to 25 reviews. Invalid items report errors without rolling back valid ones.",
+            "items": {
+              "$ref": "#/$defs/ReviewBatchItem"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "type": "array"
+          },
+          "plan_id": {
+            "description": "Plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "items"
+        ],
+        "type": "object"
+      },
+      "name": "review_batch",
+      "output_schema": {
+        "properties": {
+          "error_count": {
+            "type": "integer"
+          },
+          "errors": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "saved": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "saved_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "saved",
+          "errors",
+          "saved_count",
+          "error_count"
+        ],
+        "title": "ReviewBatchOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false,
+        "read_only": true
+      },
+      "description": "Last observation, request counts, scope, failures and remaining work.",
+      "input_schema": {
+        "properties": {
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional historical run ID belonging to this plan."
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "name": "status",
+      "output_schema": {
+        "$defs": {
+          "AccessState": {
+            "properties": {
+              "blocked": {
+                "type": "number"
+              },
+              "last": {
+                "type": "number"
+              },
+              "retry": {
+                "type": "number"
+              }
+            },
+            "title": "AccessState",
+            "type": "object"
+          },
+          "CategorySeen": {
+            "properties": {
+              "category_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX category ID."
+              },
+              "count": {
+                "description": "Listings observed in this category.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "category_id",
+              "count"
+            ],
+            "title": "CategorySeen",
+            "type": "object"
+          },
+          "PlanRow": {
+            "properties": {
+              "baseline": {
+                "type": "integer"
+              },
+              "checked": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "config": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "full": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "integer"
+              },
+              "paused": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "once",
+                  "active",
+                  "paused",
+                  "deleted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "config",
+              "revision",
+              "state",
+              "baseline",
+              "checked",
+              "full",
+              "paused"
+            ],
+            "title": "PlanRow",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "access": {
+            "$ref": "#/$defs/AccessState"
+          },
+          "categories_seen": {
+            "items": {
+              "$ref": "#/$defs/CategorySeen"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "$ref": "#/$defs/PlanRow"
+          },
+          "run": {}
+        },
+        "required": [
+          "plan",
+          "run",
+          "categories_seen",
+          "access"
+        ],
+        "title": "StatusOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true,
+        "read_only": false
+      },
+      "description": "Fetch public OLX offers. Inspect todo and gaps in the returned run.",
+      "input_schema": {
+        "properties": {
+          "budget": {
+            "default": 8,
+            "description": "Max HTTP requests in this call.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "default": "resume",
+            "description": "resume unfinished; full restart; fresh overlapping first pages; retry unresolved segments.",
+            "enum": [
+              "resume",
+              "full",
+              "fresh",
+              "retry"
+            ],
+            "type": "string"
+          },
+          "plan_id": {
+            "description": "Plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "name": "sync",
+      "output_schema": {
+        "$defs": {
+          "AccessState": {
+            "properties": {
+              "blocked": {
+                "type": "number"
+              },
+              "last": {
+                "type": "number"
+              },
+              "retry": {
+                "type": "number"
+              }
+            },
+            "title": "AccessState",
+            "type": "object"
+          },
+          "CategorySeen": {
+            "properties": {
+              "category_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "OLX category ID."
+              },
+              "count": {
+                "description": "Listings observed in this category.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "category_id",
+              "count"
+            ],
+            "title": "CategorySeen",
+            "type": "object"
+          },
+          "PlanRow": {
+            "properties": {
+              "baseline": {
+                "type": "integer"
+              },
+              "checked": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "config": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "full": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "integer"
+              },
+              "paused": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "once",
+                  "active",
+                  "paused",
+                  "deleted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "config",
+              "revision",
+              "state",
+              "baseline",
+              "checked",
+              "full",
+              "paused"
+            ],
+            "title": "PlanRow",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "access": {
+            "$ref": "#/$defs/AccessState"
+          },
+          "categories_seen": {
+            "items": {
+              "$ref": "#/$defs/CategorySeen"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "$ref": "#/$defs/PlanRow"
+          },
+          "run": {}
+        },
+        "required": [
+          "plan",
+          "run",
+          "categories_seen",
+          "access"
+        ],
+        "title": "StatusOut",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "description": "Explicitly enable, pause, resume or remove monitoring. History survives deletion.",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "description": "State transition: start (once->active), pause (active->paused), resume (paused->active), delete (archive).",
+            "enum": [
+              "start",
+              "pause",
+              "resume",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "plan_id": {
+            "description": "Target plan ID.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "watch",
+      "output_schema": {
+        "properties": {
+          "baseline": {
+            "type": "integer"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "full": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "config",
+          "state",
+          "revision",
+          "baseline",
+          "full",
+          "checked",
+          "paused"
+        ],
+        "title": "PlanOut",
+        "type": "object"
+      }
+    }
+  ]
+}

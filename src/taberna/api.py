@@ -260,7 +260,7 @@ def review(
     photo_checked: ReviewPhotoChecked = False,
     duplicate_of: ReviewDuplicateOf = None,
 ) -> ReviewOut:
-    """Save versioned host analysis with quoted evidence."""
+    """Save versioned host analysis with quoted evidence. Prefer review_batch when saving multiple reviews."""
     item = ReviewBatchItem(
         offer_id=offer_id,
         version=version,
@@ -313,7 +313,7 @@ def offer(
         ),
     ] = False,
 ) -> OfferOut:
-    """Open source fields, photos, evidence, seller and comparisons. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
+    """Open full source fields, photos, evidence, seller, and price comparisons for one offer. Prefer offers for batch queue triage. Heavy lists (same_seller, updates, photos, reviews) are capped with *_total counts."""
     with connect() as db:
         return catalog.offer_detail(db, plan_id, offer_id, scenario, include_history)
 

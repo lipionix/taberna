@@ -19,7 +19,8 @@
 
 | Модуль | Ответственность |
 |---|---|
-| `app.py` | Точка входа CLI и MCP stdio; загружает инструкции из `instructions.md`. |
+| `app.py` | Точка входа CLI и MCP stdio; загружает инструкции из `instructions.md`, регистрирует инструменты, ресурсы и промпты. |
+| `guides.py` | MCP-ресурсы (`taberna://guide/*`) и шаблоны промптов для ИИ-хоста. |
 | `api.py` | Тонкий фасад общего интерфейса (`TOOLS`) для CLI и MCP. |
 | `schemas.py` | Общие Pydantic-схемы, алиасы параметров и `TypedDict`-контракты ответов. |
 | `reviews.py` | Валидация и сохранение версионированных разборов (`review`, `review_batch`). |
@@ -41,9 +42,17 @@
 - Цены объявлений не равны ценам сделок; отсутствие в поиске не равно продаже; пустая очередь не гарантирует полный охват.
 - `offer(scenario=...)` не меняет план и редакцию.
 
+## Обновление документации (anti-drift)
+
+- Изменил `api.py`, `schemas.py`, `app.py` или `guides.py` → обнови `src/taberna/instructions.md` (и ресурсы/промпты, если затронут сценарий), выполни `make docs-sync` (обновит `docs/MCP_REFERENCE.md` и `tests/mcp_contract.snapshot.json`).
+- Изменил схему БД в `db.py` → обнови `docs/ARCHITECTURE.md` и `PROJECT_STATE.md`.
+- Изменил поведение `crawl.py` или `ops.py` → проверь `README.md` и `PROJECT_STATE.md`.
+
 ## Команды проверки
 
 ```bash
+make docs-sync      # Обновить docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
+make docs-check     # Проверить синхронность MCP-справочника и снапшота
 make test-fast      # Быстрая проверка (market, pilot, release, contract)
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests

@@ -19,6 +19,7 @@ class Selection(Case):
         api.mark(1, 1, hidden=True)
         view = api.results(2, new_to_plan=1, limit=1)
         overlap = view["overlap"]
+        assert overlap is not None
         self.assertEqual(view["total"], 2)
         self.assertEqual(
             (overlap["common"], overlap["only_here"], overlap["only_other"]), (3, 2, 1)

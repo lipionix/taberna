@@ -10,17 +10,8 @@ uv sync --locked --python 3.13
 
 ## Структура проекта
 
-- `src/taberna/` — исходники пакета:
-  - `app.py` — точка входа CLI и MCP stdio.
-  - `api.py` — общий программный интерфейс и валидация планов/сценариев.
-  - `catalog.py` — сборка локальной выдачи, карточек, курсоров и сравнений.
-  - `ingest.py` — запись объявлений, версий, FTS5-индекса и событий.
-  - `crawl.py` — сегменты поиска, пагинация, бюджет и покрытие проходов.
-  - `db.py` — схема SQLite WAL (v2), блокировки, миграции и транзакции.
-  - `ops.py` — worker, doctor, export, backup и restore.
-  - `source.py` — чтение фикстуры или публичного API через системный `curl`.
-  - `market/` — извлечение характеристик (`evidence.py`), отбор (`selection.py`) и расчёт цен (`pricing.py`).
-- `scripts/` — тонкий MCP-клиент (`client.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
+- `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+- `scripts/` — тонкий MCP-клиент (`client.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии, офлайн-оценка (`replay.py`, `measure.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
 - `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
 - `docs/` — ТЗ (`SPEC.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`) и заметки об API (`OLX-KZ-API.md`).
 
@@ -30,6 +21,8 @@ uv sync --locked --python 3.13
 
 ```bash
 make lock-check     # uv.lock согласован с pyproject.toml
+make docs-sync      # перегенерировать docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
+make docs-check     # проверить актуальность MCP-справочника и снапшота
 make lint           # ruff check src scripts tests
 make format-check   # ruff format --check src scripts tests
 make typecheck      # ty check
