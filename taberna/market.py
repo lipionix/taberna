@@ -120,9 +120,11 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
 
     for m in re.finditer(r"\b(?:ddr|ддр)\s*([2345])\b", text):
         add("ddr", "DDR" + m[1], m.group())
-    for m in re.finditer(r"\b(?:so\s*dimm|sodimm|so\s*dимм|содимм|димм|dimm)\b", text):
+    for m in re.finditer(r"\b(?:so[\s-]*dimm|so[\s-]*димм|содимм|димм|dimm)\b", text):
         value = "SODIMM" if m.group().startswith(("so", "со")) else "DIMM"
         add("form_factor", value, m.group())
+    for m in re.finditer(r"\b(\d{3,5})\s*(?:mhz|мгц|mt\s*/?\s*s)\b", text):
+        add("speed", int(m[1]), m.group())
     for m in re.finditer(
         r"\b(?:non[\s-]+ecc|non[\s-]+еcc|без\s+ecc|не\s*ecc|ecc|еcc)\b", text
     ):
@@ -148,6 +150,7 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
     for m in re.finditer(_PRICE_PIECE, text):
         add("price_unit", "piece", m.group())
     # Remove negative phrases before looking for positive condition terms.
+    text = re.sub(r"\bне\s+(?:неисправ\w*|сломан\w*)\b", " ", text)
     faults = list(re.finditer(_FAULT, text))
     for m in faults:
         add("condition", "faulty", m.group())
@@ -164,6 +167,11 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         "JBL": r"\b(?:jbl|джейбиэль)\b",
         "Yamaha": r"\b(?:yamaha|ямаха)\b",
         "Logitech": r"\b(?:logitech|лоджитек)\b",
+        "Kingston": r"\b(?:kingston|кингстон)\b",
+        "Crucial": r"\b(?:crucial|крушиал)\b",
+        "Samsung": r"\b(?:samsung|самсунг)\b",
+        "Corsair": r"\b(?:corsair|корсар)\b",
+        "Hynix": r"\b(?:hynix|хайникс)\b",
     }.items():
         for m in re.finditer(pattern, text):
             add("brand", brand, m.group())
@@ -191,16 +199,19 @@ def _fields(source: str, text: str) -> list[tuple[str, object, str]]:
         for m in re.finditer(pattern, text):
             add("speaker_type", value, m.group())
     for count, pattern in {
-        1: r"\b(?:одна\s+колонк\w*|1\s+колонк\w*|бір\s+колонк\w*|single\s+speaker|one\s+speaker)\b",
-        2: r"\b(?:пара\s+(?:\w+\s+)?колонок|две\s+(?:\w+\s+)?колонк\w*|2\s+колонк\w*|жұп\s+колонк\w*|pair\s+of\s+speakers|stereo\s+pair)\b",
+        1: r"\b(?:одна\s+колонк\w*|1\s+колонк\w*|бір\s+(?:\w+\s+)?(?:колонк\w*|зорайтқыш\w*)|single\s+speaker|one\s+speaker)\b",
+        2: r"\b(?:пара\s+(?:\w+\s+)?колонок|две\s+(?:\w+\s+)?колонк\w*|2\s+колонк\w*|жұп\s+(?:\w+\s+)?(?:колонк\w*|зорайтқыш\w*)|pair\s+of\s+speakers|stereo\s+pair)\b",
     }.items():
         for m in re.finditer(pattern, text):
             add("speaker_count", count, m.group())
     # Alphanumeric model identifiers are compared exactly.
     for m in re.finditer(
-        r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b", text
+        r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
+        text,
     ):
-        if not re.fullmatch(r"(?:ddr|ддр|usb|pc|sodimm)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm)", m.group()):
+        if not re.fullmatch(
+            r"(?:ddr|ддр|usb|pc|sodimm)\d+|\d+(?:gb|tb|mhz|hz|mm|kg|cm)", m.group()
+        ):
             add("model", m.group().upper(), m.group())
     return out
 
@@ -216,6 +227,7 @@ def _extract(
                 key
                 in (
                     "ddr",
+                    "speed",
                     "form_factor",
                     "ecc",
                     "modules",
@@ -248,15 +260,24 @@ def _extract(
         facts.setdefault("price_unit", "unknown")
         facts.setdefault("condition", "unknown")
     elif kind == "camera":
-        facts["price_unit"] = {True: "kit", False: "body"}.get(facts.get("lens"), "unknown")
+        facts["price_unit"] = {True: "kit", False: "body"}.get(
+            facts.get("lens"), "unknown"
+        )
     elif kind == "speakers":
-        facts["price_unit"] = {1: "piece", 2: "pair"}.get(facts.get("speaker_count"), "unknown")
+        facts["price_unit"] = {1: "piece", 2: "pair"}.get(
+            facts.get("speaker_count"), "unknown"
+        )
     elif kind == "shirt":
         facts["price_unit"] = "piece"
     return facts, evidence, conflict
 
 
 def _accessory(title: str, wanted: str) -> bool:
+    if _contains(
+        title,
+        r"\b(?:камера\w*|фотоаппарат\w*|жейде\w*)\s+арналған\s+(?:қап\w*|түйме\w*)\b",
+    ):
+        return True
     accessory = re.search(_ACCESSORY[wanted], title, re.I)
     item = re.search(_KINDS[wanted], title, re.I)
     return bool(accessory and (not item or accessory.start() < item.start()))
@@ -297,8 +318,14 @@ def assess(offer: dict, plan: dict) -> dict:
         question = "Уточните противоречивые характеристики: " + ", ".join(
             k for k in evidence if facts.get(k) is None
         )
-    elif (wanted and not _contains(text, _KINDS[wanted]) and _kind(text) != wanted
-          and not (wanted == "camera" and facts.get("lens") is not None and facts.get("brand"))):
+    elif (
+        wanted
+        and not _contains(text, _KINDS[wanted])
+        and _kind(text) != wanted
+        and not (
+            wanted == "camera" and facts.get("lens") is not None and facts.get("brand")
+        )
+    ):
         decision, reason, question = (
             "check",
             "Тип товара не подтверждён",
@@ -307,6 +334,7 @@ def assess(offer: dict, plan: dict) -> dict:
     else:
         for key in (
             "ddr",
+            "speed",
             "form_factor",
             "ecc",
             "modules",
@@ -335,10 +363,32 @@ def assess(offer: dict, plan: dict) -> dict:
                     f"Уточните {key}.",
                 )
                 break
+        if decision == "match" and wanted == "camera" and facts.get("lens") is None:
+            decision, reason, question = (
+                "check",
+                "Комплектация камеры не указана",
+                "Есть объектив в комплекте?",
+            )
+        if (
+            decision == "match"
+            and wanted == "speakers"
+            and (not facts.get("speaker_type") or not facts.get("speaker_count"))
+        ):
+            decision, reason, question = (
+                "check",
+                "Тип или количество колонок не указаны",
+                "Колонки активные или пассивные, сколько их?",
+            )
+        if (
+            decision == "match"
+            and wanted == "speakers"
+            and facts.get("speaker_type") == "passive"
+        ):
+            reason += ". Для пассивных колонок потребуется усилитель"
         if (
             decision == "match"
             and kind == "ram"
-            and plan.get("mode") == "resale"
+            and (plan.get("mode") == "resale" or target.get("condition") == "working")
             and facts.get("condition") != "working"
         ):
             decision, reason, question = (
@@ -383,6 +433,17 @@ def assess(offer: dict, plan: dict) -> dict:
                 )
         if decision == "match" and facts.get("condition") == "working":
             reason += ". Исправность заявлена продавцом"
+    if (
+        decision != "exclude"
+        and plan.get("mode") == "resale"
+        and offer.get("city")
+        and not _almaty(offer["city"])
+    ):
+        decision, reason, question = (
+            "exclude",
+            "Для перепродажи рассматривается только Алматы",
+            "",
+        )
     return {
         "decision": decision,
         "reason": reason,
@@ -396,25 +457,55 @@ def assess(offer: dict, plan: dict) -> dict:
 
 def _almaty(city: object) -> bool:
     return isinstance(city, str) and normalize(city).strip() in {
-        "алматы", "алма ата", "almaty", "almaty city", "алматы қаласы",
+        "алматы",
+        "алма ата",
+        "almaty",
+        "almaty city",
+        "алматы қаласы",
     }
 
 
 def _price(offer: dict) -> float | None:
     price = offer.get("price")
-    if (isinstance(price, bool) or not isinstance(price, (int, float))
-            or not 0 < price < float("inf")
-            or str(offer.get("currency") or "").upper() not in {"KZT", "₸"}):
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not 0 < price < float("inf")
+        or str(offer.get("currency") or "").upper() not in {"KZT", "₸"}
+    ):
         return None
     price_type = str(offer.get("price_type") or "").casefold()
-    if any(term in price_type for term in ("exchange", "обмен", "monthly", "month", "месяц", "installment", "free")):
+    if any(
+        term in price_type
+        for term in (
+            "exchange",
+            "обмен",
+            "monthly",
+            "month",
+            "месяц",
+            "installment",
+            "free",
+        )
+    ):
         return None
     return price
 
 
+def _amount(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 <= value < float("inf")
+    )
+
+
 def _analysis(offer: dict, plan: dict) -> dict:
     result = offer.get("analysis")
-    return result if isinstance(result, dict) and isinstance(result.get("facts"), dict) else assess(offer, plan)
+    return (
+        result
+        if isinstance(result, dict) and isinstance(result.get("facts"), dict)
+        else assess(offer, plan)
+    )
 
 
 def quote(target: dict, pool: list[dict], plan: dict) -> dict:
@@ -425,10 +516,19 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
     """
     now = int(time.time())
     result = {
-        "count": 0, "examples": [], "median": None, "range": None,
-        "discount_pct": None, "reason": "", "calculated_at": now,
-        "criteria": "", "warnings": [], "shipping_limit": None,
-        "profit": None, "bargain_profit": None, "net_savings": None,
+        "count": 0,
+        "examples": [],
+        "median": None,
+        "range": None,
+        "discount_pct": None,
+        "reason": "",
+        "calculated_at": now,
+        "criteria": "",
+        "warnings": [],
+        "shipping_limit": None,
+        "profit": None,
+        "bargain_profit": None,
+        "net_savings": None,
     }
     analysis = _analysis(target, plan)
     facts = analysis["facts"]
@@ -441,13 +541,30 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
     }.get(kind, ("model",))
     # Compare all known material characteristics, including condition and ECC.
     comparable = set(required) | {
-        key for key in ("form_factor", "ecc", "total_gb", "condition", "brand", "model",
-                        "camera_type", "speaker_type", "speaker_count", "lens", "size")
+        key
+        for key in (
+            "form_factor",
+            "ecc",
+            "total_gb",
+            "speed",
+            "condition",
+            "brand",
+            "model",
+            "camera_type",
+            "speaker_type",
+            "speaker_count",
+            "lens",
+            "size",
+        )
         if facts.get(key) not in (None, "unknown", "")
     }
     result["criteria"] = ", ".join(sorted(comparable))
-    if analysis.get("conflict") or any(facts.get(k) in (None, "unknown", "") for k in required):
-        result["reason"] = "Недостаточно непротиворечивых характеристик для точного сравнения"
+    if analysis.get("conflict") or any(
+        facts.get(k) in (None, "unknown", "") for k in required
+    ):
+        result["reason"] = (
+            "Недостаточно непротиворечивых характеристик для точного сравнения"
+        )
         return result
     if plan.get("mode") == "resale" and not _almaty(target.get("city")):
         result["reason"] = "Для перепродажи требуется подтверждённый город Алматы"
@@ -461,23 +578,35 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
         resale = plan.get("resale_price")
         costs = plan.get("costs", 0)
         shipping = plan.get("shipping")
-        valid_number = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n < float("inf")
-        if valid_number(resale) and resale > 0 and str(plan.get("resale_basis") or "").strip():
-            if valid_number(costs) and (shipping is None or valid_number(shipping)):
+        if (
+            _amount(resale)
+            and resale > 0
+            and str(plan.get("resale_basis") or "").strip()
+        ):
+            if _amount(costs) and (shipping is None or _amount(shipping)):
                 known_cost = costs + (shipping or 0)
                 result["profit"] = round(resale - target_price - known_cost, 2)
                 bargain = plan.get("bargain", 0)
-                if valid_number(bargain) and 0 < bargain <= 100:
-                    result["bargain_profit"] = round(resale - target_price * (1 - bargain / 100) - known_cost, 2)
+                if _amount(bargain) and 0 < bargain <= 100:
+                    result["bargain_profit"] = round(
+                        resale - target_price * (1 - bargain / 100) - known_cost, 2
+                    )
                 if shipping is None:
-                    result["warnings"].append("Доставка неизвестна и не включена в прибыль")
+                    result["warnings"].append(
+                        "Доставка неизвестна и не включена в прибыль"
+                    )
     examples = []
     seen_ids = set()
     target_id = target.get("id")
     for offer in pool:
         offer_id = offer.get("id")
-        if (offer_id is None or offer_id == target_id or offer_id in seen_ids
-                or offer.get("duplicate_of") is not None or not _almaty(offer.get("city"))):
+        if (
+            offer_id is None
+            or offer_id == target_id
+            or offer_id in seen_ids
+            or offer.get("duplicate_of") is not None
+            or not _almaty(offer.get("city"))
+        ):
             continue
         seen_ids.add(offer_id)
         if offer.get("status") in {"removed", "inactive", "unavailable", "deleted"}:
@@ -490,12 +619,21 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
             continue
         other = _analysis(offer, plan)
         other_facts = other.get("facts") or {}
-        if (other.get("conflict") or other.get("decision") in {"exclude", "pending"}
-                or other_facts.get("kind", "generic") != kind
-                or any(other_facts.get(k) != facts.get(k) for k in comparable)):
+        if (
+            other.get("conflict")
+            or other.get("decision") in {"exclude", "pending"}
+            or other_facts.get("kind", "generic") != kind
+            or any(other_facts.get(k) != facts.get(k) for k in comparable)
+        ):
             continue
-        examples.append({"id": offer_id, "url": offer.get("url"), "city": offer.get("city"),
-                         "price": price})
+        examples.append(
+            {
+                "id": offer_id,
+                "url": offer.get("url"),
+                "city": offer.get("city"),
+                "price": price,
+            }
+        )
     examples.sort(key=lambda e: (e["price"], str(e["id"])))
     result["examples"] = examples
     result["count"] = len(examples)
@@ -517,9 +655,10 @@ def quote(target: dict, pool: list[dict], plan: dict) -> dict:
             result["shipping_limit"] = round(midpoint - target_price, 2)
             shipping = plan.get("shipping")
             costs = plan.get("costs", 0)
-            valid_amount = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n < float("inf")
-            if valid_amount(shipping) and valid_amount(costs):
-                result["net_savings"] = round(midpoint - target_price - shipping - costs, 2)
+            if _amount(shipping) and _amount(costs):
+                result["net_savings"] = round(
+                    midpoint - target_price - shipping - costs, 2
+                )
     if not _almaty(target.get("city")) and plan.get("shipping") is None:
         result["warnings"].append("Доставка и согласие продавца требуют проверки")
     return result
