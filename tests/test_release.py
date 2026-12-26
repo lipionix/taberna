@@ -49,13 +49,24 @@ class Release(Case):
         self.assertEqual(full["search_ids"], 2)
         self.assertEqual(full["single_segment_ids"], 1)
         self.assertEqual(full["exclusive_by_segment"], {"city_id=1&category_id=458": 1})
-        view = api.results(1, group="check", limit=1)
+        view = api.results(1, group="check", limit=1, compact=False)
         self.assertEqual(view["coverage"], full)
         self.assertEqual(view["items"][0]["id"], 12)
         self.assertEqual(set(view["items"][0]["variants"]["module_gb"]), {8, 16})
         self.assertIsNone(view["items"][0]["facts"]["module_gb"])
+        compact = api.results(1, group="check", limit=1)
+        self.assertNotIn("coverage", compact)
+        self.assertNotIn("gaps", compact)
+        self.assertEqual(compact["coverage_summary"]["search_ids"], 2)
+        self.assertEqual(compact["coverage_summary"]["gaps_count"], 0)
+        self.assertEqual(compact["page_size"], 1)
+        self.assertEqual(compact["offset"], 0)
+        self.assertEqual(compact["remaining_items"], compact["total"] - 1)
+        self.assertEqual(compact["truncated"], compact["total"] > 1)
         api.sync(1, budget=1, mode="fresh")
-        self.assertEqual(api.results(1, cursor=view["cursor"])["coverage"], full)
+        self.assertEqual(
+            api.results(1, cursor=view["cursor"], compact=False)["coverage"], full
+        )
 
     def test_old_database_and_new_scope(self):
         self.create()
@@ -222,7 +233,9 @@ class Release(Case):
         self.assertEqual(run["coverage"]["search_ids"], 8)
         self.assertNotIn("detail", run["coverage"]["exclusive_by_segment"])
         self.assertEqual(api.offer(1, 1)["comparison"]["discount_pct"], 25)
-        self.assertEqual(len(api.offer(1, 2)["history"]), 1)
+        self.assertNotIn("history", api.offer(1, 2))
+        self.assertEqual(api.offer(1, 2)["history_count"], 1)
+        self.assertEqual(len(api.offer(1, 2, include_history=True)["history"]), 1)
 
     def test_null_detail_is_not_404(self):
         del os.environ["TABERNA_FIXTURE"]
@@ -332,3 +345,93 @@ class Release(Case):
         self.feed(sample())
         ops.tick(True)
         self.assertEqual(api.status(1)["run"]["id"], full["id"])
+
+    def test_results_filters_sort_cursor_and_categories(self):
+        self.create()
+        arranged = lot(4, 15000, "Товар 4")
+        arranged["params"][0]["value"]["type"] = "arranged"
+        items = [
+            {**lot(1, 10000, "Товар 1"), "category": {"id": 100}},
+            {**lot(2, 20000, "Товар 2"), "category": {"id": 100}},
+            {**lot(3, 30000, "Товар 3"), "category": {"id": 200}},
+            {**arranged, "category": {"id": 100}},
+            {**lot(5, 25000, "Товар 5"), "category": {"id": 200}},
+        ]
+        self.feed({"жедел жад": {"0": {"data": items}}, "458": {"0": {"data": []}}})
+        status = api.sync(1)
+        self.assertEqual(
+            status["categories_seen"],
+            [{"category_id": 100, "count": 3}, {"category_id": 200, "count": 2}],
+        )
+        # Cursor preserves initial limit (page_size)
+        page1 = api.results(1, limit=2, sort="price_asc")
+        self.assertEqual([x["id"] for x in page1["items"]], [1, 4])
+        self.assertEqual(page1["page_size"], 2)
+        self.assertEqual(page1["offset"], 0)
+        self.assertEqual(page1["remaining_items"], 3)
+        self.assertTrue(page1["truncated"])
+        self.assertEqual(page1["categories_seen"], status["categories_seen"])
+        self.assertEqual(page1["items"][0]["category_id"], 100)
+        page2 = api.results(1, cursor=page1["cursor"])
+        self.assertEqual([x["id"] for x in page2["items"]], [2, 5])
+        self.assertEqual(page2["offset"], 2)
+        self.assertEqual(page2["page_size"], 2)
+        self.assertEqual(page2["remaining_items"], 1)
+        # Filters & sorts
+        self.assertEqual(
+            [
+                x["id"]
+                for x in api.results(
+                    1,
+                    min_price=15000,
+                    max_price=25000,
+                    exclude_arranged=True,
+                    sort="price_desc",
+                )["items"]
+            ],
+            [5, 2],
+        )
+        self.assertEqual(
+            [x["id"] for x in api.results(1, category_id=200, sort="newest")["items"]],
+            [3, 5],
+        )
+        self.assertEqual(
+            len(api.results(1, sort="discount")["items"]),
+            5,
+        )
+        with self.assertRaisesRegex(ValueError, "min_price"):
+            api.results(1, min_price=30000, max_price=10000)
+
+    def test_results_price_filter_keeps_peer_pool_intact(self):
+        self.create()
+        items = [
+            {
+                **lot(1, 15000, "DDR4 2x16 рабочая за комплект"),
+                "user": {"id": 1},
+                "category": {"id": 458},
+            },
+            {
+                **lot(2, 20000, "DDR4 2x16 рабочая за комплект"),
+                "user": {"id": 2},
+                "category": {"id": 458},
+            },
+            {
+                **lot(3, 25000, "DDR4 2x16 рабочая за комплект"),
+                "user": {"id": 3},
+                "category": {"id": 458},
+            },
+            {
+                **lot(4, 30000, "DDR4 2x16 рабочая за комплект"),
+                "user": {"id": 4},
+                "category": {"id": 458},
+            },
+        ]
+        self.feed({"жедел жад": {"0": {"data": items}}, "458": {"0": {"data": []}}})
+        api.sync(1)
+        unfiltered = api.results(1, group="match")["items"]
+        filtered = api.results(1, group="match", max_price=16000)["items"]
+        self.assertEqual([x["id"] for x in filtered], [1])
+        base_cmp = next(x["comparison"] for x in unfiltered if x["id"] == 1)
+        self.assertEqual(filtered[0]["comparison"], base_cmp)
+        self.assertEqual(filtered[0]["comparison"]["median"], 25000)
+        self.assertEqual(filtered[0]["comparison"]["discount_pct"], 40.0)

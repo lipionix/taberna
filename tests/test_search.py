@@ -44,9 +44,13 @@ class Search(Case):
         d["458"]["0"]["data"].append(lot(11, 1000))
         self.feed(d)
         api.sync(1)
-        rest = api.results(1, cursor=first["cursor"])
+        second = api.results(1, cursor=first["cursor"])
+        self.assertEqual(len(second["items"]), 2)
+        self.assertEqual(second["page_size"], 2)
+        rest = api.results(1, cursor=second["cursor"], limit=10)
         self.assertEqual(
-            sorted(i["id"] for i in first["items"] + rest["items"]), list(range(1, 10))
+            sorted(i["id"] for i in first["items"] + second["items"] + rest["items"]),
+            list(range(1, 10)),
         )
         with connect() as db:
             db.execute("update views set expires=0")

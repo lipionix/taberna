@@ -92,14 +92,14 @@ class Collection(Case):
         x["pushup_time"] = "2026-08-01"
         self.feed(d)
         api.sync(1)
-        info = api.offer(1, 1)
+        info = api.offer(1, 1, include_history=True)
         self.assertEqual(len(info["history"]), 1)
         self.assertEqual(len(info["updates"]), 2)
         x["params"][0]["value"]["value"] = 14000
         self.feed(d)
         api.sync(1)
         api.sync(1)
-        self.assertEqual(len(api.offer(1, 1)["history"]), 2)
+        self.assertEqual(len(api.offer(1, 1, include_history=True)["history"]), 2)
         d["жедел жад"]["0"]["data"].pop(0)
         d["details"] = {"1": {"data": x}}
         self.feed(d)

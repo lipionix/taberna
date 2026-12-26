@@ -145,8 +145,10 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         for key, entries in analysis.get("evidence", {}).items()
         if item["review_state"] != "current" and analysis["facts"].get(key) is None
     }
+    category = item.get("category")
     return {
         **{k: item[k] for k in fields},
+        "category_id": category.get("id") if isinstance(category, dict) else None,
         "group": label,
         "facts": analysis["facts"],
         "variants": variants,
@@ -189,8 +191,44 @@ _EMPTY_COMPARISON: dict[str, object] = {
 }
 
 
+def _sort_key(card: dict, target: dict, sort: str) -> tuple:
+    price = card["price"]
+    if sort == "price_asc":
+        return (
+            price is None,
+            price if price is not None else float("inf"),
+            -card["first_seen"],
+            card["id"],
+        )
+    if sort == "price_desc":
+        return (
+            price is None,
+            -(price if price is not None else 0),
+            -card["first_seen"],
+            card["id"],
+        )
+    if sort == "newest":
+        return (-card["first_seen"], card["id"])
+    if sort == "discount":
+        discount = card["comparison"].get("discount_pct")
+        return (
+            discount is None,
+            -(discount or 0),
+            market.result_order(card, target),
+        )
+    return market.result_order(card, target)
+
+
 def _cards(
-    rows: list[dict], config: dict, group: str, allowed: set[int] | None
+    rows: list[dict],
+    config: dict,
+    group: str,
+    allowed: set[int] | None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    category_id: int | None = None,
+    exclude_arranged: bool = False,
+    sort: str = "default",
 ) -> tuple[list[dict], dict[str, int], int]:
     peers: dict[tuple[str, str], list[dict]] = {}
     for item in rows:
@@ -221,11 +259,21 @@ def _cards(
         label, analysis = _classify(item, comparison, config)
         if group in ("match", "unpriced", "remote", "check") and group != label:
             continue
+        card = _card(item, label, analysis, comparison)
+        price = card["price"]
+        if min_price is not None and (price is None or price < min_price):
+            continue
+        if max_price is not None and (price is None or price > max_price):
+            continue
+        if category_id is not None and card["category_id"] != category_id:
+            continue
+        if exclude_arranged and card["price_type"] == "arranged":
+            continue
         if item["seller_id"] is not None:
             sellers[item["id"]] = item["seller_id"]
-        cards.append(_card(item, label, analysis, comparison))
+        cards.append(card)
 
-    cards.sort(key=lambda card: market.result_order(card, target))
+    cards.sort(key=lambda card: _sort_key(card, target, sort))
     first_by_seller = {}
     for card in cards:
         if card["id"] in sellers:
@@ -242,9 +290,16 @@ def snapshot(
     text: str,
     new_to_plan: int | None,
     now: float,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    category_id: int | None = None,
+    exclude_arranged: bool = False,
+    sort: str = "default",
 ) -> dict:
     if new_to_plan == plan_id:
         raise ValueError("Specify a different plan for comparison")
+    if min_price is not None and max_price is not None and min_price > max_price:
+        raise ValueError("min_price must be <= max_price")
     # Load both plans under one read transaction, release it before computing prices.
     with db:
         db.execute("begin")
@@ -270,7 +325,17 @@ def snapshot(
             novel, overlap = _difference(db, {item["id"] for item in rows}, new_to_plan)
             allowed = novel if allowed is None else allowed & novel
 
-    cards, counts, pending = _cards(rows, plan["config"], group, allowed)
+    cards, counts, pending = _cards(
+        rows,
+        plan["config"],
+        group,
+        allowed,
+        min_price=min_price,
+        max_price=max_price,
+        category_id=category_id,
+        exclude_arranged=exclude_arranged,
+        sort=sort,
+    )
     return dict(
         source="local",
         snapshot=now,
@@ -286,6 +351,7 @@ def snapshot(
         overlap=overlap,
         visible_decisions=counts,
         pending_reviews=pending,
+        categories_seen=state["categories_seen"],
         total=len(cards),
         items=cards,
     )

@@ -68,8 +68,22 @@ def unfinished_full(db, plan):
     return row["id"] if row and row["todo"] != "[]" else None
 
 
+def categories_seen(db, plan_id: int, revision: int, limit: int = 5) -> list[dict]:
+    rows = db.execute(
+        """select json_extract(offers.body,'$.category.id') as cat, count(*) as n
+        from items join offers using(id)
+        where items.plan=? and items.scope=? and cat is not null
+        group by cat
+        order by n desc, cat asc
+        limit ?""",
+        (plan_id, revision, limit),
+    ).fetchall()
+    return [{"category_id": r[0], "count": r[1]} for r in rows]
+
+
 def status(db, p, run=None):
     plan = plan_row(db, p)
+    cats = categories_seen(db, p, plan["revision"])
     row = db.execute(
         """select * from runs where plan=? and ((? is null and revision=?) or id=?)
         order by coalesce(ended,started) desc, id desc limit 1""",
@@ -79,7 +93,10 @@ def status(db, p, run=None):
         if run is not None:
             raise ValueError("Run not found for this plan")
         return dict(
-            plan=plan, run=None, access=dict(db.execute("select * from settings"))
+            plan=plan,
+            run=None,
+            categories_seen=cats,
+            access=dict(db.execute("select * from settings")),
         )
     r = dict(row)
     r["unfinished_full"] = unfinished_full(db, plan)
@@ -121,7 +138,12 @@ def status(db, p, run=None):
         exclusive_by_segment=exclusive,
         segment_states=dict(Counter(states.values())),
     )
-    return dict(plan=plan, run=r, access=dict(db.execute("select * from settings")))
+    return dict(
+        plan=plan,
+        run=r,
+        categories_seen=cats,
+        access=dict(db.execute("select * from settings")),
+    )
 
 
 def task_key(t):

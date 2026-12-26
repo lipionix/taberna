@@ -42,7 +42,8 @@ class Monitor(Case):
         self.assertEqual(self.kinds()[-1], "edit")
         api.watch(1, "delete")
         ops.tick()
-        self.assertEqual(len(api.offer(1, 100)["history"]), 4)
+        self.assertEqual(api.offer(1, 100)["history_count"], 4)
+        self.assertEqual(len(api.offer(1, 100, include_history=True)["history"]), 4)
         self.assertEqual(len(self.kinds()), 6)
 
     def test_restart(self):

@@ -68,7 +68,16 @@ _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|вс
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:штук\w*|1\s*шт|единиц\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
 _ROMAN = {"2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
 _UNIT_TOKEN = re.compile(
-    r"(?:usb|pc|cl)\d+|\d+(?:gb|tb|mb|mhz|hz|mm|cm|kg|v|w|p|k|mah|fps)|f\d{1,2}"
+    r"(?:usb|pc|cl)\d+|\d+(?:gb|tb|mb|mhz|hz|mm|cm|kg|v|w|p|k|mah|fps)|f\d{1,2}|(?:19|20)?\d0s"
+)
+_PAREN_CODE = re.compile(r"^[a-z]{1,3}\d{1,3}$")
+_SIZE_W = re.compile(r"^(?:W\d{2}|\d{2}W)$")
+_SIZE_L = re.compile(r"^(?:L\d{2}|\d{2}L)$")
+_HYPHEN_MODEL = re.compile(
+    r"(?<![#\w])([a-z]{1,5})\s*-\s*(\d{2,5}[a-z]{0,4}(?:-[a-z0-9]{1,6})?)(?![\w-])"
+)
+_PLAIN_MODEL = re.compile(
+    r"(?<![#\w])(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b"
 )
 
 
@@ -101,14 +110,25 @@ def _extract_universal_fields(text: str) -> list[tuple[str, object, str]]:
         gen = _ROMAN.get(m[3], m[3].upper())
         model_spans.append(m.span())
         out.append(("model", f"{prefix}{m[2]} {gen}", m.group()))
-    for m in re.finditer(
-        r"\b(?:[a-z]{1,5}\d{1,5}[a-z]{0,4}|\d{2,5}[a-z]{1,4})(?:\s+(?:ii|iii|iv|vi|vii|viii|ix|v))?\b",
-        text,
-    ):
+    for m in _HYPHEN_MODEL.finditer(text):
+        if any(s <= m.start() and m.end() <= e for s, e in model_spans):
+            continue
+        model_spans.append(m.span())
+        out.append(("model", f"{m[1]}-{m[2]}".upper(), m.group()))
+    for m in _PLAIN_MODEL.finditer(text):
         if any(s <= m.start() and m.end() <= e for s, e in model_spans):
             continue
         token = m.group()
         if _UNIT_TOKEN.fullmatch(token):
+            continue
+        # Ignore short unhyphenated shelf/branch codes inside parentheses like (TM79) or (A4).
+        if (
+            m.start() > 0
+            and m.end() < len(text)
+            and text[m.start() - 1] == "("
+            and text[m.end()] == ")"
+            and _PAREN_CODE.fullmatch(token)
+        ):
             continue
         out.append(("model", token.upper(), token))
     return out
@@ -148,15 +168,46 @@ def extract(
                 evidence[key].append(item)
         if extract_rules:
             _apply_extract_rules(source, text, extract_rules, evidence)
-    # Suppress a bare model prefix (e.g. "A7", "R6") when a more specific
-    # generation token (e.g. "A7 IV", "R6 II") is also present.
+    # Suppress clothing waist/length size pairs (e.g. W30/L32, W38/32L),
+    # bare model prefixes (e.g. "A7" vs "A7 IV"), and strict prefix/suffix
+    # substrings of length >= 4 (e.g. "5000U" vs "GW5000U").
     if "model" in evidence:
         vals = [e["value"] for e in evidence["model"] if isinstance(e["value"], str)]
-        prefixes = {v.split()[0] for v in vals if " " in v}
-        if prefixes:
+        if any(_SIZE_W.fullmatch(v) for v in vals) and any(
+            _SIZE_L.fullmatch(v) for v in vals
+        ):
             evidence["model"] = [
-                e for e in evidence["model"] if e["value"] not in prefixes
+                e
+                for e in evidence["model"]
+                if not (
+                    isinstance(e["value"], str)
+                    and (_SIZE_W.fullmatch(e["value"]) or _SIZE_L.fullmatch(e["value"]))
+                )
             ]
+            vals = [
+                e["value"] for e in evidence["model"] if isinstance(e["value"], str)
+            ]
+        prefixes = {v.split()[0] for v in vals if " " in v}
+        compacts = [re.sub(r"[\s-]+", "", v) for v in vals]
+
+        def _is_subsumed(value: object) -> bool:
+            if not isinstance(value, str):
+                return False
+            if value in prefixes:
+                return True
+            c = re.sub(r"[\s-]+", "", value)
+            if len(c) < 4:
+                return False
+            return any(
+                len(other) > len(c) and (other.startswith(c) or other.endswith(c))
+                for other in compacts
+            )
+
+        evidence["model"] = [
+            e for e in evidence["model"] if not _is_subsumed(e["value"])
+        ]
+        if not evidence["model"]:
+            del evidence["model"]
     facts: dict = {"kind": "generic"}
     conflict = False
     for key, entries in evidence.items():

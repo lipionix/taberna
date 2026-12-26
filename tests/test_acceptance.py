@@ -56,7 +56,7 @@ class Acceptance(Case):
             )
             self.assertEqual(plan["state"], "once")
             self.assertFalse((await call("sync"))["run"]["todo"])
-            page = await call("results", group="match")
+            page = await call("results", group="match", compact=False)
             self.assertGreater(page["coverage"]["search_ids"], page["total"])
             self.assertEqual(page["visible_decisions"]["match"], 4)
             self.assertGreater(page["pending_reviews"], 4)
@@ -119,7 +119,7 @@ class Acceptance(Case):
             self.assertEqual((await call("events"))["events"], events)
             self.stage("broken")
             run = (await call("sync", mode="full"))["run"]
-            local = await call("results")
+            local = await call("results", compact=False)
             self.assertTrue(local["checked"] and local["total"] and local["gaps"])
             self.assertEqual(local["error"], "disconnected")
             self.stage("restored")
@@ -132,7 +132,9 @@ class Acceptance(Case):
                 (saved["note"], saved["favorite"], saved["review_state"]),
                 ("тест", 1, "current"),
             )
-            history = (await call("offer", offer_id=961))["history"]
+            history = (await call("offer", offer_id=961, include_history=True))[
+                "history"
+            ]
             self.assertEqual([h["body"]["price"] for h in history[:2]], [16000, 12000])
 
             self.stage("general")

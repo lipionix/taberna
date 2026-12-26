@@ -322,9 +322,12 @@ class ResaleScenario(BaseModel):
 
 
 def offer(
-    plan_id: PositiveInt, offer_id: PositiveInt, scenario: ResaleScenario | None = None
+    plan_id: PositiveInt,
+    offer_id: PositiveInt,
+    scenario: ResaleScenario | None = None,
+    include_history: bool = False,
 ) -> dict:
-    """Open source fields, photos, history, evidence, seller and comparisons. Optional one-off resale scenario in KZT replaces plan assumptions for this calculation only. Use an explicit basis and full costs, set shipping=0 for pickup."""
+    """Open source fields, photos, evidence, seller and comparisons. Optional history snapshots via include_history=true. Optional one-off resale scenario in KZT replaces plan assumptions for this calculation only. Use an explicit basis and full costs, set shipping=0 for pickup."""
     with connect() as db:
         db.execute("begin")
         plan = plan_row(db, plan_id)
@@ -356,10 +359,10 @@ def offer(
             (h["seen"] for h in history if h["body"]["status"] in market.UNAVAILABLE),
             None,
         )
-        return dict(
+        payload = dict(
             offer=x,
             revision=plan["revision"],
-            history=history,
+            history_count=len(history),
             reviews=reviews,
             comparison=market.quote(
                 x,
@@ -389,6 +392,9 @@ def offer(
                 x["first_seen"],
             ),
         )
+        if include_history:
+            payload["history"] = history
+        return payload
 
 
 def results(
@@ -405,11 +411,19 @@ def results(
         "remote",
     ] = "all",
     text: str = "",
-    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    limit: Annotated[int, Field(ge=1, le=50)] | None = None,
     cursor: str | None = None,
     new_to_plan: PositiveInt | None = None,
+    min_price: NonNegativeFloat | None = None,
+    max_price: NonNegativeFloat | None = None,
+    category_id: PositiveInt | None = None,
+    exclude_arranged: bool = False,
+    sort: Literal["default", "price_asc", "price_desc", "newest", "discount"] = (
+        "default"
+    ),
+    compact: bool = True,
 ) -> dict:
-    """Stable local snapshot. Each item has group (match, unpriced, remote, check, exclude) and a normalized comparison dict. Use new_to_plan on a control search to see only IDs absent from the specified main plan. Prices and reviews still use the control plan. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
+    """Stable local snapshot. Each item has group (match, unpriced, remote, check, exclude), category_id and a normalized comparison dict. Filters (min_price, max_price, category_id, exclude_arranged) and sort apply after peer pricing so comparables stay intact. Use new_to_plan on a control search to see only IDs absent from the specified main plan. compact=true (default) returns coverage_summary instead of full coverage/gaps. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor with plan_id for next page (page_size is preserved)."""
     with connect() as db:
         now = time.time()
         if cursor:
@@ -426,20 +440,53 @@ def results(
             data = json.loads(row[0])
             if start >= data["total"]:
                 raise ValueError("Expired or invalid view. Refresh results.")
+            page_size = limit if limit is not None else data.get("page_size", 10)
         else:
             token = secrets.token_hex(12)
             start = 0
-            data = catalog.snapshot(db, plan_id, group, text, new_to_plan, now)
+            page_size = limit or 10
+            data = catalog.snapshot(
+                db,
+                plan_id,
+                group,
+                text,
+                new_to_plan,
+                now,
+                min_price=min_price,
+                max_price=max_price,
+                category_id=category_id,
+                exclude_arranged=exclude_arranged,
+                sort=sort,
+            )
+            data["page_size"] = page_size
             db.execute("delete from views where expires<?", (now,))
-            if data["total"] > limit:
+            if data["total"] > page_size:
                 db.execute(
                     "insert into views values(?,?,?,?)",
                     (token, plan_id, now + 900, dump(data)),
                 )
-        data["items"] = data["items"][start : start + limit]
-        data["cursor"] = (
-            f"{token}:{start + limit}" if start + limit < data["total"] else None
-        )
+        items = data["items"][start : start + page_size]
+        end = start + len(items)
+        remaining_items = max(0, data["total"] - end)
+        data["items"] = items
+        data["offset"] = start
+        data["page_size"] = page_size
+        data["remaining_items"] = remaining_items
+        data["truncated"] = remaining_items > 0
+        data["cursor"] = f"{token}:{end}" if remaining_items > 0 else None
+        if compact:
+            coverage = data.pop("coverage", None)
+            gaps = data.pop("gaps", [])
+            data["coverage_summary"] = (
+                {
+                    "run_id": coverage.get("run_id"),
+                    "search_ids": coverage.get("search_ids"),
+                    "gaps_count": len(gaps),
+                    "remaining": data.get("remaining", 0),
+                }
+                if isinstance(coverage, dict)
+                else None
+            )
         return data
 
 

@@ -21,9 +21,21 @@ EXPECTED_TOOLS = {
     "status": ({"plan_id"}, {"run_id"}),
     "results": (
         {"plan_id"},
-        {"group", "text", "limit", "cursor", "new_to_plan"},
+        {
+            "group",
+            "text",
+            "limit",
+            "cursor",
+            "new_to_plan",
+            "min_price",
+            "max_price",
+            "category_id",
+            "exclude_arranged",
+            "sort",
+            "compact",
+        },
     ),
-    "offer": ({"plan_id", "offer_id"}, {"scenario"}),
+    "offer": ({"plan_id", "offer_id"}, {"scenario", "include_history"}),
     "review": (
         {
             "plan_id",

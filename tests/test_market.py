@@ -259,6 +259,24 @@ class QuoteTests(unittest.TestCase):
         result = quote(offer(1), [offer(2, 18000), offer(2, 18000), pending], RAM)
         self.assertEqual(result["count"], 1)
 
+    def test_model_extraction_field_regressions(self):
+        plan = {"goal": "Часы Casio"}
+        for title, desc, expected, conflict in [
+            ("Часы Casio GLX -5600(TM79)", "", "GLX-5600", False),
+            ("CASIO G-Shock GA-400GB (A4)", "", "GA-400GB", False),
+            ("Casio G-SHOCK Gw5000u Made in Japan", "5000U", "GW5000U", False),
+            ("Casio", "MTP-1374D-1A", "MTP-1374D-1A", False),
+            ("Часы", "MTP-1239D-2ADF и DB360-1ADF", None, True),
+            ("Converse (Japan, 90s)", "#365drop 2000s", None, False),
+            ("Новые джинсы Levis", "W30 L32", None, False),
+            ("Одежда Levis", "32L W38", None, False),
+            ("Камера Sony W30", "", "W30", False),
+        ]:
+            with self.subTest(title=title, desc=desc):
+                r = assess(offer(1, title=title, description=desc), plan)
+                self.assertEqual(r["facts"].get("model"), expected, r)
+                self.assertEqual(r["conflict"], conflict, r)
+
 
 if __name__ == "__main__":
     unittest.main()
