@@ -12,7 +12,7 @@ source .venv/bin/activate
 export TABERNA_HOME="$(mktemp -d)"
 export TABERNA_FIXTURE="$TABERNA_HOME/input.json"
 python -m scripts.scenario base "$TABERNA_HOME"
-taberna plan '{"config":{"goal":"ОЗУ 2×16 ГБ","queries":["жедел жад","оперативка"],"categories":[458],"mode":"resale"}}'
+taberna plan '{"config":{"goal":"ОЗУ DDR4 2×16 ГБ","queries":["жедел жад","оперативка"],"categories":[458],"mode":"resale","rules":{"require_working":true,"require_unit":"kit","compare_keys":["ddr","modules","module_gb"],"extract":[{"key":"ddr","pattern":"\\b(?:ddr|ддр)[\\s-]*4\\b","value":"DDR4","required":true},{"key":"ddr","pattern":"\\b(?:ddr|ддр)[\\s-]*5\\b","value":"DDR5","required":true},{"key":"modules","pattern":"\\b2\\s*[xх×*]\\s*\\d{1,3}","value":2,"required":true},{"key":"module_gb","pattern":"\\b[1-8]\\s*[xх×*]\\s*16(?!\\d)","value":16,"required":true},{"key":"price_unit","pattern":"\\b(?:за\\s+комплект|бағасы\\s+екеуіне)\\b","value":"kit"},{"key":"price_unit","pattern":"\\bза\\s+(?:одну\\s+)?планку\\b","value":"piece"}]}}}'
 taberna sync '{"plan_id":1}'
 taberna results '{"plan_id":1,"group":"match"}'
 taberna offer '{"plan_id":1,"offer_id":814}'

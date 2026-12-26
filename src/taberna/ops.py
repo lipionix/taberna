@@ -3,8 +3,10 @@
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -80,22 +82,33 @@ def tick(restart=False):
                 continue
             try:
                 state = sync(db, p, 8, mode, worker=True)
-                if state["run"] and state["run"]["error"] not in (
-                    "request budget",
-                    None,
-                ):
-                    print(f"plan {p}: incomplete; inspect status", file=sys.stderr)
+                err = state["run"]["error"] if state["run"] else None
+                if err not in ("request budget", None):
+                    print(
+                        f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} plan {p}: incomplete; inspect status ({err})",
+                        file=sys.stderr,
+                    )
             except ValueError as e:
                 if not str(e).startswith("Busy:"):
                     raise
 
 
 def worker(once=False):
+    stop = threading.Event()
+
+    def _stop(_signum, _frame):
+        stop.set()
+
     with lock("daemon.lock"):
-        tick(True)
-        while not once:
-            time.sleep(10)
-            tick()
+        old_term = signal.signal(signal.SIGTERM, _stop)
+        old_int = signal.signal(signal.SIGINT, _stop)
+        try:
+            tick(True)
+            while not once and not stop.wait(10):
+                tick()
+        finally:
+            signal.signal(signal.SIGTERM, old_term)
+            signal.signal(signal.SIGINT, old_int)
 
 
 TABLES = [
@@ -112,11 +125,19 @@ TABLES = [
 
 
 def checked(db):
-    if db.execute("pragma quick_check").fetchone()[0] != "ok" or db.execute(
-        "pragma user_version"
-    ).fetchone()[0] not in (1, 2):
-        raise ValueError("Invalid backup")
     version = db.execute("pragma user_version").fetchone()[0]
+    if db.execute("pragma quick_check").fetchone()[0] != "ok" or version not in (
+        1,
+        2,
+        3,
+    ):
+        raise ValueError("Invalid backup")
+    v3_indexes = {
+        "offers_seller",
+        "items_plan_scope",
+        "runs_plan_rev_mode",
+        "events_plan_seq",
+    }
     with closing(sqlite3.connect(":memory:")) as expected:
         expected.executescript(SCHEMA)
         for name in [*TABLES, "search", "views", "settings"]:
@@ -130,6 +151,8 @@ def checked(db):
         for name, sql in expected.execute(
             "select name,sql from sqlite_master where type='index' and sql is not null"
         ):
+            if version < 3 and name in v3_indexes:
+                continue
             row = db.execute(
                 "select sql from sqlite_master where type='index' and name=?", (name,)
             ).fetchone()
@@ -154,6 +177,8 @@ def checked(db):
 
 
 def _backup(db, path):
+    if not path.parent.exists():
+        raise ValueError(f"Backup directory does not exist: {path.parent}")
     # Publish a complete, private snapshot. link() never replaces an existing file.
     with TemporaryDirectory(dir=path.parent) as root:
         snapshot = Path(root) / "snapshot.sqlite"

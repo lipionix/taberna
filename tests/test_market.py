@@ -277,6 +277,58 @@ class QuoteTests(unittest.TestCase):
                 self.assertEqual(r["facts"].get("model"), expected, r)
                 self.assertEqual(r["conflict"], conflict, r)
 
+    def test_rules_ignore_unrelated_model_conflicts_and_unit_tokens(self):
+        rules = {
+            "extract": [{"key": "tag", "pattern": r"\bddr4\b", "value": "DDR4"}],
+            "compare_keys": ["tag"],
+            "unit_default": "piece",
+        }
+        r = assess(
+            offer(1, title="Ноутбук Lenovo ThinkPad T14 Gen3 5G M2 DDR4"),
+            {"goal": "DDR4", "rules": rules},
+        )
+        self.assertEqual(r["decision"], "match")
+        self.assertFalse(r["conflict"])
+        self.assertNotIn("model", r["facts"])
+        phone = assess(
+            offer(2, title="iPhone 15 Pro 5G IP68 256GB"),
+            {"goal": "iPhone 15 Pro"},
+        )
+        self.assertNotEqual(phone["facts"].get("model"), "IP68")
+
+    def test_price_mention_ignores_non_price_thousands(self):
+        r = assess(
+            offer(1, title="Камера Sony A7 IV пробег 15 тыс кадров", price=500000),
+            {"goal": "Sony A7 IV", "rules": {"unit_default": "body"}},
+        )
+        self.assertEqual(r["decision"], "match")
+        real_mention = assess(
+            offer(2, title="Камера Sony A7 IV чехол 15 тыс тг", price=500000),
+            {"goal": "Sony A7 IV", "rules": {"unit_default": "body"}},
+        )
+        self.assertEqual(real_mention["decision"], "check")
+
+    def test_almaty_offer_prefers_city_id_and_arranged_sort_order(self):
+        from taberna.market import is_almaty_offer, result_order
+
+        self.assertTrue(is_almaty_offer({"city_id": 1, "city": ""}))
+        self.assertFalse(is_almaty_offer({"city_id": 2, "city": "Алматы"}))
+        self.assertTrue(is_almaty_offer({"city_id": None, "city": "Алматы"}))
+        arranged = {
+            "id": 1,
+            "group": "unpriced",
+            "facts": {},
+            "variants": {},
+            "comparison": {},
+            "unit": "piece",
+            "price": 1,
+            "currency": "KZT",
+            "price_type": "arranged",
+            "first_seen": 1,
+        }
+        fixed = {**arranged, "id": 2, "price": 10000, "price_type": "fixed"}
+        self.assertLess(result_order(fixed, {}), result_order(arranged, {}))
+
 
 if __name__ == "__main__":
     unittest.main()

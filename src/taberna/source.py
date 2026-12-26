@@ -15,6 +15,45 @@ class Limited(Exception):
     pass
 
 
+def _curl(url: str) -> tuple[int, bytes, int, bytes, bytes]:
+    # One public GET, no curlrc, redirects, cookies or automatic retries.
+    try:
+        response = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "curl",
+                "-q",
+                "--silent",
+                "--globoff",
+                "--max-time",
+                "12",
+                "--max-filesize",
+                "8000000",
+                "--user-agent",
+                f"Taberna/{__version__}",
+                "--header",
+                "Accept: application/json",
+                "--write-out",
+                r"\n%{response_code}\n%{content_type}\n%header{retry-after}",
+                "--url",
+                url,
+            ],
+            capture_output=True,
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("curl timed out") from exc
+    parts = response.stdout.rsplit(b"\n", 3)
+    if len(parts) != 4:
+        err = (response.stderr or b"").decode("utf-8", "replace").strip()[:200]
+        raise OSError(f"curl exit {response.returncode}: {err or 'malformed output'}")
+    body, status, content_type, retry_bytes = parts
+    try:
+        code = int(status)
+    except ValueError as exc:
+        raise OSError(f"curl exit {response.returncode}: invalid status") from exc
+    return response.returncode, body, code, content_type, retry_bytes
+
+
 def fetch(
     db: sqlite3.Connection, params: dict[str, Any], detail: int | None = None
 ) -> dict[str, Any]:
@@ -43,33 +82,10 @@ def fetch(
     url = "https://www.olx.kz/api/v1/offers/" + (
         f"{detail}/" if detail else "?" + urlencode(params)
     )
-    # One public GET, no curlrc, redirects, cookies or automatic retries.
-    response = subprocess.run(  # noqa: S603
-        [  # noqa: S607
-            "curl",
-            "-q",
-            "--silent",
-            "--globoff",
-            "--max-time",
-            "12",
-            "--max-filesize",
-            "8000000",
-            "--user-agent",
-            f"Taberna/{__version__}",
-            "--header",
-            "Accept: application/json",
-            "--write-out",
-            r"\n%{response_code}\n%{content_type}\n%header{retry-after}",
-            "--url",
-            url,
-        ],
-        stdout=subprocess.PIPE,
-    )
-    body, status, content_type, retry_bytes = response.stdout.rsplit(b"\n", 3)
-    code = int(status)
+    returncode, body, code, content_type, retry_bytes = _curl(url)
     unexpected = (
         code == 200
-        and not response.returncode
+        and not returncode
         and content_type.split(b";")[0].strip().lower() != b"application/json"
     )
     if code in (401, 403, 451) or 300 <= code < 400 or unexpected:
@@ -91,8 +107,8 @@ def fetch(
         db.execute("insert or replace into settings values('retry',?)", (deadline,))
         db.commit()
         raise Limited(f"429 retry after {deadline}") from None
-    if response.returncode:
-        raise OSError(f"curl exit {response.returncode} (HTTP {code})")
+    if returncode:
+        raise OSError(f"curl exit {returncode} (HTTP {code})")
     if detail and code in (404, 410):
         return {"data": None}
     if code != 200:

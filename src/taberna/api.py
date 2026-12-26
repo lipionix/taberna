@@ -20,6 +20,18 @@ from . import catalog, crawl, market
 from .db import connect, dump, emit, one, plan_row
 
 Text = Annotated[str, Field(min_length=1, max_length=500)]
+Pattern = Annotated[str, Field(min_length=1, max_length=200)]
+Unit = Literal["unknown", "piece", "kit", "pair", "body"]
+_NESTED_QUANTIFIER = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]")
+
+
+def _compile_safe_regex(pattern: str) -> None:
+    if _NESTED_QUANTIFIER.search(pattern):
+        raise ValueError(f"Unsafe regex (nested quantifier): '{pattern}'")
+    try:
+        re.compile(pattern, re.I)
+    except re.error as exc:
+        raise ValueError(f"Invalid regex '{pattern}': {exc}") from exc
 
 
 class RankedQuery(BaseModel):
@@ -31,39 +43,33 @@ class RankedQuery(BaseModel):
 class ExtractRule(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     key: Text
-    pattern: Text
+    pattern: Pattern
     value: str | int | float | bool | None = None
     required: bool = False
 
     @field_validator("pattern")
     @classmethod
     def valid_regex(cls, v: str) -> str:
-        try:
-            re.compile(v, re.I)
-        except re.error as exc:
-            raise ValueError(f"Invalid regex: {exc}") from exc
+        _compile_safe_regex(v)
         return v
 
 
 class Rules(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    exclude_title: list[Text] = Field(default_factory=list, max_length=50)
-    exclude_text: list[Text] = Field(default_factory=list, max_length=50)
-    require_text: list[Text] = Field(default_factory=list, max_length=30)
+    exclude_title: list[Pattern] = Field(default_factory=list, max_length=50)
+    exclude_text: list[Pattern] = Field(default_factory=list, max_length=50)
+    require_text: list[Pattern] = Field(default_factory=list, max_length=30)
     require_working: bool = False
     extract: list[ExtractRule] = Field(default_factory=list, max_length=30)
     compare_keys: list[Text] = Field(default_factory=list, max_length=20)
-    unit_default: Literal["unknown", "piece", "kit", "pair", "body"] = "unknown"
+    unit_default: Unit = "unknown"
     require_unit: Literal["piece", "kit", "pair", "body"] | None = None
 
     @field_validator("exclude_title", "exclude_text", "require_text")
     @classmethod
     def valid_regex_list(cls, items: list[str]) -> list[str]:
         for pat in items:
-            try:
-                re.compile(pat, re.I)
-            except re.error as exc:
-                raise ValueError(f"Invalid regex '{pat}': {exc}") from exc
+            _compile_safe_regex(pat)
         return items
 
 
@@ -96,6 +102,9 @@ class Config(BaseModel):
     def require_scope(self):
         if not (self.queries or self.ranked or self.categories):
             raise ValueError("Specify queries, ranked or categories")
+        if self.full_interval < self.interval:
+            raise ValueError("full_interval must be >= interval")
+        self.alerts = list(dict.fromkeys(self.alerts))
         return self
 
 
@@ -165,9 +174,19 @@ def watch(
             # Start from the front even when the last session stopped mid-page.
             crawl.new_run(db, row, "full")
         db.execute(
-            """update plans set state=?,paused=?,baseline=case when ?='start' then 1 else baseline end,
-            full=null,checked=null where id=?""",
-            (state, time.time() if state == "paused" else None, action, plan_id),
+            """update plans set state=?,paused=?,
+            baseline=case when ?='start' then 1 else baseline end,
+            full=case when ?='start' then null else full end,
+            checked=case when ?='start' then null else checked end
+            where id=?""",
+            (
+                state,
+                time.time() if state == "paused" else None,
+                action,
+                action,
+                action,
+                plan_id,
+            ),
         )
         return plan_row(db, plan_id)
 
@@ -239,16 +258,26 @@ def review(
     reason: Text,
     facts: dict[str, str | int | float | bool | None],
     evidence: dict,
-    unit: Text,
+    unit: Unit,
     question: str = "",
     conflict: bool = False,
     photo_checked: bool = False,
     duplicate_of: PositiveInt | None = None,
 ) -> dict:
     """Save versioned host analysis. Evidence maps fact keys to source quotes. Include all facts, unit and unresolved questions. Only confirm duplicates with evidence."""
+
+    def _has_quote(val: object) -> bool:
+        if isinstance(val, str):
+            return bool(val.strip())
+        if isinstance(val, dict):
+            return bool(str(val.get("quote") or "").strip())
+        if isinstance(val, list):
+            return any(_has_quote(item) for item in val)
+        return False
+
     if (
         not evidence
-        or not any(evidence.values())
+        or not any(_has_quote(v) for v in evidence.values())
         or not unit.strip()
         or not reason.strip()
         or (conflict and decision != "check")
@@ -427,6 +456,17 @@ def results(
     with connect() as db:
         now = time.time()
         if cursor:
+            if (
+                group != "all"
+                or text != ""
+                or new_to_plan is not None
+                or min_price is not None
+                or max_price is not None
+                or category_id is not None
+                or exclude_arranged
+                or sort != "default"
+            ):
+                raise ValueError("Do not combine filters or sort with cursor")
             token, _, offset = cursor.partition(":")
             if not offset.isdecimal() or len(offset) > 10:
                 raise ValueError("Expired or invalid view. Refresh results.")

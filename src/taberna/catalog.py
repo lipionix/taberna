@@ -104,8 +104,12 @@ def _difference(db: Connection, ids: set[int], other_id: int) -> tuple[set[int],
     )
 
 
-def _comparable_key(analysis: dict) -> tuple[str, str]:
-    return analysis["facts"].get("kind", "generic"), analysis["unit"]
+def _comparable_key(analysis: dict, compare_keys: tuple[str, ...]) -> tuple:
+    facts = analysis["facts"]
+    return (
+        analysis["unit"],
+        tuple(facts.get(k) for k in compare_keys),
+    )
 
 
 def _classify(item: dict, comparison: dict, config: dict) -> tuple[str, dict]:
@@ -230,11 +234,13 @@ def _cards(
     exclude_arranged: bool = False,
     sort: str = "default",
 ) -> tuple[list[dict], dict[str, int], int]:
-    peers: dict[tuple[str, str], list[dict]] = {}
+    rules_keys = tuple((config.get("rules") or {}).get("compare_keys") or ())
+    compare_keys = rules_keys if rules_keys else ("model",)
+    peers: dict[tuple, list[dict]] = {}
     for item in rows:
         analysis = item["analysis"]
         if analysis["decision"] == "match" and not item["duplicate_of"]:
-            peers.setdefault(_comparable_key(analysis), []).append(item)
+            peers.setdefault(_comparable_key(analysis, compare_keys), []).append(item)
 
     target = market.requested_facts(config)
     cards = []
@@ -244,6 +250,17 @@ def _cards(
     for item in rows:
         if allowed is not None and item["id"] not in allowed:
             continue
+        price = item["price"]
+        category = item.get("category")
+        cat_id = category.get("id") if isinstance(category, dict) else None
+        if min_price is not None and (price is None or price < min_price):
+            continue
+        if max_price is not None and (price is None or price > max_price):
+            continue
+        if category_id is not None and cat_id != category_id:
+            continue
+        if exclude_arranged and item.get("price_type") == "arranged":
+            continue
         analysis = item["analysis"]
         decision = analysis["decision"]
         if not item["hidden"]:
@@ -252,7 +269,9 @@ def _cards(
         if not _visible(item, group):
             continue
         comparison: dict = (
-            market.quote(item, peers.get(_comparable_key(analysis), []), config)
+            market.quote(
+                item, peers.get(_comparable_key(analysis, compare_keys), []), config
+            )
             if decision == "match"
             else dict(_EMPTY_COMPARISON)
         )
@@ -260,15 +279,6 @@ def _cards(
         if group in ("match", "unpriced", "remote", "check") and group != label:
             continue
         card = _card(item, label, analysis, comparison)
-        price = card["price"]
-        if min_price is not None and (price is None or price < min_price):
-            continue
-        if max_price is not None and (price is None or price > max_price):
-            continue
-        if category_id is not None and card["category_id"] != category_id:
-            continue
-        if exclude_arranged and card["price_type"] == "arranged":
-            continue
         if item["seller_id"] is not None:
             sellers[item["id"]] = item["seller_id"]
         cards.append(card)

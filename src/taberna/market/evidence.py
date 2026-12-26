@@ -68,7 +68,7 @@ _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обе\w*|вс
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+)?(?:штук\w*|1\s*шт|единиц\w*)|за\s+1|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
 _ROMAN = {"2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
 _UNIT_TOKEN = re.compile(
-    r"(?:usb|pc|cl)\d+|\d+(?:gb|tb|mb|mhz|hz|mm|cm|kg|v|w|p|k|mah|fps)|f\d{1,2}|(?:19|20)?\d0s"
+    r"(?:usb|pc|cl|ddr|gen|pcie|mp|wifi|bt|nd)\d+|ip\d{2}|m2|nvme|h26[45]|v\d{2}|u[13]|c10|\d+(?:gb|tb|mb|mhz|ghz|hz|mm|cm|kg|wh|db|dpi|mp|v|w|p|k|mah|fps)|f\d{1,2}|(?:19|20)?\d0s"
 )
 _PAREN_CODE = re.compile(r"^[a-z]{1,3}\d{1,3}$")
 _SIZE_W = re.compile(r"^(?:W\d{2}|\d{2}W)$")
@@ -160,9 +160,15 @@ def extract(
 ) -> tuple[dict, dict, bool]:
     evidence: dict[str, list] = {}
     extract_rules = (rules or {}).get("extract") or []
+    rule_keys = set((rules or {}).get("compare_keys") or ()) | {
+        r["key"] for r in extract_rules
+    }
+    use_model = rules is None or "model" in rule_keys
     for source, text in sources:
         fn = _short_universal if len(text) <= 160 else _extract_universal_fields
         for key, value, quote in fn(text):
+            if key == "model" and not use_model:
+                continue
             item = {"source": source, "value": value, "quote": quote}
             if item not in evidence.setdefault(key, []):
                 evidence[key].append(item)
@@ -235,7 +241,7 @@ def requested_facts(plan: dict) -> dict:
 
 
 _PRICE_MENTION = re.compile(
-    r"(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b)",
+    r"(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}|[1-9]\d{0,8})[ \t]*(?:₸|тг\b|тенге\b|kzt\b|тыс\b(?!\s*(?:км|кадр\w*|пробег\w*|час\w*|цикл\w*|оборот\w*|раз\b|м\b|кг\b|г\b|л\b|шт\b|об\b|слов\b|пользоват\w*|подписч\w*)))",
     re.I,
 )
 
@@ -255,3 +261,10 @@ def is_almaty(city: object) -> bool:
         "almaty city",
         "алматы қаласы",
     }
+
+
+def is_almaty_offer(offer: dict) -> bool:
+    city_id = offer.get("city_id")
+    if city_id is not None:
+        return city_id == 1
+    return is_almaty(offer.get("city"))

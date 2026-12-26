@@ -33,7 +33,7 @@ def scopes(config):
             yield filters
 
 
-def split(filters):
+def split(filters, allow_bisect=True):
     if "owner_type" not in filters:
         return [dict(filters, owner_type=t) for t in ("private", "business")]
     if "photos" not in filters:
@@ -42,7 +42,20 @@ def split(filters):
     if lo not in filters:
         return [
             {**filters, lo: a, hi: b}
-            for a, b in [(0, 20000), (20000, 100000), (100000, 2_147_483_647)]
+            for a, b in [
+                (0, 50000),
+                (50000, 150000),
+                (150000, 400000),
+                (400000, 1000000),
+                (1000000, 2_147_483_647),
+            ]
+        ]
+    start, end = filters[lo], filters[hi]
+    if allow_bisect and end < 2_147_483_647 and end - start > 10000:
+        mid = (start + end) // 2
+        return [
+            {**filters, lo: start, hi: mid},
+            {**filters, lo: mid, hi: end},
         ]
     return []
 
@@ -184,7 +197,7 @@ def advance(db, p, r, t, page, seg, now):
     seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), total))
     if not link and (
         (not rows and count >= seg["reported"])
-        or (seg["reported"] > 0 and count >= seg["reported"] and len(rows) < 50)
+        or (seg["reported"] > 0 and count >= seg["reported"])
     ):
         seg["state"] = "observed"
     elif r["mode"] == "fresh" and (
@@ -192,7 +205,7 @@ def advance(db, p, r, t, page, seg, now):
     ):
         seg.update(state="fresh only", offset=next_offset)
     elif next_offset <= offset or t["stalled"] >= 2 or next_offset > 1000:
-        children = split(f)
+        children = split(f, allow_bisect=next_offset > 1000)
         seg.update(
             state="split" if children else "unresolved",
             offset=offset,

@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from statistics import median
 from typing import TypedDict, TypeGuard
 
-from .evidence import contains, is_almaty
+from .evidence import contains, is_almaty_offer
 from .selection import assess
 
 
@@ -125,7 +125,7 @@ def _collect_examples(
             or offer.get("duplicate_of") is not None
             or offer.get("review_state") == "stale"
             or offer.get("pending_detail")
-            or not is_almaty(offer.get("city"))
+            or not is_almaty_offer(offer)
         ):
             continue
         seen_ids.add(offer_id)
@@ -191,7 +191,7 @@ def _target_rejection(
         facts.get(k) in (None, "unknown", "") for k in required
     ):
         return "Недостаточно непротиворечивых характеристик для точного сравнения"
-    if plan.get("mode") == "resale" and not is_almaty(target.get("city")):
+    if plan.get("mode") == "resale" and not is_almaty_offer(target):
         return "Для перепродажи требуется подтверждённый город Алматы"
     return None
 
@@ -267,7 +267,7 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
         result["reason"] = "Сравнение с медианой цен предложений"
         if prices[-1] / prices[0] >= 2:
             result["warnings"].append("Большой разброс цен аналогов")
-        if not is_almaty(target.get("city")):
+        if not is_almaty_offer(target):
             result["shipping_limit"] = round(midpoint - target_price, 2)
             shipping = plan.get("shipping")
             costs = plan.get("costs", 0)
@@ -278,7 +278,7 @@ def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
                 result["net_savings"] = round(
                     midpoint - target_price - shipping - costs, 2
                 )
-    if not is_almaty(target.get("city")):
+    if not is_almaty_offer(target):
         result["warnings"].append(
             "Согласие продавца на доставку требует проверки"
             if plan.get("shipping") is not None

@@ -14,23 +14,27 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
  state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
 CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
+CREATE INDEX IF NOT EXISTS offers_seller ON offers(json_extract(body,'$.seller_id'));
 CREATE TABLE IF NOT EXISTS history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(content);
 CREATE TABLE IF NOT EXISTS updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
 CREATE INDEX IF NOT EXISTS update_id ON updates(id);
 CREATE TABLE IF NOT EXISTS items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
  favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,scope INTEGER,PRIMARY KEY(plan,id));
+CREATE INDEX IF NOT EXISTS items_plan_scope ON items(plan,scope);
 CREATE TABLE IF NOT EXISTS reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
  PRIMARY KEY(plan,id,revision,version));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
  mode TEXT, requests INTEGER DEFAULT 0, todo TEXT, segments TEXT, error TEXT);
+CREATE INDEX IF NOT EXISTS runs_plan_rev_mode ON runs(plan,revision,mode,id);
 CREATE TABLE IF NOT EXISTS hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
 CREATE INDEX IF NOT EXISTS hits_id ON hits(id);
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
+CREATE INDEX IF NOT EXISTS events_plan_seq ON events(plan,seq);
 CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 """
 
 
@@ -63,31 +67,49 @@ def lock(name: str, exclusive: bool = True) -> Generator[None]:
 
 @contextmanager
 def connect() -> Generator[sqlite3.Connection]:
+    db_path = home() / "data.sqlite"
     with (
         lock("database.lock", False),
-        closing(sqlite3.connect(home() / "data.sqlite", timeout=10)) as db,
+        closing(sqlite3.connect(db_path, timeout=10)) as db,
     ):
+        if db_path.exists():
+            os.chmod(db_path, 0o600)
         db.row_factory = sqlite3.Row
         version = db.execute("pragma user_version").fetchone()[0]
-        if version not in (0, 1, 2):
+        if version not in (0, 1, 2, 3):
             raise ValueError("Unsupported database version")
         if not version and db.execute("select 1 from sqlite_master limit 1").fetchone():
             # Another process may have just finished initialization.
             version = db.execute("pragma user_version").fetchone()[0]
-            if version != 2:
+            if version != 3:
                 raise ValueError("Unrecognized database")
         db.execute("pragma journal_mode=wal")
         if not version:
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
-        elif version == 1:
+        elif version in (1, 2):
             with db:
                 db.execute("begin immediate")
-                if db.execute("pragma user_version").fetchone()[0] == 1:
+                cur = db.execute("pragma user_version").fetchone()[0]
+                if cur == 1:
                     db.execute("alter table items add column scope integer")
                     db.execute("""update items set scope=(
                         select max(r.revision) from hits h join runs r on r.id=h.run
                         where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
-                    db.execute("pragma user_version=2")
+                    cur = 2
+                if cur == 2:
+                    db.execute(
+                        "create index if not exists offers_seller on offers(json_extract(body,'$.seller_id'))"
+                    )
+                    db.execute(
+                        "create index if not exists items_plan_scope on items(plan,scope)"
+                    )
+                    db.execute(
+                        "create index if not exists runs_plan_rev_mode on runs(plan,revision,mode,id)"
+                    )
+                    db.execute(
+                        "create index if not exists events_plan_seq on events(plan,seq)"
+                    )
+                    db.execute("pragma user_version=3")
         with db:
             yield db
 

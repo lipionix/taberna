@@ -32,7 +32,7 @@ class Storage(Case):
         self.create()
         api.sync(1)
         for command in (
-            "update offers set body='{'",
+            "drop index offers_seller; update offers set body='{'",
             "update plans set config='null'",
             "update runs set todo='{}'",
             "drop index once_event; create index once_event on events(plan)",

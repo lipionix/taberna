@@ -9,7 +9,7 @@ from .evidence import (
     WORD,
     contains,
     extract,
-    is_almaty,
+    is_almaty_offer,
     listing_sources,
     near,
     plan_goal,
@@ -78,7 +78,7 @@ def result_order(card: dict, target: dict) -> tuple:
         if comparable_unit
         and price
         and card["currency"] == "KZT"
-        and card["price_type"] in (None, "fixed", "price", "arranged")
+        and card["price_type"] in (None, "fixed", "price")
         else float("inf"),
         -card["first_seen"],
         card["id"],
@@ -210,6 +210,17 @@ def assess(offer: dict, plan: dict) -> dict:
     sources = listing_sources(offer)
     text = " ".join(t for _, t in sources)
     facts, evidence, conflict = extract(sources, rules)
+    if rules is not None:
+        relevant = (
+            set(rules.get("compare_keys") or ())
+            | {r["key"] for r in (rules.get("extract") or ())}
+            | {"price_unit", "condition"}
+        )
+        conflict = any(
+            len(dict.fromkeys(e["value"] for e in entries)) > 1
+            for k, entries in evidence.items()
+            if k in relevant
+        )
     if facts.get("condition") == "working" and contains(
         text,
         r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*|предположительно|вроде|не\s+знаю|не\s+уверен\w*|untested)\b|\bрабоч\w*\s*\?",
@@ -240,8 +251,8 @@ def assess(offer: dict, plan: dict) -> dict:
     if (
         decision != "exclude"
         and plan.get("mode") == "resale"
-        and offer.get("city")
-        and not is_almaty(offer["city"])
+        and (offer.get("city_id") is not None or offer.get("city"))
+        and not is_almaty_offer(offer)
     ):
         decision, reason, question = (
             "exclude",

@@ -180,3 +180,45 @@ class Collection(Case):
         )
         self.assertEqual(params[1]["category_id"], 37)
         self.assertNotIn("category_id", params[2])
+
+    def test_split_bisects_price_ranges_and_handles_full_last_page(self):
+        from taberna import crawl
+
+        initial = crawl.split({"query": "x", "owner_type": "private", "photos": 1})
+        self.assertEqual(len(initial), 5)
+        narrowed = crawl.split(initial[1])
+        self.assertEqual(
+            [
+                (n["filter_float_price:from"], n["filter_float_price:to"])
+                for n in narrowed
+            ],
+            [(50000, 100000), (100000, 150000)],
+        )
+        rows = [lot(i) for i in range(1, 51)]
+        with patch(
+            "taberna.crawl.fetch",
+            return_value={"data": rows, "metadata": {"total_elements": 50}},
+        ):
+            r = api.sync(1, budget=1)["run"]
+        first_seg = next(iter(r["segments"].values()))
+        self.assertEqual(first_seg["state"], "observed")
+
+    def test_source_timeout_and_malformed_output(self):
+        import subprocess
+
+        del os.environ["TABERNA_FIXTURE"]
+        with (
+            patch(
+                "taberna.source.subprocess.run",
+                side_effect=subprocess.TimeoutExpired("curl", 20),
+            ),
+            connect() as db,
+            self.assertRaisesRegex(OSError, "timed out"),
+        ):
+            source.fetch(db, {})
+        with patch("taberna.source.subprocess.run") as req, connect() as db:
+            req.return_value.returncode = 2
+            req.return_value.stdout = b"garbage"
+            req.return_value.stderr = b"fatal error"
+            with self.assertRaisesRegex(OSError, "fatal error"):
+                source.fetch(db, {})

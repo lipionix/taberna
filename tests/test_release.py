@@ -73,6 +73,7 @@ class Release(Case):
         api.sync(1)
         api.mark(1, 1, note="saved")
         with connect() as db:
+            db.execute("drop index if exists items_plan_scope")
             db.execute("alter table items drop column scope")
             db.execute("pragma user_version=1")
         self.assertEqual(api.results(1)["total"], 9)
@@ -207,6 +208,7 @@ class Release(Case):
         ops.command("backup", backup)
         db = sqlite3.connect(backup)
         try:
+            db.execute("drop index if exists items_plan_scope")
             db.execute("alter table items drop column scope")
         finally:
             db.close()

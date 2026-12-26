@@ -18,6 +18,9 @@ Restart=on-failure
 RestartSec=60
 UMask=0077
 NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/taberna
 
 [Install]
 WantedBy=default.target

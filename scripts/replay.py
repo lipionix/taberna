@@ -11,8 +11,29 @@ from unittest.mock import patch
 from scripts.measure import measure
 from taberna import api, market
 
+DEFAULT_DDR4_RULES = api.Rules(
+    require_working=True,
+    extract=[
+        api.ExtractRule(
+            key="ddr", pattern=r"\b(?:ddr|ддр)[\s-]*4\b", value="DDR4", required=True
+        ),
+        api.ExtractRule(
+            key="ddr", pattern=r"\b(?:ddr|ддр)[\s-]*5\b", value="DDR5", required=True
+        ),
+        api.ExtractRule(
+            key="price_unit", pattern=r"\bза\s+(?:одну\s+)?планку\b", value="piece"
+        ),
+        api.ExtractRule(
+            key="price_unit",
+            pattern=r"\b(?:за\s+комплект|бағасы\s+екеуіне)\b",
+            value="kit",
+        ),
+    ],
+    compare_keys=["ddr"],
+)
 
-def replay(pages, *, alert_checks=True):
+
+def replay(pages, *, alert_checks=True, rules=DEFAULT_DDR4_RULES):
     with (
         TemporaryDirectory() as root,
         patch.dict(
@@ -24,6 +45,7 @@ def replay(pages, *, alert_checks=True):
             goal="ОЗУ DDR4",
             alert_checks=alert_checks,
             mode="resale",
+            rules=rules,
             queries=[
                 p["params"]["query"]
                 for p in pages
@@ -84,7 +106,7 @@ def score(pages, labels, result):
         or not set(ids) <= rows.keys()
     ):
         raise ValueError("Expected three disjoint groups of IDs from this sample")
-    plan = dict(goal="ОЗУ DDR4", mode="resale")
+    plan = dict(goal="ОЗУ DDR4", mode="resale", rules=DEFAULT_DDR4_RULES.model_dump())
     alerts = set(result["new_ids"])
     decisions = {i: market.assess(rows[i], plan)["decision"] for i in ids}
     return dict(

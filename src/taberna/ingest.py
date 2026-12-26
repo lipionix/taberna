@@ -5,6 +5,7 @@ from sqlite3 import Connection
 
 from .db import dump, emit
 from .market import UNAVAILABLE, apply_location, assess, market_price
+from .market.evidence import listing_sources
 
 
 def normalize(raw: dict) -> dict:
@@ -77,7 +78,7 @@ def save(db: Connection, p: int, raw: dict, run: int, source: str, seen: float) 
         db.execute("insert into history values(?,?,?,?)", (i, v, seen, body))
         db.execute(
             "insert or replace into search(rowid,content) values(?,?)",
-            (i, " ".join([obj["title"], obj["description"], dump(obj["params"])])),
+            (i, " ".join(text for _, text in listing_sources(obj))),
         )
         db.execute(
             "insert or replace into offers values(?,?,?,?,?)",
@@ -139,8 +140,6 @@ def _alerts(
                 question="Повторно проверить характеристики",
             )
         apply_location(a, obj, config)
-        if a["decision"] == "check" and not config.get("alert_checks", True):
-            continue
         previous = before.get("price")
         drop = (
             market_price(before) is not None
@@ -156,6 +155,12 @@ def _alerts(
                 and old["facts"] == a["facts"]
             )
         kind = "new" if first else "drop" if drop else "edit"
+        if (
+            kind != "drop"
+            and a["decision"] == "check"
+            and not config.get("alert_checks", True)
+        ):
+            continue
         if kind not in config["alerts"] or a["decision"] == "exclude":
             continue
         emit(

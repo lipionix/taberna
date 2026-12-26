@@ -156,3 +156,64 @@ class Admin(Case):
             api.plan(api.Config(goal="ОЗУ", queries=["ddr4"]), replace=p)
         with self.assertRaisesRegex(ValueError, "Invalid transition"):
             api.watch(p, "start")
+
+    def test_new_validation_guards_and_fts_normalization(self):
+        with self.assertRaisesRegex(ValueError, "full_interval"):
+            api.Config(
+                goal="Test",
+                queries=["test"],
+                interval=600,
+                full_interval=300,
+            )
+        cfg = api.Config(goal="Test", queries=["test"], alerts=["new", "new", "drop"])
+        self.assertEqual(cfg.alerts, ["new", "drop"])
+        with self.assertRaisesRegex(ValueError, "Unsafe regex"):
+            api.Rules(exclude_title=[r"(a+)+b"])
+        p = self.create()
+        api.sync(p)
+        # FTS5 should not match JSON keys from params ("currency", "price")
+        self.assertEqual(api.results(p, text="currency")["total"], 0)
+        # Cursor cannot be combined with filters
+        page = api.results(p, limit=1)
+        with self.assertRaisesRegex(ValueError, "cursor"):
+            api.results(p, cursor=page["cursor"], group="match")
+        # Pause preserves checked timestamp
+        api.watch(p, "start")
+        api.sync(p, budget=1)
+        checked_before = api.status(p)["plan"]["checked"]
+        api.watch(p, "pause")
+        self.assertEqual(api.status(p)["plan"]["checked"], checked_before)
+        # Backup rejects missing parent directory
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            ops.command("backup", self.path.parent / "missing-dir" / "copy.sqlite")
+        # Drop alert survives alert_checks=False for previously reviewed listing
+        p2 = api.plan(
+            api.Config(
+                goal="ОЗУ",
+                queries=["жедел жад"],
+                categories=[458],
+                alert_checks=False,
+            )
+        )["id"]
+        api.watch(p2, "start")
+        from .sample import lot
+
+        initial = lot(500, 20000, "Товар 500")
+        self.feed({"жедел жад": {"0": {"data": [initial]}}, "458": {"0": {"data": []}}})
+        api.sync(p2)
+        api.review(
+            p2,
+            500,
+            version=1,
+            revision=1,
+            decision="match",
+            reason="ok",
+            facts={},
+            evidence={"title": "Товар 500"},
+            unit="kit",
+        )
+        updated = lot(500, 15000, "Товар 500")
+        self.feed({"жедел жад": {"0": {"data": [updated]}}, "458": {"0": {"data": []}}})
+        api.sync(p2, mode="fresh")
+        kinds = [e["kind"] for e in api.events(p2)["events"]]
+        self.assertIn("drop", kinds)
