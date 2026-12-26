@@ -5,7 +5,8 @@ from collections.abc import Iterable
 from statistics import median
 from typing import TypedDict, TypeGuard
 
-from .evidence import contains, is_almaty_offer, is_monthly_price
+from .evidence import contains, is_home_city_offer, is_monthly_price
+from .profile import OLX_KZ_PROFILE, MarketProfile, category_id
 from .selection import assess
 
 
@@ -25,20 +26,22 @@ def compare_keys(plan: dict) -> tuple[str, ...]:
     return rules_keys if rules_keys else ("model",)
 
 
-def market_price(offer: dict) -> float | None:
+def market_price(
+    offer: dict, *, profile: MarketProfile = OLX_KZ_PROFILE
+) -> float | None:
     price = offer.get("price")
     if (
         isinstance(price, bool)
         or not isinstance(price, (int, float))
         or not 0 < price < float("inf")
-        or str(offer.get("currency") or "").upper() not in {"KZT", "₸"}
+        or not profile.is_currency(offer.get("currency"))
     ):
         return None
     text = " ".join(str(offer.get(k) or "") for k in ("title", "description"))
     if contains(text, r"\bтолько обмен\b") or is_monthly_price(offer, price):
         return None
     price_type = str(offer.get("price_type") or "").casefold()
-    if any(
+    if profile.is_exchange(price_type) or any(
         term in price_type
         for term in (
             "exchange",
@@ -106,11 +109,6 @@ def _resale_metrics(result: dict, target_price: float, plan: dict) -> None:
     }
 
 
-def _category_id(offer: dict) -> int | None:
-    cat = offer.get("category")
-    return cat.get("id") if isinstance(cat, dict) else None
-
-
 def _collect_examples(
     target: dict,
     pool: Iterable[dict],
@@ -123,6 +121,7 @@ def _collect_examples(
     now: int,
     *,
     include_remote: bool = False,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> tuple[list[_Example], int, bool]:
     examples: list[_Example] = []
     sellers: dict[object, _Example] = {}
@@ -143,9 +142,11 @@ def _collect_examples(
         unknown_city = (
             offer.get("city_id") is None and not (offer.get("city") or "").strip()
         )
-        if unknown_city or (not include_remote and not is_almaty_offer(offer)):
+        if unknown_city or (
+            not include_remote and not is_home_city_offer(offer, profile)
+        ):
             continue
-        if target_cat is not None and _category_id(offer) != target_cat:
+        if target_cat is not None and category_id(offer) != target_cat:
             continue
         seen_ids.add(offer_id)
         if offer.get("status") in UNAVAILABLE:
@@ -156,7 +157,7 @@ def _collect_examples(
             and now - last_seen > PEER_WINDOW_SECONDS
         ):
             continue
-        price = market_price(offer)
+        price = market_price(offer, profile=profile)
         if price is None:
             continue
         other = _analysis(offer, plan)
@@ -196,6 +197,8 @@ def _target_rejection(
     required: tuple[str, ...],
     plan: dict,
     now: int,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> str | None:
     if (
         analysis.get("decision") != "match"
@@ -215,8 +218,10 @@ def _target_rejection(
         facts.get(k) in (None, "unknown", "") for k in required
     ):
         return "Недостаточно непротиворечивых характеристик для точного сравнения"
-    if plan.get("mode") == "resale" and not is_almaty_offer(target):
-        return "Для перепродажи требуется подтверждённый город Алматы"
+    if plan.get("mode") == "resale" and not is_home_city_offer(target, profile):
+        return (
+            f"Для перепродажи требуется подтверждённый город {profile.home_city_label}"
+        )
     return None
 
 
@@ -226,6 +231,7 @@ def quote(
     plan: dict,
     *,
     allow_unverified_scenario: bool = False,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> dict:
     """Compare observed full asking prices. Missing facts never become exact matches.
 
@@ -261,13 +267,15 @@ def quote(
     comparable = (
         set(required) | {"price_unit"} | ({"condition"} if compare_condition else set())
     )
-    target_cat = _category_id(target) if rules.get("compare_same_category") else None
+    target_cat = category_id(target) if rules.get("compare_same_category") else None
     criteria_parts = sorted(comparable) + (
         ["category_id"] if target_cat is not None else []
     )
     result["criteria"] = ", ".join(criteria_parts)
-    rejection = _target_rejection(target, analysis, facts, required, plan, now)
-    target_price = market_price(target)
+    rejection = _target_rejection(
+        target, analysis, facts, required, plan, now, profile=profile
+    )
+    target_price = market_price(target, profile=profile)
     if rejection:
         result["reason"] = rejection
         if (
@@ -279,7 +287,7 @@ def quote(
             and target_price is not None
             and target.get("status") not in UNAVAILABLE
             and not target.get("pending_detail")
-            and is_almaty_offer(target)
+            and is_home_city_offer(target, profile)
         ):
             _resale_metrics(result, target_price, plan)
             result["warnings"].append(
@@ -287,7 +295,9 @@ def quote(
             )
         return result
     if target_price is None:
-        result["reason"] = "Неизвестна полная положительная цена в KZT"
+        result["reason"] = (
+            f"Неизвестна полная положительная цена в {'/'.join(sorted(profile.currency_codes))}"
+        )
         return result
 
     if plan.get("mode") == "resale":
@@ -308,6 +318,7 @@ def quote(
             target_cat,
             now,
             include_remote=include_remote,
+            profile=profile,
         )
 
     examples, known_sellers, peer_unknown_cond = collect(False)
@@ -342,7 +353,7 @@ def quote(
     else:
         result["discount_pct"] = round((midpoint - target_price) / midpoint * 100, 2)
         result["reason"] = "Сравнение с медианой цен предложений"
-        if not is_almaty_offer(target):
+        if not is_home_city_offer(target, profile):
             result["shipping_limit"] = round(midpoint - target_price, 2)
             shipping = plan.get("shipping")
             costs = plan.get("costs", 0)
@@ -353,7 +364,7 @@ def quote(
                 result["net_savings"] = round(
                     midpoint - target_price - shipping - costs, 2
                 )
-    if not is_almaty_offer(target):
+    if not is_home_city_offer(target, profile):
         result["warnings"].append(
             "Согласие продавца на доставку требует проверки"
             if plan.get("shipping") is not None

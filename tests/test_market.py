@@ -353,12 +353,12 @@ class QuoteTests(unittest.TestCase):
         )
         self.assertEqual(real_mention["decision"], "check")
 
-    def test_almaty_offer_prefers_city_id_and_arranged_sort_order(self):
-        from taberna.market import is_almaty_offer, result_order
+    def test_home_city_offer_and_arranged_sort_order(self):
+        from taberna.market import MarketProfile, is_home_city_offer, result_order
 
-        self.assertTrue(is_almaty_offer({"city_id": 1, "city": ""}))
-        self.assertFalse(is_almaty_offer({"city_id": 2, "city": "Алматы"}))
-        self.assertTrue(is_almaty_offer({"city_id": None, "city": "Алматы"}))
+        self.assertTrue(is_home_city_offer({"city_id": 1, "city": ""}))
+        self.assertFalse(is_home_city_offer({"city_id": 2, "city": "Алматы"}))
+        self.assertTrue(is_home_city_offer({"city_id": None, "city": "Алматы"}))
         arranged = {
             "id": 1,
             "group": "unpriced",
@@ -373,6 +373,69 @@ class QuoteTests(unittest.TestCase):
         }
         fixed = {**arranged, "id": 2, "price": 10000, "price_type": "fixed"}
         self.assertLess(result_order(fixed, {}), result_order(arranged, {}))
+
+        alt = MarketProfile(
+            home_city_ids=frozenset({77}),
+            home_city_names=frozenset({"astana"}),
+            currency_codes=frozenset({"USD", "$"}),
+            fixed_price_types=frozenset({"buy_now"}),
+            negotiable_price_types=frozenset({"best_offer"}),
+            exchange_price_types=frozenset({"swap"}),
+            stop_words=frozenset({"astana"}),
+            home_city_label="Astana",
+            all_regions_label="Astana + KZ",
+        )
+        self.assertTrue(is_home_city_offer({"city_id": 77, "city": ""}, alt))
+        self.assertFalse(is_home_city_offer({"city_id": 1, "city": "Almaty"}, alt))
+        self.assertTrue(is_home_city_offer({"city_id": None, "city": "Astana"}, alt))
+        self.assertEqual(
+            market_price(
+                {"price": 100, "currency": "USD", "price_type": "buy_now"},
+                profile=alt,
+            ),
+            100,
+        )
+        self.assertIsNone(
+            market_price(
+                {"price": 100, "currency": "KZT", "price_type": "fixed"},
+                profile=alt,
+            )
+        )
+        self.assertIsNone(
+            market_price(
+                {"price": 100, "currency": "USD", "price_type": "swap"},
+                profile=alt,
+            )
+        )
+        alt_negotiable = {
+            **arranged,
+            "currency": "USD",
+            "price_type": "best_offer",
+            "price": 1,
+        }
+        alt_fixed = {
+            **arranged,
+            "id": 2,
+            "currency": "USD",
+            "price_type": "buy_now",
+            "price": 250,
+        }
+        self.assertLess(
+            result_order(alt_fixed, {}, profile=alt),
+            result_order(alt_negotiable, {}, profile=alt),
+        )
+        self.assertFalse(alt.is_currency(None))
+        self.assertFalse(alt.is_negotiable(None))
+        self.assertTrue(alt.is_negotiable("best_offer"))
+        self.assertFalse(alt.is_exchange(None))
+        self.assertTrue(alt.is_exchange("swap"))
+        resale_decision = assess(
+            {"title": "widget x1", "city_id": 1, "city": "Almaty"},
+            {"goal": "widget x1", "mode": "resale", "other_cities": False},
+            profile=alt,
+        )
+        self.assertEqual(resale_decision["decision"], "exclude")
+        self.assertIn("Astana", resale_decision["reason"])
 
 
 if __name__ == "__main__":

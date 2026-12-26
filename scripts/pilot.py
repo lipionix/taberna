@@ -4,7 +4,7 @@ import os
 import time
 
 from taberna.db import connect, dump, home, lock
-from taberna.ingest import normalize
+from taberna.providers import OLX_KZ
 from taberna.source import Limited, fetch
 
 
@@ -30,7 +30,7 @@ def collect():
                 try:
                     page = fetch(db, params)
                     seen = time.time()
-                    rows = [normalize(r) for r in page["data"]]
+                    rows = [OLX_KZ.normalize_listing(r).offer for r in page["data"]]
                 except (
                     Limited,
                     OSError,

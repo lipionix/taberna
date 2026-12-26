@@ -3,8 +3,9 @@
 import re
 from collections import Counter, deque
 
-from .evidence import WORD, is_almaty_offer, normalize, plan_goal
+from .evidence import WORD, is_home_city_offer, normalize, plan_goal
 from .pricing import market_price
+from .profile import OLX_KZ_PROFILE, MarketProfile
 from .selection import GENERIC_STOP
 
 # Interleave lanes even for clients requesting fewer than 15 cards.
@@ -59,7 +60,7 @@ def _feedback(rows: list[dict]) -> set[str]:
     return {w for w, count in positive.items() if count >= 2} - negative
 
 
-def _priority(card, row, goal, queries, target, learned):
+def _priority(card, row, goal, queries, target, learned, profile=OLX_KZ_PROFILE):
     title = _words(card["title"])
     body = _words(row.get("description") or "")
     # Match the best query, so a long list of synonyms never dilutes a hit.
@@ -82,8 +83,8 @@ def _priority(card, row, goal, queries, target, learned):
         score -= 3
     if re.match(r"\s*(?:ремонт|услуги|запчасти)\b", normalize(card["title"])):
         score -= 5
-    score += min(matched, 3) + is_almaty_offer(row)
-    score += market_price(row) not in (None, 1)
+    score += min(matched, 3) + is_home_city_offer(row, profile)
+    score += market_price(row, profile=profile) not in (None, 1)
     score += facts.get("condition") == "working"
     score += card["decision"] == "match"
     score += card["review_state"] == "stale"
@@ -112,12 +113,17 @@ def _pick(queue, remaining, sellers, titles, identities):
 
 
 def order_pending(
-    cards: list[dict], rows: list[dict], config: dict, target: dict
+    cards: list[dict],
+    rows: list[dict],
+    config: dict,
+    target: dict,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> list[dict]:
     """Emit each ID once, with automatic exclusions available at the tail."""
     by_id = {row["id"]: row for row in rows}
     learned = _feedback(rows)
-    goal = _words(plan_goal(config)) - GENERIC_STOP
+    goal = _words(plan_goal(config)) - GENERIC_STOP - profile.stop_words
     terms = list(config.get("queries", []))
     terms.extend(q["query"] for q in config.get("ranked", []))
     queries = [words for term in terms if (words := _words(term))] or (
@@ -136,7 +142,7 @@ def order_pending(
             continue
         remaining[i] = card
         identities[i] = (row["seller_id"], " ".join(normalize(card["title"]).split()))
-        priorities[i] = _priority(card, row, goal, queries, target, learned)
+        priorities[i] = _priority(card, row, goal, queries, target, learned, profile)
     ranked = sorted(
         remaining, key=lambda i: (-priorities[i], -remaining[i]["first_seen"], i)
     )

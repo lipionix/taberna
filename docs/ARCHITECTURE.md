@@ -29,11 +29,13 @@ flowchart LR
 - **`schemas.py`** — Pydantic v2-модели, общие алиасы параметров и `TypedDict`-контракты ответов.
 - **`reviews.py`** — валидация и сохранение версионированных разборов (`review`, `review_batch`).
 - **`photos.py`** — загрузка проверенных фотографий объявления по запросу (`offer_photos`) без сохранения бинарников в SQLite (читает метаданные и `settings.blocked`, закрывает БД до сетевых вызовов через `source.fetch_photo`).
-- **`source.py`** — единственный модуль, делающий внешние HTTP-запросы (системный `curl` без редиректов, cookies и автоповторов) или читающий `TABERNA_FIXTURE`.
-- **`crawl.py`** — планировщик обхода: строит сегменты поиска (`queries`, `ranked`, `categories`), делит переполненные сегменты, учитывает бюджет запросов, `unresolved` и `coverage`.
-- **`ingest.py`** — нормализует сырой ответ OLX, пишет версии в `offers`/`history`, обновляет FTS5-индекс `search`, генерирует события (`new`, `drop`, `edit`, `summary`, `gap`).
+- **`source.py`** — общий транспорт для внешних HTTP-запросов (системный `curl` без редиректов, cookies и автоповторов), валидация бинарных изображений и чтение `TABERNA_FIXTURE`.
+- **`providers/`** — контракт `MarketplaceProvider` (`base.py`: `MalformedResponse`, `MalformedListing`, `NormalizedListing`, `PageResult`) и чистая реализация `OLX_KZ` (`olx_kz.py`: эндпоинты OLX, CDN-allowlist и шаблоны фото, сегменты, пагинация и нормализация сырых карточек).
+- **`crawl.py`** — планировщик обхода: оркестрирует сегменты поиска, бюджет запросов, `unresolved`, `coverage` и `check_detail` через интерфейс `MarketplaceProvider`.
+- **`ingest.py`** — сохраняет нормализованные карточки (`NormalizedListing`, `mark_unavailable`), версии в `offers`/`history`, FTS5-индекс `search`, журнал `updates` и события (`new`, `drop`, `edit`, `summary`, `gap`).
 - **`catalog.py`** — собирает локальную выдачу из базы (только `items.scope = plans.revision`), карточки `offer`/`offers`, курсоры `views`, считает перекрытие `new_to_plan`, сортирует и фильтрует.
 - **`market/`** — полностью универсальные чистые функции без I/O, SQLite и встроенных категорий; категорийные фильтры и экстракторы приходят декларативно из `plan.config.rules`:
+  - `profile.py` — `MarketProfile` (дефолт `OLX_KZ_PROFILE`: города, валюты, типы цен, стоп-слова) и общий `category_id`.
   - `evidence.py` — нормализация текста (RU/KK/EN, смешанная латиница/кириллица), универсальные сигналы (покупка, аренда, состояние, единица цены, модели) и выполнение декларативных `rules.extract`.
   - `selection.py` — предварительный отбор (`match`/`check`/`exclude`/`unpriced`/`remote`) по универсальным сигналам и `rules`, вопросы продавцу и порядок вывода.
   - `queue.py` — порядок первичного разбора и короткое представление `pending`. Ранжирование выполняется после расчёта цен. Значения для ранжирования не попадают в извлечённые факты или пул аналогов.

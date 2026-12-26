@@ -59,9 +59,10 @@
 | `crawl.py` | Сегменты поиска, пагинация, бюджет запросов и покрытие проходов. |
 | `db.py` | Схема SQLite WAL (v3), декларативные миграции, `fcntl`-блокировки и транзакции. |
 | `ops.py` | `worker` (`_decide_tick`), `doctor`, `export`, `backup` и `restore`. |
-| `source.py` | Чтение фикстуры или публичного API через системный `curl`; исключения `Limited`, `MalformedResponse`. |
+| `source.py` | Общий транспорт: чтение фикстуры или публичного API через системный `curl`, валидация бинарных изображений; исключение `Limited`. |
+| `providers/` | Контракт площадки `MarketplaceProvider` (`base.py`) и чистая реализация `OLX_KZ` (`olx_kz.py`): URL, CDN-правила фото, сегменты, пагинация и нормализация. |
 | `types.py` | Общие `TypedDict` внутренних записей (`PlanRow`, `RunState`, `AccessState`). |
-| `market/` | Чистая доменная логика без I/O: `evidence.py`, `selection.py`, `queue.py`, `pricing.py`. |
+| `market/` | Чистая доменная логика без I/O: `profile.py`, `evidence.py`, `selection.py`, `queue.py`, `pricing.py`. |
 
 ## Ключевые инварианты
 

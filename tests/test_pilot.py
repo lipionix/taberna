@@ -1,7 +1,7 @@
 from scripts.measure import measure, measure_windows
 from scripts.replay import replay, score
 from taberna import api, ops
-from taberna.ingest import normalize
+from taberna.providers import OLX_KZ
 
 from .sample import Case, lot
 
@@ -100,8 +100,8 @@ class Pilot(Case):
                     seen=12345,
                     params=params,
                     rows=[
-                        normalize(lot(1, 15000, LABELS[0][1])),
-                        normalize(lot(2, 15000, LABELS[6][1])),
+                        OLX_KZ.normalize_listing(lot(1, 15000, LABELS[0][1])).offer,
+                        OLX_KZ.normalize_listing(lot(2, 15000, LABELS[6][1])).offer,
                     ],
                 )
             )

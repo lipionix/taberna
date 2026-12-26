@@ -10,20 +10,20 @@ from .evidence import (
     contains,
     extract,
     has_other_price,
-    is_almaty_offer,
+    is_home_city_offer,
     listing_sources,
     near,
     plan_goal,
     price_mentions,
     requested_facts,
 )
+from .profile import OLX_KZ_PROFILE, MarketProfile, category_id
 
 GENERIC_STOP = {
     "для",
     "себя",
     "найди",
     "купить",
-    "алматы",
     "продам",
     "более",
     "the",
@@ -49,7 +49,9 @@ def _question(keys) -> str:
     return f"Уточните, пожалуйста, характеристики товара ({names})."
 
 
-def result_order(card: dict, target: dict) -> tuple:
+def result_order(
+    card: dict, target: dict, *, profile: MarketProfile = OLX_KZ_PROFILE
+) -> tuple:
     facts = card["facts"]
     variants = card["variants"]
     exact = possible = 0
@@ -66,6 +68,7 @@ def result_order(card: dict, target: dict) -> tuple:
             elif actual not in (None, "unknown"):
                 incompatible = True
     price = card["price"]
+    price_type = card["price_type"]
     comparable_unit = card["unit"] not in ("", "unknown")
     return (
         ("match", "remote", "unpriced", "check", "exclude").index(card["group"]),
@@ -79,21 +82,17 @@ def result_order(card: dict, target: dict) -> tuple:
         price
         if comparable_unit
         and price
-        and card["currency"] == "KZT"
+        and profile.is_currency(card["currency"])
         and (
-            card["price_type"] in (None, "fixed", "price")
-            # A negotiable 1 KZT is a placeholder, not a sortable asking price.
-            or (card["price_type"] == "arranged" and price > 1)
+            price_type is None
+            or price_type in profile.fixed_price_types
+            # A negotiable 1-unit price is a placeholder, not a sortable asking price.
+            or (profile.is_negotiable(price_type) and price > 1)
         )
         else float("inf"),
         -card["first_seen"],
         card["id"],
     )
-
-
-def _category_id(offer: dict) -> int | None:
-    cat = offer.get("category")
-    return cat.get("id") if isinstance(cat, dict) else None
 
 
 def _param_map(sources: list[tuple[str, str]]) -> dict[str, list[str]]:
@@ -233,7 +232,7 @@ def _check_rules(
         return intent
     if facts.get("condition") == "faulty":
         return ("exclude", "Продавец указывает неисправность", "")
-    cat_id = _category_id(offer)
+    cat_id = category_id(offer)
     pmap = _param_map(sources) if rules else {}
     if rules:
         listing_text = " ".join(
@@ -288,6 +287,8 @@ def _match_target(
     rules: dict | None,
     goal: str,
     text: str,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> tuple[str, str, str]:
     required_rule_keys = {
         r["key"] for r in ((rules or {}).get("extract") or ()) if r.get("required")
@@ -355,9 +356,8 @@ def _match_target(
     if not rules:
         goal = _join_units(goal)
         text = _join_units(text)
-        tokens = [
-            w for w in WORD.findall(goal) if len(w) >= 3 and w not in GENERIC_STOP
-        ]
+        stop = GENERIC_STOP | profile.stop_words
+        tokens = [w for w in WORD.findall(goal) if len(w) >= 3 and w not in stop]
         words = WORD.findall(text)
         numbers = set(re.findall(r"\b\d+", goal))
         if not numbers.issubset(re.findall(r"\b\d+", text)) or any(
@@ -382,7 +382,7 @@ def _match_target(
     return ("match", reason, "")
 
 
-def assess(offer: dict, plan: dict) -> dict:
+def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     """Return a provisional decision. Missing information is kept for review."""
     rules = plan.get("rules")
     goal = plan_goal(plan)
@@ -424,7 +424,7 @@ def assess(offer: dict, plan: dict) -> dict:
     decision, reason, question = (
         early
         if early is not None
-        else _match_target(target, facts, evidence, rules, goal, text)
+        else _match_target(target, facts, evidence, rules, goal, text, profile=profile)
     )
     if decision == "match" and contains(
         text, r"\b(?:под\s+замену|требу\w*\s+замен\w*|трещин\w*)\b"
@@ -446,7 +446,7 @@ def assess(offer: dict, plan: dict) -> dict:
     if (
         decision == "match"
         and offer.get("price")
-        and offer.get("currency") == "KZT"
+        and profile.is_currency(offer.get("currency"))
         and facts.get("price_unit") not in (None, "unknown")
         and has_other_price(offer)
     ):
@@ -459,11 +459,11 @@ def assess(offer: dict, plan: dict) -> dict:
         decision != "exclude"
         and plan.get("mode") == "resale"
         and (offer.get("city_id") is not None or offer.get("city"))
-        and not is_almaty_offer(offer)
+        and not is_home_city_offer(offer, profile)
     ):
         decision, reason, question = (
             "exclude",
-            "Для перепродажи рассматривается только Алматы",
+            f"Для перепродажи рассматривается только {profile.home_city_label}",
             "",
         )
     return {
@@ -477,9 +477,15 @@ def assess(offer: dict, plan: dict) -> dict:
     }
 
 
-def apply_location(analysis: dict, offer: dict, plan: dict) -> None:
+def apply_location(
+    analysis: dict,
+    offer: dict,
+    plan: dict,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+) -> None:
     """Apply the same location policy to reviewed results and worker events."""
-    if is_almaty_offer(offer):
+    if is_home_city_offer(offer, profile):
         return
     unknown = offer.get("city_id") is None and not (offer.get("city") or "").strip()
     if unknown and offer.get("review_state") == "current":
@@ -492,4 +498,8 @@ def apply_location(analysis: dict, offer: dict, plan: dict) -> None:
                 question="Где находится товар?",
             )
     elif not plan["other_cities"]:
-        analysis.update(decision="exclude", reason="Алматы не подтверждён", question="")
+        analysis.update(
+            decision="exclude",
+            reason=f"{profile.home_city_label} не подтверждён",
+            question="",
+        )

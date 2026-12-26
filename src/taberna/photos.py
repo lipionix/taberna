@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from . import source
 from .db import connect, plan_row
+from .providers import OLX_KZ, MarketplaceProvider
 from .schemas import (
     PHOTO_DEFAULT_LIMIT,
     PHOTO_DEFAULT_MAX_DIM,
@@ -36,6 +37,7 @@ def load_offer_photos(
     indices: list[int] | None = None,
     limit: int | None = None,
     max_dim: int = PHOTO_DEFAULT_MAX_DIM,
+    provider: MarketplaceProvider = OLX_KZ,
 ) -> tuple[OfferPhotosOut, list[LoadedPhoto]]:
     with connect() as db:
         db.execute("begin")
@@ -92,7 +94,7 @@ def load_offer_photos(
             errors.append({"index": idx, "id": photo_id, "error": _BUDGET_ERROR})
             continue
         try:
-            url, width, height = source.resolve_photo_url(photo, max_dim)
+            url, width, height = provider.resolve_photo_url(photo, max_dim)
         except ValueError as exc:
             errors.append({"index": idx, "id": photo_id, "error": str(exc)})
             continue
@@ -103,7 +105,7 @@ def load_offer_photos(
             if not is_fixture:
                 live_fetches += 1
             data, mime_type = source.fetch_photo(
-                url, max_bytes=effective_max, blocked=blocked
+                url, max_bytes=effective_max, blocked=blocked, provider=provider
             )
         except source.Limited as exc:
             limited_error = str(exc)

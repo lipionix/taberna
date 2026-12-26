@@ -19,6 +19,7 @@ from mcp.types import ImageContent, TextContent
 from taberna import api, photos, source
 from taberna.app import _build_server, main
 from taberna.db import connect
+from taberna.providers.olx_kz import OLX_KZ, PHOTO_MAX_URL_LENGTH
 from taberna.schemas import Config
 
 # Minimal valid raster signatures for unit tests (no third-party image deps).
@@ -87,29 +88,29 @@ def _photo(
 class PhotoUrlAndMimeTest(unittest.TestCase):
     def test_resolve_photo_url_scaling_and_static(self) -> None:
         # Landscape downscale
-        url, w, h = source.resolve_photo_url(_photo(1, width=4000, height=3000), 1024)
+        url, w, h = OLX_KZ.resolve_photo_url(_photo(1, width=4000, height=3000), 1024)
         self.assertEqual((w, h), (1024, 768))
         self.assertIn("s=1024x768", url)
 
         # Portrait downscale
-        url, w, h = source.resolve_photo_url(_photo(2, width=1200, height=1600), 1024)
+        url, w, h = OLX_KZ.resolve_photo_url(_photo(2, width=1200, height=1600), 1024)
         self.assertEqual((w, h), (768, 1024))
         self.assertIn("s=768x1024", url)
 
         # Small photo: no upscale
-        url, w, h = source.resolve_photo_url(_photo(3, width=640, height=480), 1024)
+        url, w, h = OLX_KZ.resolve_photo_url(_photo(3, width=640, height=480), 1024)
         self.assertEqual((w, h), (640, 480))
         self.assertIn("s=640x480", url)
 
         # Extreme aspect ratio: minimum 1px
-        url, w, h = source.resolve_photo_url(_photo(4, width=10000, height=1), 320)
+        url, w, h = OLX_KZ.resolve_photo_url(_photo(4, width=10000, height=1), 320)
         self.assertEqual((w, h), (320, 1))
         self.assertIn("s=320x1", url)
 
         # Missing / invalid / bool dimensions fallback to (max_dim, max_dim)
         for bad_dims in ((None, None), (0, 100), (-10, 100), (True, 100)):
             with self.subTest(dims=bad_dims):
-                url, w, h = source.resolve_photo_url(
+                url, w, h = OLX_KZ.resolve_photo_url(
                     _photo(5, width=bad_dims[0], height=bad_dims[1]), 800
                 )
                 self.assertEqual((w, h), (800, 800))
@@ -117,13 +118,13 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
 
         # Static URL without placeholders
         static_link = "https://frankfurt.apollo.olxcdn.com/v1/files/static/image"
-        url, w, h = source.resolve_photo_url(
+        url, w, h = OLX_KZ.resolve_photo_url(
             _photo(6, link=static_link, width=500, height=400), 1024
         )
         self.assertEqual(url, static_link)
         self.assertEqual((w, h), (500, 400))
 
-        url, w, h = source.resolve_photo_url(
+        url, w, h = OLX_KZ.resolve_photo_url(
             _photo(7, link=static_link, width=None, height=None), 1024
         )
         self.assertEqual(url, static_link)
@@ -132,11 +133,11 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
         # Missing / empty / non-string link
         for bad in ({}, {"link": ""}, {"link": 123}, None):
             with self.subTest(photo=bad), self.assertRaises(ValueError):
-                source.resolve_photo_url(bad, 1024)  # ty: ignore[invalid-argument-type]
+                OLX_KZ.resolve_photo_url(bad, 1024)  # ty: ignore[invalid-argument-type]
 
         # Extra template placeholders are rejected by validate_photo_url
         with self.assertRaises(ValueError):
-            source.resolve_photo_url(
+            OLX_KZ.resolve_photo_url(
                 _photo(
                     8,
                     link="https://ireland.apollo.olxcdn.com/v1/files/{0.__class__}/image;s={width}x{height}",
@@ -153,11 +154,11 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
             "HTTPS://FRANKFURT.APOLLO.OLXCDN.COM:443/v1/files/b-KZ/image",
         ):
             with self.subTest(ok=ok):
-                self.assertEqual(source.validate_photo_url(ok), ok)
+                self.assertEqual(OLX_KZ.validate_photo_url(ok), ok)
 
         bad_urls = [
             "",
-            "https://ireland.apollo.olxcdn.com/" + "a" * source.PHOTO_MAX_URL_LENGTH,
+            "https://ireland.apollo.olxcdn.com/" + "a" * PHOTO_MAX_URL_LENGTH,
             "http://ireland.apollo.olxcdn.com/v1/files/a/image",
             "file:///etc/passwd",
             "ftp://ireland.apollo.olxcdn.com/v1/files/a/image",
@@ -188,7 +189,7 @@ class PhotoUrlAndMimeTest(unittest.TestCase):
         ]
         for bad in bad_urls:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                source.validate_photo_url(bad)
+                OLX_KZ.validate_photo_url(bad)
 
     def test_detect_mime_and_validate_payload(self) -> None:
         self.assertEqual(source.detect_image_mime(JPEG_BYTES), "image/jpeg")

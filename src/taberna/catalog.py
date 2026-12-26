@@ -12,6 +12,8 @@ from typing import Any, cast
 
 from . import crawl, market
 from .db import dump, plan_row
+from .market import OLX_KZ_PROFILE, MarketProfile
+from .market import category_id as offer_category_id
 from .market.queue import BATCH, brief, order_pending
 from .schemas import (
     OFFER_LIST_LIMIT,
@@ -140,11 +142,6 @@ def _difference(db: Connection, ids: set[int], other_id: int) -> tuple[set[int],
     )
 
 
-def _category_id(item: Mapping[str, Any]) -> int | None:
-    category = item.get("category")
-    return category.get("id") if isinstance(category, dict) else None
-
-
 def _comparable_key(
     analysis: dict, compare_keys: tuple[str, ...], category_id: int | None = None
 ) -> tuple:
@@ -156,12 +153,18 @@ def _comparable_key(
     )
 
 
-def _classify(item: dict, comparison: dict, config: dict) -> tuple[str, dict]:
+def _classify(
+    item: dict,
+    comparison: dict,
+    config: dict,
+    *,
+    profile: MarketProfile = OLX_KZ_PROFILE,
+) -> tuple[str, dict]:
     analysis = item["analysis"]
     if analysis["decision"] != "match":
         return analysis["decision"], analysis
     discount = comparison["discount_pct"]
-    if market.is_almaty_offer(item):
+    if market.is_home_city_offer(item, profile):
         return ("unpriced" if discount is None else "match"), analysis
     if item.get("city_id") is None and not (item.get("city") or "").strip():
         # A manual match is not proof of local or remote delivery costs.
@@ -209,7 +212,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
     return {
         **({"signal": signal} if signal else {}),
         **{k: item[k] for k in fields},
-        "category_id": _category_id(item),
+        "category_id": offer_category_id(item),
         "group": label,
         "decision": analysis["decision"],
         "facts": analysis["facts"],
@@ -319,7 +322,9 @@ def _cards(
         if analysis["decision"] == "match" and not item["duplicate_of"]:
             peers.setdefault(
                 _comparable_key(
-                    analysis, compare_keys, _category_id(item) if same_cat else None
+                    analysis,
+                    compare_keys,
+                    offer_category_id(item) if same_cat else None,
                 ),
                 [],
             ).append(item)
@@ -341,7 +346,7 @@ def _cards(
             continue
         if category_id is not None and cat_id != category_id:
             continue
-        if exclude_arranged and item.get("price_type") == "arranged":
+        if exclude_arranged and OLX_KZ_PROFILE.is_negotiable(item.get("price_type")):
             continue
         analysis = item["analysis"]
         decision = analysis["decision"]
@@ -357,7 +362,7 @@ def _cards(
                     _comparable_key(
                         analysis,
                         compare_keys,
-                        _category_id(item) if same_cat else None,
+                        offer_category_id(item) if same_cat else None,
                     ),
                     [],
                 ),
@@ -441,7 +446,9 @@ def snapshot(
         checked=plan["checked"],
         revision=plan["revision"],
         group=group,
-        geography="Almaty + KZ" if plan["config"]["other_cities"] else "Almaty",
+        geography=OLX_KZ_PROFILE.all_regions_label
+        if plan["config"]["other_cities"]
+        else OLX_KZ_PROFILE.home_city_label,
         error=run.get("error"),
         unfinished_full=run.get("unfinished_full"),
         coverage=run.get("coverage"),
@@ -593,7 +600,7 @@ def offer_detail(
 
     photos = x.get("photos") or []
     photos_total = len(photos)
-    x = {**x, "category_id": _category_id(x)}
+    x = {**x, "category_id": offer_category_id(x)}
     if photos_total > OFFER_LIST_LIMIT:
         x["photos"] = photos[:OFFER_LIST_LIMIT]
 

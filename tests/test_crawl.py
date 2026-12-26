@@ -238,9 +238,11 @@ class Collection(Case):
         self.assertNotIn("category_id", params[2])
 
     def test_split_bisects_price_ranges_and_handles_full_last_page(self):
-        from taberna import crawl
+        from taberna.providers import OLX_KZ
 
-        initial = crawl.split({"query": "x", "owner_type": "private", "photos": 1})
+        initial, _ = OLX_KZ.split_segment(
+            {"query": "x", "owner_type": "private", "photos": 1}
+        )
         boundaries = [
             0,
             50000,
@@ -261,13 +263,13 @@ class Collection(Case):
         self.assertEqual(
             [
                 (f["filter_float_price:from"], f["filter_float_price:to"])
-                for f in crawl.split(initial[4])
+                for f in OLX_KZ.split_segment(initial[4])[0]
             ],
             [(1000000, 2000000), (2000000, 3000000)],
         )
-        self.assertFalse(crawl.split(initial[5], allow_bisect=False))
-        self.assertFalse(crawl.split(initial[-1]))
-        narrowed = crawl.split(initial[1])
+        self.assertFalse(OLX_KZ.split_segment(initial[5], allow_bisect=False)[0])
+        self.assertFalse(OLX_KZ.split_segment(initial[-1])[0])
+        narrowed = OLX_KZ.split_segment(initial[1])[0]
         self.assertEqual(
             [
                 (n["filter_float_price:from"], n["filter_float_price:to"])

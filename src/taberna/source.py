@@ -1,7 +1,6 @@
 import base64
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import time
@@ -9,9 +8,9 @@ from collections.abc import Mapping
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlencode, urlsplit
 
 from . import __version__
+from .providers import OLX_KZ, MalformedResponse, MarketplaceProvider
 from .schemas import PHOTO_MAX_BYTES
 
 REQUEST_INTERVAL_SECONDS = 3
@@ -19,20 +18,27 @@ RETRY_MIN_SECONDS = 60
 RETRY_DEFAULT_SECONDS = 300
 
 PHOTO_ACCEPT = "image/jpeg, image/png, image/webp"
-PHOTO_ALLOWED_HOSTS = frozenset({"apollo.olxcdn.com"})
-PHOTO_ALLOWED_HOST_SUFFIXES = (".apollo.olxcdn.com",)
 PHOTO_ALLOWED_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 PHOTO_REQUEST_INTERVAL_SECONDS = 0.5
-PHOTO_MAX_URL_LENGTH = 2048
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 class Limited(Exception):
     pass
 
 
-class MalformedResponse(ValueError):
-    """Raised when an external OLX response does not match the expected shape."""
+__all__ = [
+    "PHOTO_ACCEPT",
+    "PHOTO_ALLOWED_MIME_TYPES",
+    "PHOTO_REQUEST_INTERVAL_SECONDS",
+    "REQUEST_INTERVAL_SECONDS",
+    "RETRY_DEFAULT_SECONDS",
+    "RETRY_MIN_SECONDS",
+    "Limited",
+    "MalformedResponse",
+    "detect_image_mime",
+    "fetch",
+    "fetch_photo",
+]
 
 
 def _curl(
@@ -83,65 +89,6 @@ def _curl(
     return response.returncode, body, code, content_type, retry_bytes
 
 
-def validate_photo_url(url: str) -> str:
-    if not isinstance(url, str) or not (1 <= len(url) <= PHOTO_MAX_URL_LENGTH):
-        raise ValueError("Invalid photo URL length")
-    if (
-        any(ord(c) < 0x20 or ord(c) == 0x7F or c.isspace() for c in url)
-        or "{" in url
-        or "}" in url
-    ):
-        raise ValueError("Invalid characters in photo URL")
-    parsed = urlsplit(url)
-    if parsed.scheme != "https":
-        raise ValueError("Photo URL must use https")
-    host = parsed.hostname
-    if host is None or parsed.netloc.lower() not in (host, f"{host}:443"):
-        raise ValueError("Invalid photo URL host or authority")
-    if not all(_DNS_LABEL_RE.match(label) for label in host.split(".")):
-        raise ValueError("Invalid photo URL hostname")
-    if host not in PHOTO_ALLOWED_HOSTS and not any(
-        host.endswith(suffix) for suffix in PHOTO_ALLOWED_HOST_SUFFIXES
-    ):
-        raise ValueError(f"Disallowed photo host: {host}")
-    if not parsed.path.startswith("/"):
-        raise ValueError("Invalid photo URL path")
-    if parsed.fragment:
-        raise ValueError("Photo URL fragment is not allowed")
-    if ".." in unquote(parsed.path).split("/"):
-        raise ValueError("Path traversal in photo URL is not allowed")
-    return url
-
-
-def resolve_photo_url(
-    photo: Mapping[str, Any], max_dim: int
-) -> tuple[str, int | None, int | None]:
-    link = photo.get("link") if isinstance(photo, Mapping) else None
-    if not isinstance(link, str) or not link:
-        raise ValueError("Missing photo link")
-    orig_w = photo.get("width")
-    orig_h = photo.get("height")
-    valid_dims = (
-        type(orig_w) is int and type(orig_h) is int and orig_w > 0 and orig_h > 0
-    )
-    if "{width}" in link or "{height}" in link:
-        if valid_dims:
-            if max(orig_w, orig_h) <= max_dim:
-                w, h = orig_w, orig_h
-            else:
-                scale = max_dim / max(orig_w, orig_h)
-                w = max(1, round(orig_w * scale))
-                h = max(1, round(orig_h * scale))
-        else:
-            w = h = max_dim
-        url = link.replace("{width}", str(w)).replace("{height}", str(h))
-        out_w, out_h = w, h
-    else:
-        url = link
-        out_w, out_h = (orig_w, orig_h) if valid_dims else (None, None)
-    return validate_photo_url(url), out_w, out_h
-
-
 def detect_image_mime(data: bytes) -> str | None:
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
@@ -173,8 +120,9 @@ def fetch_photo(
     *,
     max_bytes: int = PHOTO_MAX_BYTES,
     blocked: bool = False,
+    provider: MarketplaceProvider = OLX_KZ,
 ) -> tuple[bytes, str]:
-    validate_photo_url(url)
+    provider.validate_photo_url(url)
     fixture = os.getenv("TABERNA_FIXTURE")
     if fixture is not None:
         if not fixture.strip():
@@ -197,7 +145,9 @@ def fetch_photo(
         )
         return raw, mime
     if blocked:
-        raise Limited("Access denied. Check OLX terms before resetting.")
+        raise Limited(
+            f"Access denied. Check {provider.display_name} terms before resetting."
+        )
     returncode, body, code, content_type, _retry_bytes = _curl(
         url,
         accept=PHOTO_ACCEPT,
@@ -234,7 +184,11 @@ def _decode_page(body: bytes, detail: int | None) -> dict[str, Any]:
 
 
 def fetch(
-    db: sqlite3.Connection, params: dict[str, Any], detail: int | None = None
+    db: sqlite3.Connection,
+    params: Mapping[str, Any],
+    detail: int | None = None,
+    *,
+    provider: MarketplaceProvider = OLX_KZ,
 ) -> dict[str, Any]:
     fixture = os.getenv("TABERNA_FIXTURE")
     if fixture is not None:
@@ -243,7 +197,7 @@ def fetch(
         page = json.loads(Path(fixture).read_text())
         if detail:
             return page.get("details", {}).get(str(detail), {"data": None})
-        key = params.get("query", str(params.get("category_id", "")))
+        key = provider.fixture_key(params)
         entry = page.get(key, page.get("*", {})).get(
             str(params["offset"]), {"data": []}
         )
@@ -252,15 +206,15 @@ def fetch(
         return entry
     wait = dict(db.execute("select * from settings"))
     if wait.get("blocked"):
-        raise Limited("Access denied. Check OLX terms before resetting.")
+        raise Limited(
+            f"Access denied. Check {provider.display_name} terms before resetting."
+        )
     if time.time() < wait.get("retry", 0):
         raise Limited(f"Retry after {wait['retry']}")
     time.sleep(max(0, wait.get("last", 0) + REQUEST_INTERVAL_SECONDS - time.time()))
     db.execute("insert or replace into settings values('last',?)", (time.time(),))
     db.commit()
-    url = "https://www.olx.kz/api/v1/offers/" + (
-        f"{detail}/" if detail else "?" + urlencode(params)
-    )
+    url = provider.build_url(params, detail)
     returncode, body, code, content_type, retry_bytes = _curl(url)
     unexpected = (
         code == 200

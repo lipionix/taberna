@@ -2,9 +2,10 @@ import unittest
 
 from pydantic import ValidationError
 
-from taberna import api, crawl, market
+from taberna import api, market
 from taberna.db import connect
 from taberna.market.evidence import extract, listing_sources
+from taberna.providers import OLX_KZ
 
 from .sample import RAM, RAM_RULES, Case, lot
 
@@ -590,7 +591,7 @@ class UxSimulationRegressionTest(Case):
             categories=[458],
             other_cities=True,
         ).model_dump()
-        got = list(crawl.scopes(cfg))
+        got = list(OLX_KZ.scopes(cfg))
         cities = [s.get("city_id") for s in got]
         self.assertEqual(cities, [1, None, 1, None, 1, None, 1, None])
 

@@ -5,6 +5,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
 
+from .profile import OLX_KZ_PROFILE, MarketProfile
+
 # Preserve Cyrillic words with Latin typos, keeping model codes Latin.
 _TO_CYRILLIC = str.maketrans("abekmhopctyxi", "авекмнорстухі")
 _LOOKALIKES = str.maketrans("авекмнорстухі", "abekmhopctyxi")
@@ -452,21 +454,12 @@ def has_other_price(offer: dict) -> bool:
     )
 
 
-ALMATY_CITY_ID = 1
+def is_home_city(city: object, profile: MarketProfile = OLX_KZ_PROFILE) -> bool:
+    return isinstance(city, str) and normalize(city).strip() in profile.home_city_names
 
 
-def is_almaty(city: object) -> bool:
-    return isinstance(city, str) and normalize(city).strip() in {
-        "алматы",
-        "алма ата",
-        "almaty",
-        "almaty city",
-        "алматы қаласы",
-    }
-
-
-def is_almaty_offer(offer: dict) -> bool:
+def is_home_city_offer(offer: dict, profile: MarketProfile = OLX_KZ_PROFILE) -> bool:
     city_id = offer.get("city_id")
     if city_id is not None:
-        return city_id == ALMATY_CITY_ID
-    return is_almaty(offer.get("city"))
+        return city_id in profile.home_city_ids
+    return is_home_city(offer.get("city"), profile)

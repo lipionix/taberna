@@ -19,7 +19,7 @@
 
 ## Эстафета
 
-- **Активный план**: нет (план `live-qa-fixes.md` выполнен и удалён).
-- **Последний подтверждённый этап**: правки `P1-1`, `P1-2`, `P2-1`, `P2-2` по итогам живого QA и ревью Gemini Neon (Medium); ранее `bb44e5e` (`:443` в `offer_photos`) и `39f0d96` (чистка `docs/archive/` ссылок).
-- **Следующий шаг**: перезапустить `taberna` MCP в IDE перед ручным чатом; при необходимости — независимая выборка пилота или релиз.
-- **Непроверенный скоуп**: независимая выборка пилота и `make smoke-systemd`.
+- **Активные планы**: [docs/plans/sparse-listings-triage.md](docs/plans/sparse-listings-triage.md) (сигналы и триаж плохо оформленных объявлений).
+- **Последний подтверждённый этап**: изоляция OLX в `src/taberna/providers/` (`MarketplaceProvider`, `OLX_KZ`) и `MarketProfile` (`market/profile.py`, `OLX_KZ_PROFILE`) без изменения БД v3, `offers.body` и MCP-контракта.
+- **Следующий шаг**: реализовать [docs/plans/sparse-listings-triage.md](docs/plans/sparse-listings-triage.md) поверх `MarketProfile`.
+- **Непроверенный скоуп**: независимая выборка пилота, `make smoke-systemd` и реальное распределение `offer_type` на живом OLX.kz.
