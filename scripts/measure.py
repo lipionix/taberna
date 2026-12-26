@@ -4,6 +4,7 @@ import json
 import math
 import sys
 from datetime import datetime
+from itertools import pairwise
 from statistics import median
 
 
@@ -91,7 +92,7 @@ def measure_windows(windows):
     common = (a.keys() & b.keys()) - baseline
     return dict(
         windows=samples,
-        interval_seconds=distribution(y - x for x, y in zip(starts, starts[1:])),
+        interval_seconds=distribution(y - x for x, y in pairwise(starts)),
         new_A=sorted(a.keys() - baseline),
         new_B=sorted(b.keys() - baseline),
         new_A_minus_B_seconds=distribution(a[i] - b[i] for i in common),

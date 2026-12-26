@@ -3,7 +3,8 @@
 import os
 import time
 
-from taberna.db import connect, dump, home, lock, normalize
+from taberna.db import connect, dump, home, lock
+from taberna.ingest import normalize
 from taberna.source import Limited, fetch
 
 
@@ -19,6 +20,7 @@ def collect():
             + [{"category_id": 458}],
             [{"query": x} for x in ["озу", "ддр4", "оперативка"]]
             + [{"query": "DDR4", "category_id": 37}],
+            strict=True,
         ):
             for branch, filters, sort in [
                 ("A", a, "created_at:desc"),

@@ -1,11 +1,11 @@
 import asyncio
 import json
-import os
 import subprocess
 import sys
 
-from mcp import Client, StdioServerParameters
+from mcp import Client
 
+from scripts.client import response_text, server_parameters
 from taberna import api
 from taberna.db import connect
 
@@ -74,18 +74,13 @@ class Search(Case):
         )
 
         async def call():
-            server = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "taberna.app", "mcp"],
-                env=dict(os.environ),
-            )
-            async with Client(server, raise_exceptions=True) as client:
+            async with Client(server_parameters(), raise_exceptions=True) as client:
                 await client.call_tool(
                     "mark",
                     dict(plan_id=1, offer_id=8, note="уточнить DDR", favorite=True),
                 )
                 output = await client.call_tool("results", args)
-                return json.loads(output.content[0].text)
+                return json.loads(response_text(output))
 
         result = asyncio.run(call())
 

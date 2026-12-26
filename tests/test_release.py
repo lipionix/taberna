@@ -28,11 +28,11 @@ class Release(Case):
             dict(shipping=-1),
         ]:
             with self.subTest(override=override), self.assertRaises(ValueError):
-                api.ResaleScenario(**(values | override))
+                api.ResaleScenario.model_validate(values | override)
         api.plan(api.Config(goal="ОЗУ", queries=["жедел жад"]))
         api.sync(1)
         with self.assertRaisesRegex(ValueError, "resale plan"):
-            api.offer(1, 1, api.ResaleScenario(**values))
+            api.offer(1, 1, api.ResaleScenario.model_validate(values))
 
     def test_search_coverage_and_variants(self):
         self.create()
@@ -297,9 +297,10 @@ class Release(Case):
         api.plan(api.Config(goal="ОЗУ", queries=["жедел жад"], categories=[458]))
         api.sync(1)
         self.assertFalse(api.results(1, "remote")["total"])
-        a = api.offer(1, 1)["offer"]["analysis"]
+        analysis = api.offer(1, 1)["offer"]["analysis"]
+        analysis["unit"] = "piece"
         with self.assertRaisesRegex(ValueError, "price_unit"):
-            api.review(1, 1, 1, 1, **dict(a, unit="piece"))
+            api.review(1, 1, 1, 1, **analysis)
 
     def test_failing_fresh_does_not_block_full(self):
         self.create()

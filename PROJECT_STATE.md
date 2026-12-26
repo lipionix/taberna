@@ -1,10 +1,11 @@
 # Taberna
 - Python 3.13, uv.lock, Pydantic, MCP SDK stdio, SQLite WAL + FTS5, Linux systemd user.
-- Установка через uv sync --locked --python 3.13. Точка входа .venv/bin/taberna из taberna.app.
+- Пакет в `src/taberna`, документация в `docs/`. Точка входа `.venv/bin/taberna` из `taberna.app`.
+- Разделение модулей: `api` (интерфейс/валидация), `catalog` (выдача/сравнения), `ingest` (запись/сигналы), `crawl` (обход/покрытие), `db` (SQLite/миграции), `market/{evidence,selection,pricing}`.
 - API CLI и MCP общий. Модель клиента отвечает за смысловой разбор. Worker независим от клиента.
-- Быстрая проверка — uv run python -m unittest tests.test_market tests.test_pilot tests.test_release.
-- Полная — uv run python -m unittest discover -q и scripts/smoke.sh (кэш uv и systemd --user).
-- Стиль — uv run ruff check taberna scripts tests и uv run ruff format --check taberna scripts tests.
+- Быстрая проверка — `uv run --locked python -m unittest tests.test_market tests.test_pilot tests.test_release`.
+- Полная — `make check` (`lock-check`, `ruff`, `ty`, `coverage` ≥90% с ветвями, `build`, `smoke`) и локально `make smoke-systemd`.
+- CI — `.github/workflows/ci.yml` (Python 3.13, 3.14, 3.15, pinned SHA, без systemd). Подробности в `CONTRIBUTING.md`.
 - TABERNA_HOME задаёт каталог базы. TABERNA_FIXTURE обязателен для автономных тестов без OLX.
 - Проверка Ф1–Ф6 через SDK stdio с подготовленными ответами — uv run python -m unittest tests.test_acceptance.
 - База v2. До первого открытия v1 сделать backup старой версией. Миграция определяет scope по поисковым hits.
@@ -18,6 +19,6 @@
 - results(new_to_plan) сравнивает ID текущих редакций. Аналоги берутся из всего читаемого плана. Кэш только в памяти, ключ — полный JSON объявления и конфигурации.
 - После трёх ошибок страницы при частичном успехе сегмент unresolved, повтор через sync full. В summary.gaps видны пробелы. Запрет доступа и 429 не пропускаются.
 - Backup публикуется через жёсткую ссылку. Restore проверяет копию, сбрасывает views, сохраняет наиболее строгие ограничения доступа.
-- Сборка — uv build --no-sources. scripts/smoke.sh собирает sdist и проверяет wheel в отдельном окружении.
+- Сборка — `uv build --no-sources` (`source-include` в `pyproject.toml`). `scripts/smoke.sh` собирает sdist, ставит wheel изолированно; `--offline` и `--systemd` для локальной проверки.
 - Полевая польза по §7 и задержка новых событий на площадке не подтверждены. Постоянная служба не включена.
-- Проверки отбора без сети — scripts.replay с --labels и scripts.measure --windows. Снимки приватные. См. ACCEPTANCE.md и PILOT.md.
+- Проверки отбора без сети — `scripts.replay` с `--labels` и `scripts.measure --windows`. Снимки приватные. См. `docs/ACCEPTANCE.md` и `docs/PILOT.md`.

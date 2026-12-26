@@ -1,0 +1,277 @@
+"""Compare asking prices of independent sellers and calculate resale scenarios."""
+
+import time
+from collections.abc import Iterable
+from statistics import median
+from typing import TypedDict, TypeGuard
+
+from .evidence import contains, is_almaty
+from .selection import assess
+
+
+class _Example(TypedDict):
+    id: int
+    url: str | None
+    city: str | None
+    price: float
+
+
+UNAVAILABLE = {"removed", "inactive", "unavailable", "deleted", "disabled", "expired"}
+
+
+def market_price(offer: dict) -> float | None:
+    price = offer.get("price")
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float))
+        or not 0 < price < float("inf")
+        or str(offer.get("currency") or "").upper() not in {"KZT", "₸"}
+    ):
+        return None
+    text = " ".join(str(offer.get(k) or "") for k in ("title", "description"))
+    if contains(
+        text, r"(?:\bв\s+месяц\b|/\s*мес\b|\bайына\b|\bper month\b|\bтолько обмен\b)"
+    ):
+        return None
+    price_type = str(offer.get("price_type") or "").casefold()
+    if any(
+        term in price_type
+        for term in (
+            "exchange",
+            "обмен",
+            "monthly",
+            "month",
+            "месяц",
+            "installment",
+            "free",
+        )
+    ):
+        return None
+    return price
+
+
+def _amount(value: object) -> TypeGuard[float]:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 <= value < float("inf")
+    )
+
+
+def _analysis(offer: dict, plan: dict) -> dict:
+    result = offer.get("analysis")
+    return (
+        result
+        if isinstance(result, dict) and isinstance(result.get("facts"), dict)
+        else assess(offer, plan)
+    )
+
+
+def quote(target: dict, pool: Iterable[dict], plan: dict) -> dict:
+    """Compare observed full asking prices. Missing facts never become exact matches.
+
+    `bargain` is a hypothetical percentage reduction in purchase price. Shipping
+    and costs are amounts in KZT. A resale basis must be supplied to show profit.
+    """
+    now = int(time.time())
+    result = {
+        "count": 0,
+        "examples": [],
+        "median": None,
+        "range": None,
+        "discount_pct": None,
+        "reason": "",
+        "calculated_at": now,
+        "criteria": "",
+        "warnings": [],
+        "shipping_limit": None,
+        "break_even_resale": None,
+        "break_even_purchase": None,
+        "max_purchase": None,
+        "profit": None,
+        "bargain_profit": None,
+        "net_savings": None,
+    }
+    analysis = _analysis(target, plan)
+    facts = analysis["facts"]
+    kind = facts.get("kind", "generic")
+    required = {
+        "ram": ("ddr", "modules", "module_gb", "price_unit"),
+        "camera": ("brand", "model", "lens"),
+        "speakers": ("brand", "model", "speaker_type", "speaker_count"),
+        "shirt": ("brand", "size"),
+    }.get(kind, ("model",))
+    # Compare all known material characteristics, including condition and ECC.
+    comparable = set(required) | {"condition", "brand", "model"}
+    if kind == "ram":
+        comparable.update(("form_factor", "ecc", "total_gb", "speed"))
+    elif kind == "camera":
+        comparable.update(("camera_type", "lens_range"))
+    result["criteria"] = ", ".join(sorted(comparable))
+    if (
+        analysis.get("decision") != "match"
+        or target.get("pending_detail")
+        or target.get("status") in UNAVAILABLE
+        or (
+            target.get("last_seen") is not None
+            and now - target["last_seen"] > 90 * 86400
+        )
+        or target.get("review_state") == "stale"
+        or target.get("duplicate_of") is not None
+    ):
+        result["reason"] = "Исключено, дубликат или требуется повторный разбор"
+        return result
+    if (
+        kind == "ram"
+        and facts.get("modules") not in (None, 1)
+        and facts.get("price_unit") == "piece"
+    ):
+        result["reason"] = "Цена за одну планку, нужна стоимость комплекта"
+        return result
+    if analysis.get("unit") in (None, "unknown", ""):
+        result["reason"] = "Нужно уточнить единицу продажи"
+        return result
+    if analysis.get("conflict") or any(
+        facts.get(k) in (None, "unknown", "") for k in required
+    ):
+        result["reason"] = (
+            "Недостаточно непротиворечивых характеристик для точного сравнения"
+        )
+        return result
+    if plan.get("mode") == "resale" and not is_almaty(target.get("city")):
+        result["reason"] = "Для перепродажи требуется подтверждённый город Алматы"
+        return result
+    target_price = market_price(target)
+    if target_price is None:
+        result["reason"] = "Неизвестна полная положительная цена в KZT"
+        return result
+
+    if plan.get("mode") == "resale":
+        resale = plan.get("resale_price")
+        costs = plan.get("costs", 0)
+        shipping = plan.get("shipping")
+        if _amount(costs) and (shipping is None or _amount(shipping)):
+            known_cost = costs + (shipping or 0)
+            result["break_even_resale"] = round(target_price + known_cost, 2)
+            if shipping is None:
+                result["warnings"].append("Доставка неизвестна и не включена в расчёт")
+            if (
+                _amount(resale)
+                and resale > 0
+                and str(plan.get("resale_basis") or "").strip()
+            ):
+                result["break_even_purchase"] = round(resale - known_cost, 2)
+                result["max_purchase"] = round(
+                    resale - known_cost - plan.get("minimum_profit", 0), 2
+                )
+                result["profit"] = round(resale - target_price - known_cost, 2)
+                bargain = plan.get("bargain", 0)
+                if _amount(bargain) and 0 < bargain <= 100:
+                    result["bargain_profit"] = round(
+                        resale - target_price * (1 - bargain / 100) - known_cost, 2
+                    )
+    if kind == "camera" and facts.get("lens"):
+        result["warnings"].append("Проверьте одинаковую модель и состояние объективов")
+    if facts.get("condition") in (None, "unknown", ""):
+        result["warnings"].append(
+            "Состояние не подтверждено, сопоставимость ограничена"
+        )
+    if result["break_even_resale"] is not None:
+        result["assumptions"] = {
+            k: plan.get(k)
+            for k in (
+                "resale_price",
+                "resale_basis",
+                "costs",
+                "shipping",
+                "bargain",
+                "minimum_profit",
+            )
+            if k in plan
+        }
+    examples = []
+    sellers = {}
+    seen_ids = set()
+    target_id = target.get("id")
+    for offer in pool:
+        offer_id = offer.get("id")
+        if (
+            offer_id is None
+            or offer_id == target_id
+            or offer_id in seen_ids
+            or offer.get("duplicate_of") is not None
+            or offer.get("review_state") == "stale"
+            or offer.get("pending_detail")
+            or not is_almaty(offer.get("city"))
+        ):
+            continue
+        seen_ids.add(offer_id)
+        if offer.get("status") in UNAVAILABLE:
+            continue
+        last_seen = offer.get("last_seen")
+        if isinstance(last_seen, (int, float)) and now - last_seen > 90 * 86400:
+            continue
+        price = market_price(offer)
+        if price is None:
+            continue
+        other = _analysis(offer, plan)
+        other_facts = other.get("facts") or {}
+        if (
+            other.get("conflict")
+            or other.get("unit") != analysis.get("unit")
+            or other.get("decision") != "match"
+            or other_facts.get("kind", "generic") != kind
+            or any(other_facts.get(k) != facts.get(k) for k in comparable)
+        ):
+            continue
+        seller = offer.get("seller_id")
+        if seller is not None and seller == target.get("seller_id"):
+            continue
+        example: _Example = {
+            "id": offer_id,
+            "url": offer.get("url"),
+            "city": offer.get("city"),
+            "price": price,
+        }
+        if seller is None:
+            examples.append(example)
+        elif seller not in sellers or price < sellers[seller]["price"]:
+            sellers[seller] = example
+    examples.extend(sellers.values())
+    examples.sort(key=lambda e: (e["price"], str(e["id"])))
+    if len(examples) > len(sellers):
+        result["warnings"].append(
+            "Не у всех аналогов известен продавец, независимость не подтверждена"
+        )
+    result["examples"] = examples
+    result["count"] = len(examples)
+    if not examples:
+        result["reason"] = "Нет независимых сопоставимых предложений"
+        return result
+    prices = [e["price"] for e in examples]
+    midpoint = median(prices)
+    result["median"] = midpoint
+    result["range"] = [prices[0], prices[-1]]
+    if len(prices) < 3:
+        result["reason"] = "Меньше трёх аналогов, процент скидки не рассчитан"
+    else:
+        result["discount_pct"] = round((midpoint - target_price) / midpoint * 100, 2)
+        result["reason"] = "Сравнение с медианой цен предложений"
+        if prices[-1] / prices[0] >= 2:
+            result["warnings"].append("Большой разброс цен аналогов")
+        if not is_almaty(target.get("city")):
+            result["shipping_limit"] = round(midpoint - target_price, 2)
+            shipping = plan.get("shipping")
+            costs = plan.get("costs", 0)
+            result["shipping_limit_after_costs"] = round(
+                midpoint - target_price - costs, 2
+            )
+            if _amount(shipping) and _amount(costs):
+                result["net_savings"] = round(
+                    midpoint - target_price - shipping - costs, 2
+                )
+    if not is_almaty(target.get("city")) and plan.get("shipping") is not None:
+        result["warnings"].append("Согласие продавца на доставку требует проверки")
+    if not is_almaty(target.get("city")) and plan.get("shipping") is None:
+        result["warnings"].append("Доставка и согласие продавца требуют проверки")
+    return result

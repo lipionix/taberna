@@ -1,5 +1,28 @@
+# Local runtime data, backups and field samples
+.private/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-*
+/sample.jsonl
+/taberna-export*.json
+
+# Python, uv and code quality tools
 .venv/
 __pycache__/
-*.sqlite*
+*.py[cod]
 .ruff_cache/
-.private/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+/build/
+/dist/
+*.egg-info/
+
+# Editor and OS state
+.idea/
+.vscode/
+.DS_Store

@@ -1,7 +1,7 @@
 from scripts.measure import measure, measure_windows
 from scripts.replay import replay, score
 from taberna import api, ops
-from taberna.db import normalize
+from taberna.ingest import normalize
 
 from .sample import Case, lot
 

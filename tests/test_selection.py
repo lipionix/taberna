@@ -125,8 +125,9 @@ class Selection(Case):
         first = api.results(1)["items"][0]
         first["facts"]["modules"] = 40
         self.assertEqual(api.results(1)["items"][0]["facts"]["modules"], 2)
-        a = api.offer(1, 1)["offer"]["analysis"]
-        api.review(1, 1, 1, 1, **dict(a, reason="Проверено вручную"))
+        analysis = api.offer(1, 1)["offer"]["analysis"]
+        analysis["reason"] = "Проверено вручную"
+        api.review(1, 1, 1, 1, **analysis)
         api.mark(1, 1, favorite=True)
         self.assertEqual(
             api.results(1, group="favorite")["items"][0]["reason"], "Проверено вручную"

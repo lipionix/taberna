@@ -1,0 +1,110 @@
+"""One private SQLite store. Times are UTC Unix seconds."""
+
+import fcntl
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
+ state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
+CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
+CREATE TABLE IF NOT EXISTS history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(content);
+CREATE TABLE IF NOT EXISTS updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
+CREATE INDEX IF NOT EXISTS update_id ON updates(id);
+CREATE TABLE IF NOT EXISTS items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
+ favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,scope INTEGER,PRIMARY KEY(plan,id));
+CREATE TABLE IF NOT EXISTS reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
+ PRIMARY KEY(plan,id,revision,version));
+CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
+ mode TEXT, requests INTEGER DEFAULT 0, todo TEXT, segments TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
+CREATE INDEX IF NOT EXISTS hits_id ON hits(id);
+CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
+CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
+PRAGMA user_version=2;
+"""
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def home():
+    root = os.environ.get("TABERNA_HOME")
+    if root is None:
+        return Path.home() / ".local/share/taberna"
+    if not root.strip():
+        raise ValueError("Empty TABERNA_HOME")
+    return Path(root).expanduser()
+
+
+@contextmanager
+def lock(name, exclusive=True):
+    root = home()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (root / name).open("a") as f:
+        try:
+            fcntl.flock(
+                f, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            raise ValueError(f"Busy: {name}") from None
+        yield
+
+
+@contextmanager
+def connect():
+    with (
+        lock("database.lock", False),
+        closing(sqlite3.connect(home() / "data.sqlite", timeout=10)) as db,
+    ):
+        db.row_factory = sqlite3.Row
+        version = db.execute("pragma user_version").fetchone()[0]
+        if version not in (0, 1, 2):
+            raise ValueError("Unsupported database version")
+        if not version and db.execute("select 1 from sqlite_master limit 1").fetchone():
+            # Another process may have just finished initialization.
+            version = db.execute("pragma user_version").fetchone()[0]
+            if version != 2:
+                raise ValueError("Unrecognized database")
+        db.execute("pragma journal_mode=wal")
+        if not version:
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+        elif version == 1:
+            with db:
+                db.execute("begin immediate")
+                if db.execute("pragma user_version").fetchone()[0] == 1:
+                    db.execute("alter table items add column scope integer")
+                    db.execute("""update items set scope=(
+                        select max(r.revision) from hits h join runs r on r.id=h.run
+                        where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
+                    db.execute("pragma user_version=2")
+        with db:
+            yield db
+
+
+def one(db, sql, *args):
+    row = db.execute(sql, args).fetchone()
+    if row is None:
+        raise ValueError("Not found")
+    return dict(row)
+
+
+def plan_row(db, p):
+    row = one(db, "select * from plans where id=?", p)
+    row["config"] = json.loads(row["config"])
+    return row
+
+
+def emit(db, p, kind, data, i=None, v=None):
+    db.execute(
+        "insert or ignore into events(plan,at,kind,id,version,payload) values(?,?,?,?,?,?)",
+        (p, time.time(), kind, i, v, dump(data)),
+    )

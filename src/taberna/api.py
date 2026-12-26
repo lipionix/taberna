@@ -3,8 +3,6 @@
 import json
 import secrets
 import time
-from functools import lru_cache
-from itertools import islice
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -16,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import crawl, market
+from . import catalog, crawl, market
 from .db import connect, dump, emit, one, plan_row
 
 Text = Annotated[str, Field(min_length=1, max_length=500)]
@@ -258,80 +256,6 @@ def review(
         return result
 
 
-@lru_cache(maxsize=2048)
-def _assessment(body, config):
-    # Only immutable input and output. Reviews, availability, time and marks
-    # are applied from the current snapshot on every read.
-    return dump(market.assess(json.loads(body), json.loads(config)))
-
-
-def pool(db, plan, offer_id=None):
-    cfg = plan["config"]
-    config = dump(cfg)
-    predicate = "scope=?" if offer_id is None else "items.id=?"
-    rows = db.execute(
-        f"""select offers.*,scope,favorite,hidden,note,missing,result,
-      coalesce(missing>items.last_seen,0) pending_detail,
-      exists(select 1 from reviews r where r.plan=items.plan and r.id=items.id) reviewed
-      from items join offers using(id) left join reviews on reviews.id=items.id and reviews.plan=items.plan
-      and reviews.version=offers.version and reviews.revision=? where items.plan=? and {predicate}""",
-        (
-            plan["revision"],
-            plan["id"],
-            plan["revision"] if offer_id is None else offer_id,
-        ),
-    )
-    for row in rows:
-        x = json.loads(row["body"])
-        x.update(
-            {
-                k: row[k]
-                for k in (
-                    "version",
-                    "first_seen",
-                    "last_seen",
-                    "favorite",
-                    "hidden",
-                    "note",
-                    "missing",
-                    "pending_detail",
-                )
-            }
-        )
-        if row["result"]:
-            a = json.loads(row["result"])
-        elif offer_id is None and len(row["body"]) + len(config) <= 16384:
-            a = json.loads(_assessment(row["body"], config))
-        else:
-            a = market.assess(x, cfg)
-        x["review_state"] = (
-            "current" if row["result"] else "stale" if row["reviewed"] else "unreviewed"
-        )
-        a.setdefault("photo_checked", False)
-        if x["review_state"] == "stale":
-            a.update(
-                decision="check",
-                reason="Изменились условия или карточка",
-                question="Повторно проверить характеристики",
-            )
-        if x["pending_detail"] and a["decision"] == "match":
-            a.update(
-                decision="check",
-                reason="Лот исчез из поиска, карточка пока не проверена",
-                question="Объявление ещё актуально?",
-            )
-        market.apply_location(a, x, cfg)
-        if a.get("duplicate_of"):
-            a.update(decision="exclude", reason="Подтверждённый дубль")
-        if x["status"] in market.UNAVAILABLE:
-            a.update(decision="exclude", reason="Недоступно")
-        x["in_scope"] = row["scope"] == plan["revision"]
-        if not x["in_scope"]:
-            a.update(decision="exclude", reason="Из предыдущего поиска")
-        x.update(analysis=a, duplicate_of=a.get("duplicate_of"))
-        yield x
-
-
 class ResaleScenario(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
@@ -356,7 +280,7 @@ def offer(
             if config["mode"] != "resale":
                 raise ValueError("Scenario requires a resale plan")
             config = {**config, **scenario.model_dump()}
-        x = next(pool(db, plan, offer_id), None)
+        x = next(catalog.pool(db, plan, offer_id), None)
         if not x:
             raise ValueError("Not found")
 
@@ -388,7 +312,7 @@ def offer(
                 x,
                 (
                     item
-                    for item in pool(db, plan)
+                    for item in catalog.pool(db, plan)
                     if item["analysis"]["decision"] == "match"
                 ),
                 config,
@@ -414,26 +338,6 @@ def offer(
         )
 
 
-def _difference(db, ids, other_id):
-    other = plan_row(db, other_id)
-    base_ids = {
-        r[0]
-        for r in db.execute(
-            "select id from items where plan=? and scope=?",
-            (other_id, other["revision"]),
-        )
-    }
-    novel = ids - base_ids
-    return novel, dict(
-        other_plan=other_id,
-        other_revision=other["revision"],
-        other_checked=other["checked"],
-        common=len(ids) - len(novel),
-        only_here=len(novel),
-        only_other=len(base_ids - ids),
-    )
-
-
 def results(
     plan_id: PositiveInt,
     group: Literal[
@@ -455,7 +359,6 @@ def results(
     """Stable local snapshot. Use new_to_plan on a control search to see only IDs absent from the specified main plan. Prices and reviews still use the control plan. price_mentions are unverified text, never treated as the listing price. pending includes all not yet reviewed by host. text is optional local full-text search. Pass cursor alone with plan_id for next page."""
     with connect() as db:
         now = time.time()
-        db.execute("begin")
         if cursor:
             token, _, offset = cursor.partition(":")
             if not offset.isdecimal() or len(offset) > 10:
@@ -473,159 +376,9 @@ def results(
         else:
             token = secrets.token_hex(12)
             start = 0
-            state = crawl.status(db, plan_id)
-            plan = state["plan"]
-            run = state["run"] or {}
-            if run.get("revision") != plan["revision"]:
-                run = {}
-            allowed = None
-            if text.strip():
-                q = " AND ".join(
-                    '"' + s.replace('"', '""') + '"*' for s in text.split()
-                )
-                allowed = {
-                    r[0]
-                    for r in db.execute(
-                        "select rowid from search where search match ?", (q,)
-                    )
-                }
-            rows = list(pool(db, plan))
-            overlap = None
-            if new_to_plan is not None:
-                if new_to_plan == plan_id:
-                    raise ValueError("Specify a different plan for comparison")
-                novel, overlap = _difference(db, {x["id"] for x in rows}, new_to_plan)
-                allowed = novel if allowed is None else allowed & novel
-            db.commit()
-            by_kind = {}
-            for item in rows:
-                a = item["analysis"]
-                if a["decision"] != "match" or item["duplicate_of"]:
-                    continue
-                by_kind.setdefault(
-                    (a["facts"].get("kind", "generic"), a["unit"]), []
-                ).append(item)
-            target = market.requested_facts(plan["config"])
-            cards = []
-            sellers = {}
-            counts = {}
-            pending = 0
-            for x in rows:
-                if allowed is not None and x["id"] not in allowed:
-                    continue
-                a = x["analysis"]
-                if not x["hidden"]:
-                    decision = a["decision"]
-                    counts[decision] = counts.get(decision, 0) + 1
-                    pending += x["review_state"] != "current"
-                if group == "favorite":
-                    if not x["favorite"]:
-                        continue
-                elif group == "hidden":
-                    if not x["hidden"]:
-                        continue
-                elif x["hidden"]:
-                    continue
-                if group == "pending" and x["review_state"] == "current":
-                    continue
-                decision = a["decision"]
-                if group == "exclude" and group != decision:
-                    continue
-                if group in ("match", "unpriced", "remote") and decision != "match":
-                    continue
-                q = (
-                    market.quote(
-                        x,
-                        by_kind.get((a["facts"].get("kind", "generic"), a["unit"]), ()),
-                        plan["config"],
-                    )
-                    if decision == "match"
-                    else {}
-                )
-                discount = q.get("discount_pct")
-                label = decision
-                if decision == "match":
-                    if x["city_id"] != 1:
-                        label = (
-                            "remote"
-                            if discount
-                            and discount > 0
-                            and (
-                                q["median"] - x["price"]
-                                > (plan["config"]["shipping"] or 0)
-                                + plan["config"]["costs"]
-                            )
-                            else "check"
-                        )
-                        if label == "check":
-                            a = dict(
-                                a,
-                                reason="Экономия с доставкой не подтверждена",
-                                question="Возможна ли доставка и сколько она стоит?",
-                            )
-                    elif discount is None:
-                        label = "unpriced"
-                if group in ("match", "unpriced", "remote", "check") and group != label:
-                    continue
-                card = {
-                    k: x[k]
-                    for k in "id version title city first_seen price currency url review_state favorite missing pending_detail".split()
-                }
-                variants = {
-                    key: list(dict.fromkeys(e["value"] for e in entries))
-                    for key, entries in a.get("evidence", {}).items()
-                    if x["review_state"] != "current" and a["facts"].get(key) is None
-                }
-                if x["seller_id"] is not None:
-                    sellers[x["id"]] = x["seller_id"]
-                cards.append(
-                    dict(
-                        card,
-                        group=label,
-                        facts=a["facts"],
-                        variants=variants,
-                        price_mentions=list(islice(market.price_mentions(x), 5)),
-                        price_type=x.get("price_type"),
-                        photo_checked=a["photo_checked"],
-                        duplicate_of=x["duplicate_of"],
-                        unit=a["unit"],
-                        reason=a["reason"],
-                        question=a["question"],
-                        comparison={
-                            k: v
-                            for k, v in q.items()
-                            if k not in ("examples", "criteria")
-                        },
-                    )
-                )
-
-            cards.sort(key=lambda card: market.result_order(card, target))
-            first_by_seller = {}
-            for card in cards:
-                if card["id"] in sellers:
-                    first = first_by_seller.setdefault(sellers[card["id"]], card["id"])
-                    if first != card["id"]:
-                        card["same_seller_as"] = first
-            data = dict(
-                source="local",
-                snapshot=now,
-                checked=plan["checked"],
-                revision=plan["revision"],
-                group=group,
-                geography="Almaty + KZ" if plan["config"]["other_cities"] else "Almaty",
-                error=run.get("error"),
-                unfinished_full=run.get("unfinished_full"),
-                coverage=run.get("coverage"),
-                remaining=len(run.get("todo", [])),
-                gaps=run.get("gaps", []),
-                overlap=overlap,
-                visible_decisions=counts,
-                pending_reviews=pending,
-                total=len(cards),
-                items=cards,
-            )
+            data = catalog.snapshot(db, plan_id, group, text, new_to_plan, now)
             db.execute("delete from views where expires<?", (now,))
-            if len(cards) > limit:
+            if data["total"] > limit:
                 db.execute(
                     "insert into views values(?,?,?,?)",
                     (token, plan_id, now + 900, dump(data)),

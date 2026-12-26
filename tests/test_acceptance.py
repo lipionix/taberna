@@ -6,7 +6,9 @@ import os
 import subprocess
 import sys
 
-from mcp import Client, StdioServerParameters
+from mcp import Client
+
+from scripts.client import response_text, server_parameters
 
 from .sample import Case
 
@@ -34,20 +36,14 @@ class Acceptance(Case):
             )
 
     async def flow(self):
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "taberna.app", "mcp"],
-            env={k: v for k, v in os.environ.items() if k.startswith("TABERNA_")},
-        )
-
         async def call(name, **args):
             if name != "plan":
                 args.setdefault("plan_id", 1)
             result = await client.call_tool(name, args)
-            return json.loads(result.content[0].text)
+            return json.loads(response_text(result))
 
         self.stage("base")
-        async with Client(server, raise_exceptions=True) as client:
+        async with Client(server_parameters(), raise_exceptions=True) as client:
             plan = await call(
                 "plan",
                 config=dict(
@@ -103,7 +99,7 @@ class Acceptance(Case):
             await call("watch", action="start")
 
         self.monitor("base", "new", "drop", "drop")
-        async with Client(server, raise_exceptions=True) as client:
+        async with Client(server_parameters(), raise_exceptions=True) as client:
             events = (await call("events"))["events"]
             self.assertEqual(
                 [e["kind"] for e in events if e["kind"] != "gap"],
@@ -118,7 +114,7 @@ class Acceptance(Case):
             await call("watch", action="pause")
 
         self.monitor("stop")
-        async with Client(server, raise_exceptions=True) as client:
+        async with Client(server_parameters(), raise_exceptions=True) as client:
             self.assertEqual((await call("events"))["events"], events)
             self.stage("broken")
             run = (await call("sync", mode="full"))["run"]

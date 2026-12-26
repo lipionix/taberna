@@ -3,7 +3,8 @@ import time
 from collections import Counter
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .db import dump, emit, lock, one, plan_row, save
+from .db import dump, emit, lock, one, plan_row
+from .ingest import save
 from .source import Limited, fetch
 
 
@@ -139,14 +140,14 @@ def advance(db, p, r, t, page, seg, now):
         "select count(*) from hits where run=? and segment=?", (r["id"], key)
     ).fetchone()[0]
     meta = page.get("metadata") or {}
-    totals = [
-        meta.get(k)
-        for k in ("visible_total_count", "total_elements")
-        if meta.get(k) is not None
-    ]
-    if any(type(n) is not int or n < 0 for n in totals):
-        raise ValueError("Invalid count")
-    total = max(totals, default=0)
+    total = 0
+    for field in ("visible_total_count", "total_elements"):
+        reported = meta.get(field)
+        if reported is None:
+            continue
+        if type(reported) is not int or reported < 0:
+            raise ValueError("Invalid count")
+        total = max(total, reported)
     link = ((page.get("links") or {}).get("next") or {}).get("href")
     offset = t["offset"]
     organic = (meta.get("source") or {}).get("organic")
