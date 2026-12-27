@@ -1,10 +1,14 @@
 <div align="center">
 
-<img src="docs/assets/banner.jpg" alt="Taberna — локальный поиск и оценка цен на OLX.kz через MCP и CLI" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.jpg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner.jpg">
+  <img src="docs/assets/banner.jpg" alt="Taberna — локальный поиск и оценка цен на OLX.kz через MCP и CLI" width="100%">
+</picture>
 
 <p>
-  <strong>Собирает объявления OLX.kz по нескольким запросам, сравнивает цену с 90-дневной медианой и хранит историю в локальном SQLite.</strong><br>
-  Работает с любым MCP-клиентом (Claude, Codex, Cursor) или из командной строки — без отдельного ключа LLM.
+  <strong>Поиск, оценка цен по 90-дневной медиане и мониторинг OLX.kz в локальном SQLite.</strong><br>
+  Работает через MCP-клиент (Claude, Codex, Cursor) или CLI без отдельного ключа LLM.
 </p>
 
 <p>
@@ -18,7 +22,7 @@
 <p>
   <a href="#подключить-к-ии-ассистенту-mcp">Подключить MCP</a> &nbsp;|&nbsp;
   <a href="#офлайн-демо-без-доступа-к-olx">Офлайн-демо</a> &nbsp;|&nbsp;
-  <a href="#как-это-работает">Как это работает</a> &nbsp;|&nbsp;
+  <a href="#как-это-работает">Архитектура</a> &nbsp;|&nbsp;
   <a href="#инструменты-mcp">Инструменты</a> &nbsp;|&nbsp;
   <a href="#документация">Документация</a>
 </p>
@@ -53,12 +57,13 @@
 
 ```text
 Совпадения (match):
-  #814  15 000 ₸  (−25% к 90-дневной медиане 20 000 ₸ по независимым продавцам)
-        Перепродажа при выходе 18 000 ₸ и расходах 1 500 ₸:
+  #814  15 000 ₸ (−25% к медиане 20 000 ₸ за 90 дней)
+        Перепродажа (выход 18 000 ₸, расходы 1 500 ₸):
         прибыль 1 500 ₸, макс. закупка под цель 2 500 ₸ — 14 000 ₸
 
 На проверку (check):
-  спорные лоты с неясной комплектацией или ценой «за одну планку» — не скрываются молча
+  спорные лоты с неясной комплектацией или ценой за одну планку
+  остаются в очереди и не скрываются молча
 ```
 
 Если нужно убедиться в состоянии товара, ассистент запрашивает фотографии финалиста через `offer_photos` (проверенные изображения с `olxcdn.com` передаются в модель в памяти, без записи бинарников в БД).
@@ -145,7 +150,17 @@ taberna sync '{"plan_id":1}'
 taberna results '{"plan_id":1,"group":"pending"}'
 taberna results '{"plan_id":1,"group":"match"}'
 taberna offer '{"plan_id":1,"offer_id":814}'
-taberna offer '{"plan_id":1,"offer_id":814,"scenario":{"resale_price":18000,"resale_basis":"Учебный сценарий","costs":1000,"shipping":500,"minimum_profit":2500}}'
+taberna offer '{
+  "plan_id": 1,
+  "offer_id": 814,
+  "scenario": {
+    "resale_price": 18000,
+    "resale_basis": "Учебный сценарий",
+    "costs": 1000,
+    "shipping": 500,
+    "minimum_profit": 2500
+  }
+}'
 ```
 
 Для проверки через MCP-протокол (а не прямой CLI):
@@ -307,8 +322,11 @@ umask 077
 ## Сборка и проверка
 
 ```bash
-make check          # lock, docs-check, ruff, ty, shellcheck, pytest (>=90% branch), sdist/wheel smoke
-make smoke-systemd  # дополнительно при доступном systemd user
+# Полная проверка: lock, docs, ruff, ty, shellcheck, pytest (>=90%), sdist/wheel smoke
+make check
+
+# Дополнительно при доступном systemd user
+make smoke-systemd
 ```
 
 В CI (`.github/workflows/ci.yml`) основной набор проходит на Python 3.13, 3.14 и 3.15 без `systemd` и без доступа к OLX. `scripts/smoke.sh` проверяет сборку `sdist → wheel`, чистую установку без `src/` в пути импорта, CLI, MCP, бэкап и восстановление.
