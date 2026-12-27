@@ -6,16 +6,20 @@ from taberna.providers import OLX_KZ
 from .sample import Case, lot
 
 LABELS = [
-    ("match", "Срочно! комплект ОЗУ 2*16 Гб ддр4, рабочие, за комплект"),
-    ("match", "2х16гб DDR4, жедел жад, жұмыс істейді, бағасы екеуіне"),
-    ("match", "Оперативная память 2 x 16 ГБ DDR4, обе рабочие за комплект"),
-    ("check", "Оперативка DDR4 2х16 Гб без тестов"),
-    ("check", "Жедел жад 32 гб DDR4, жұмыс істейді"),
-    ("check", "Озу DDR4 или DDR5 2x16, проверяйте сами"),
-    ("exclude", "ОЗУ DDR4 2х16 не работает, отдам под ремонт"),
-    ("exclude", "Жедел жад DDR4 2х16, жұмыс істемейді, арзан"),
-    ("exclude", "Оперативная память DDR4 1x32, рабочая"),
+    ("match", "Продам", "Срочно! комплект ОЗУ 2*16 Гб ддр4, рабочие, за комплект"),
+    ("match", "Продам", "2х16гб DDR4, жедел жад, жұмыс істейді, бағасы екеуіне"),
+    ("match", "Продам", "Оперативная память 2 x 16 ГБ DDR4, обе рабочие за комплект"),
+    ("check", "Продам", "Оперативка DDR4 2х16 Гб без тестов"),
+    ("check", "Продам", "Жедел жад 32 гб DDR4, жұмыс істейді"),
+    ("check", "Продам", "Озу DDR4 или DDR5 2x16, проверяйте сами"),
+    ("exclude", "ОЗУ DDR4 2х16 не работает, под ремонт", "Отдам под ремонт"),
+    ("exclude", "Жедел жад DDR4 2х16, жұмыс істемейді", "Жұмыс істемейді, арзан"),
+    ("exclude", "Продам", "Оперативная память DDR4 1x32, рабочая"),
 ]
+
+
+def _pilot_lot(offer_id: int, title: str, desc: str) -> dict:
+    return dict(lot(offer_id, 15000, desc), title=title)
 
 
 class Pilot(Case):
@@ -63,7 +67,8 @@ class Pilot(Case):
                 "*": {
                     "0": {
                         "data": [
-                            lot(i + 1, 15000, t) for i, (_, t) in enumerate(LABELS)
+                            _pilot_lot(i + 1, title, t)
+                            for i, (_, title, t) in enumerate(LABELS)
                         ]
                     }
                 }
@@ -75,7 +80,7 @@ class Pilot(Case):
             for i in range(len(LABELS))
         ]
         notifications = [e["id"] for e in api.events(1)["events"] if e["kind"] == "new"]
-        self.assertEqual(decisions, [a for a, _ in LABELS])
+        self.assertEqual(decisions, [a for a, _, _ in LABELS])
         self.assertEqual(notifications, [1, 2, 3, 4, 5, 6])
         self.assertEqual(api.results(1, "pending")["total"], 9)
 
@@ -100,8 +105,12 @@ class Pilot(Case):
                     seen=12345,
                     params=params,
                     rows=[
-                        OLX_KZ.normalize_listing(lot(1, 15000, LABELS[0][1])).offer,
-                        OLX_KZ.normalize_listing(lot(2, 15000, LABELS[6][1])).offer,
+                        OLX_KZ.normalize_listing(
+                            _pilot_lot(1, LABELS[0][1], LABELS[0][2])
+                        ).offer,
+                        OLX_KZ.normalize_listing(
+                            _pilot_lot(2, LABELS[6][1], LABELS[6][2])
+                        ).offer,
                     ],
                 )
             )

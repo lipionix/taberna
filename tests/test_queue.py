@@ -31,7 +31,7 @@ class ReviewQueue(Case):
             "Если не работает, вернём деньги",
         ]
         items = [dict(lot(i, desc=t), title="Товар") for i, t in enumerate(examples, 1)]
-        items.append(dict(lot(20, desc="Требует ремонта"), title="Товар"))
+        items.append(dict(lot(20, desc="Товар"), title="Товар, требует ремонта"))
         self.feed({"*": {"0": {"data": items}}})
         api.sync(p)
         cards = api.results(p, "pending")["items"]
@@ -71,12 +71,11 @@ class ReviewQueue(Case):
             "Не рабочем состоянии",
             "Не работает",
         ):
-            self.assertEqual(
-                market.assess(dict(title="Товар", description=desc), {"goal": "Товар"})[
-                    "decision"
-                ],
-                "exclude",
+            res = market.assess(
+                dict(title="Товар", description=desc), {"goal": "Товар"}
             )
+            self.assertEqual(res["decision"], "check")
+            self.assertEqual(res["facts"]["condition"], "faulty")
         self.assertEqual(
             market.assess(
                 dict(title="Товар на запчасти", description="На запчасти"),
@@ -84,6 +83,78 @@ class ReviewQueue(Case):
             )["decision"],
             "exclude",
         )
+
+    def test_description_fault_signal_and_queue_ordering(self):
+        # 3 healthy candidates (so relevance/fallback slots are filled first)
+        # + 1 description-faulty candidate + 1 weak possible_fault candidate
+        healthy_1 = dict(
+            lot(1, 10000, "Отличное состояние, полностью комплект"),
+            title="Товар альфа",
+            user={"id": 101},
+        )
+        healthy_2 = dict(
+            lot(4, 10000, "Отличное состояние, рабочий"),
+            title="Товар бета",
+            user={"id": 104},
+        )
+        healthy_3 = dict(
+            lot(5, 10000, "Отличное состояние, оригинал"),
+            title="Товар гамма",
+            user={"id": 105},
+        )
+        desc_faulty = dict(
+            lot(2, 10000, "Продаю товар, но сотовая связь у меня не работает, пишите"),
+            title="Товар дельта",
+            user={"id": 102},
+        )
+        weak_fault = dict(
+            lot(3, 10000, "Гарантия на брак, всё в порядке"),
+            title="Товар эпсилон",
+            user={"id": 103},
+        )
+        p = self.prepare(
+            [healthy_1, healthy_2, healthy_3, desc_faulty, weak_fault],
+            rules=api.Rules(unit_default="piece"),
+        )
+        cards = api.results(p, "pending")["items"]
+        by_id = {c["id"]: c for c in cards}
+
+        # description-faulty gets certainty="description" with windowed quote
+        self.assertEqual(by_id[2]["group"], "check")
+        self.assertEqual(by_id[2]["signal"]["source"], "description")
+        self.assertEqual(by_id[2]["signal"]["certainty"], "description")
+        self.assertIn("сотовая связь", by_id[2]["signal"]["quote"])
+
+        # description-faulty must not take the ambiguous lane (only weak does)
+        self.assertNotEqual(by_id[2]["priority"], "ambiguous")
+        self.assertEqual(by_id[3]["priority"], "ambiguous")
+        self.assertEqual(by_id[3]["signal"]["certainty"], "weak")
+
+        # healthy ranks ahead of description-faulty in relevance
+        from taberna.market.queue import _priority
+
+        full_by_id = {
+            c["id"]: c for c in api.results(p, "pending", compact=False)["items"]
+        }
+        goal_words = {"товар"}
+        queries = [{"товар"}]
+        healthy_score = _priority(
+            full_by_id[1],
+            api.offer(p, 1)["offer"],
+            goal_words,
+            queries,
+            {},
+            set(),
+        )
+        faulty_score = _priority(
+            full_by_id[2],
+            api.offer(p, 2)["offer"],
+            goal_words,
+            queries,
+            {},
+            set(),
+        )
+        self.assertGreater(healthy_score, faulty_score)
 
     def test_whole_snapshot_diversity_and_review_refresh(self):
         items: list[dict] = [
@@ -266,8 +337,8 @@ class ReviewQueue(Case):
                 photos=[{"link": "https://apollo.olxcdn.com/v1/files/3/image"}],
             ),
             dict(
-                lot(4, price=50000, desc="Не работает"),
-                title="Товар",
+                lot(4, price=50000, desc="Описание"),
+                title="Товар не работает",
                 photos=[{"link": "https://apollo.olxcdn.com/v1/files/4/image"}],
             ),
         ]

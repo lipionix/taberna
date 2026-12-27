@@ -99,7 +99,8 @@ class Selection(Case):
                 "match",
             ),
             ("Ноутбук", "Нет брака. Битые пиксели не обнаружены. Работает.", "match"),
-            ("Ноутбук", "Брака нет, но не работает экран", "exclude"),
+            ("Ноутбук", "Брака нет, но не работает экран", "check"),
+            ("Ноутбук не работает экран", "", "exclude"),
             ("Ноутбук", "В нерабочие часы пишите", "match"),
             ("Нерабочие часы", "", "exclude"),
             (
@@ -456,8 +457,137 @@ class FieldEdgeCasesTest(unittest.TestCase):
         }
         self.assertEqual(
             assess(faulty, {"goal": "Device X", "mode": "personal"})["decision"],
+            "check",
+        )
+        title_faulty = {
+            **caveat,
+            "id": 5,
+            "title": "Device X на запчасти",
+            "description": "Состояние хорошее",
+        }
+        self.assertEqual(
+            assess(title_faulty, {"goal": "Device X", "mode": "personal"})["decision"],
             "exclude",
         )
+
+    def test_description_fault_triage_and_precedence(self):
+        from taberna.market import assess
+
+        whatsapp_desc = "звонить на WhatsApp так как сотовый связь у меня не работает"
+        res = assess(
+            {"title": "Ноутбук", "description": whatsapp_desc},
+            {"goal": "Ноутбук", "rules": {"unit_default": "piece"}},
+        )
+        self.assertEqual(res["decision"], "check")
+        self.assertEqual(res["facts"]["condition"], "faulty")
+        cond_quotes = [
+            e["quote"]
+            for e in res["evidence"]["condition"]
+            if e["value"] == "faulty" and e["source"] == "description"
+        ]
+        self.assertTrue(
+            any("сотовый связь" in q and "не работает" in q for q in cond_quotes)
+        )
+
+        for title, desc in [
+            ("Велосипед", "Велосипед как новый. Сломана спица но это не страшно"),
+            (
+                "Велосипед",
+                "Не работает задний переключатель скоростей, но есть новый в комплекте",
+            ),
+            (
+                "Велосипед",
+                "Требуется ремонт или замена заднего переключателя (погнута лапка)",
+            ),
+        ]:
+            with self.subTest(desc=desc):
+                out = assess({"title": title, "description": desc}, {"goal": title})
+                self.assertEqual(out["decision"], "check")
+                self.assertEqual(out["facts"]["condition"], "faulty")
+
+        # Title and params faulty stay excluded
+        for offer_data in [
+            {"title": "Монитор Samsung на запчасти", "description": "Без подставки"},
+            {"title": "Монитор не работает", "description": "Продам срочно"},
+            {
+                "title": "Монитор Samsung",
+                "description": "Состояние обычное",
+                "params": [
+                    {"key": "state", "name": "Состояние", "value": "Не работает"}
+                ],
+            },
+        ]:
+            with self.subTest(offer=offer_data):
+                out = assess(offer_data, {"goal": "Монитор"})
+                self.assertEqual(out["decision"], "exclude")
+                self.assertEqual(out["reason"], "Продавец указывает неисправность")
+
+        # Explicit rules.exclude_title / rules.exclude_text take precedence over description-faulty
+        ruled_title = assess(
+            {"title": "Велосипед аренда", "description": "Не работает тормоз"},
+            {"goal": "Велосипед", "rules": {"exclude_title": [r"\bаренда\b"]}},
+        )
+        self.assertEqual(ruled_title["decision"], "exclude")
+        self.assertNotEqual(ruled_title["reason"], "В описании упомянута неисправность")
+
+        ruled_text = assess(
+            {
+                "title": "Велосипед",
+                "description": "Не работает тормоз, только на разбор",
+            },
+            {"goal": "Велосипед", "rules": {"exclude_text": [r"только на разбор"]}},
+        )
+        self.assertEqual(ruled_text["decision"], "exclude")
+        self.assertIn("разбор", ruled_text["reason"].lower())
+
+        # In resale mode, description-faulty check lots support offer(scenario=...)
+        import os
+        import tempfile
+
+        from taberna import api
+        from taberna.schemas import Config, ResaleScenario
+
+        old_home = os.environ.get("TABERNA_HOME")
+        old_fix = os.environ.get("TABERNA_FIXTURE")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["TABERNA_HOME"] = tmp
+            item = lot(
+                77,
+                50000,
+                "Требуется ремонт или замена заднего переключателя (погнута лапка)",
+            )
+            item["title"] = "Велосипед Trek"
+            import json
+            from pathlib import Path
+
+            fx = Path(tmp) / "fx.json"
+            fx.write_text(json.dumps({"*": {"0": {"data": [item]}}}))
+            os.environ["TABERNA_FIXTURE"] = str(fx)
+            try:
+                pid = api.plan(
+                    Config(goal="Велосипед", mode="resale", queries=["велосипед"])
+                )["id"]
+                api.sync(pid)
+                detail = api.offer(
+                    pid,
+                    77,
+                    scenario=ResaleScenario(
+                        resale_price=90000,
+                        resale_basis="рыночная цена после ремонта",
+                        costs=15000,
+                    ),
+                )
+                self.assertEqual(detail["offer"]["analysis"]["decision"], "check")
+                self.assertEqual(detail["comparison"]["profit"], 25000)
+            finally:
+                if old_home is None:
+                    os.environ.pop("TABERNA_HOME", None)
+                else:
+                    os.environ["TABERNA_HOME"] = old_home
+                if old_fix is None:
+                    os.environ.pop("TABERNA_FIXTURE", None)
+                else:
+                    os.environ["TABERNA_FIXTURE"] = old_fix
 
     def test_possible_reposts_detects_normalized_and_cross_seller_clones(self):
         import os

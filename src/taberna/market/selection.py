@@ -241,7 +241,12 @@ def _check_rules(
     intent = _intent(offer, title, text, profile=profile)
     if intent and intent[0] == "exclude":
         return intent
-    if facts.get("condition") == "faulty":
+    condition_evidence = evidence.get("condition", [])
+    if facts.get("condition") == "faulty" and any(
+        e["value"] == "faulty"
+        and (e["source"] == "title" or e["source"].startswith("params."))
+        for e in condition_evidence
+    ):
         return ("exclude", "Продавец указывает неисправность", "")
     cat_id = category_id(offer)
     pmap = _param_map(sources) if rules else {}
@@ -254,7 +259,13 @@ def _check_rules(
             return excluded
     if intent:
         return intent
-    if any(e["value"] == "possible_fault" for e in evidence.get("condition", [])):
+    if facts.get("condition") == "faulty":
+        return (
+            "check",
+            "В описании упомянута неисправность",
+            "Относится ли упоминание неисправности к самому товару?",
+        )
+    if any(e["value"] == "possible_fault" for e in condition_evidence):
         return (
             "check",
             "Упоминание возможного дефекта",

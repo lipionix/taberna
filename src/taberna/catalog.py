@@ -193,14 +193,25 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
     }
     signal = None
     if item["review_state"] != "current":
-        for entry in analysis.get("evidence", {}).get("condition", []):
-            if entry["value"] == "possible_fault":
-                signal = {
-                    "source": entry["source"],
-                    "quote": entry["quote"][:135],
-                    "certainty": "weak",
-                }
-                break
+        condition_evidence = analysis.get("evidence", {}).get("condition", [])
+        if analysis["decision"] == "check":
+            for entry in condition_evidence:
+                if entry["value"] == "faulty" and entry["source"] == "description":
+                    signal = {
+                        "source": entry["source"],
+                        "quote": entry["quote"][:135],
+                        "certainty": "description",
+                    }
+                    break
+        if signal is None:
+            for entry in condition_evidence:
+                if entry["value"] == "possible_fault":
+                    signal = {
+                        "source": entry["source"],
+                        "quote": entry["quote"][:135],
+                        "certainty": "weak",
+                    }
+                    break
     return {
         **({"signal": signal} if signal else {}),
         **{k: item[k] for k in fields},
