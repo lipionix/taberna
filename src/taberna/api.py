@@ -477,7 +477,7 @@ def results(
     compact: Annotated[
         bool,
         Field(
-            description="true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps."
+            description="True (default) returns coverage_summary and uses brief cards only for group=pending. Other groups return full cards; keep limit moderate. False returns full cards, coverage and gaps."
         ),
     ] = True,
     include_unpriced: Annotated[

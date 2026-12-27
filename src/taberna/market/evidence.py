@@ -111,7 +111,7 @@ def listing_sources(offer: dict) -> list[tuple[str, str]]:
 NEGATIVE = r"\b(?:куплю|покупаю|ищу|сатып\s+аламын|сатып\s+аламыз|want\s+to\s+buy|wanted|wtb)\b"
 SALE = r"\b(?:прода\w*|продам|сатамын|сатам|сатылады|сату|sell\w*|sale|selling)\b"
 RENTAL = r"\b(?:аренд\w*|прокат\w*|напрокат|в\s+аренду|сутки|посуточно|rent|rental)\b"
-_FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|битая|битые|брак\w*|под\s+ремонт|на\s+запчаст\w*|под\s+восстановлен\w*|требует(?:ся)?\s+ремонт\w*|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
+_FAULT = r"\b(?:не\s+(?:работа\w*|рабоч\w*)|нерабоч\w*|неисправ\w*|сломан\w*|разбит\w*|поврежден\w*|поломк\w*|битая|битые|брак\w*|под\s+ремонт|на\s+запчаст\w*|под\s+восстановлен\w*|требует(?:ся)?\s+ремонт\w*|жұмыс\s+істемей\w*|жарамсыз|сынған|broken|faulty|defective|not\s+working)\b"
 _WORK = r"\b(?:рабоч(?:ий|ая|ее|ие)(?!\s+(?:станци|компьютер|сборк|процесс|частот|мест))|работа(?:ет|ют|ющие)|исправн\w*|рабочем\s+состоянии|полностью\s+готов\w*\s+к\s+работе|(?:протестирован(?:а|ы|о)?|проверен(?:а|ы|о)?\s+в\s+(?:стресс[- ]?)?тестах)\s*,?\s*без\s+ошибок|без\s+дефект\w*|жұмыс\s+істей\w*|жұмыс\s+істейді|жарамды|working|works|tested without errors|functional)\b"
 _PRICE_KIT = r"\b(?:за\s+(?:весь\s+)?(?:комплект\w*|обеих|обе|все(?!\s+(?:врем\w*|год\w*|лет|период\w*|месяц\w*)\b)|пару)|бағасы\s+екеуіне|екеуіне|жиынтыққа|for\s+(?:the\s+)?(?:kit|pair|both)|per\s+kit)\b"
 _PRICE_PIECE = r"\b(?:за\s+(?:одну\s+|1\s*)?(?:шт|штук\w*|единиц\w*|позицию)|біреуіне|бір\s+дана|данасы|per\s+(?:piece|unit)|each)\b"
@@ -141,13 +141,67 @@ _INDIRECT = re.compile(
     r"\b(?:ваш\w*|выкуп\w*|принима\w*|забер\w*|сдач\w*|гаранти\w*|"
     r"провери\w*|проверк\w*|подар\w*|если|вдруг|возможно|можно|trade[\s-]?in)\b"
 )
+_DIRECT_PARTS = re.compile(
+    r"\b(?:только|исключительно|продаю|продам|отдам)\s+"
+    r"(?:на запчасти|под ремонт)\b"
+)
+_DESCRIPTION_PARTS = re.compile(
+    r"\b(?:только|исключительно|продаю|продам|отдам)\s+"
+    r"(?:[^.!?\n,;]{0,45}\s+)?"
+    r"(?:на запчасти|под ремонт|под восстановление)\b"
+)
+_HTML_TAG = re.compile(r"</?(?:br|p|div|li|ul|ol|b|i|strong|em|span)\b[^>]*>", re.I)
 
 
-def _fault_signals(text: str, headline: bool):
+def clip_quote(quote: str, limit: int = 135) -> str:
+    """Limit a quote without ending it inside a word."""
+    if len(quote) <= limit:
+        return quote
+    clipped = quote[:limit]
+    if re.match(r"\w", clipped[-1]) and re.match(r"\w", quote[limit]):
+        clipped = clipped.rsplit(" ", 1)[0] if " " in clipped else ""
+    return clipped.rstrip()
+
+
+def _quote_snippet(
+    text: str, start: int, end: int, before_len: int = 72, after_len: int = 40
+) -> str:
+    left = max(0, start - before_len)
+    right = min(len(text), end + after_len)
+    # A window may begin or end inside a tag, before complete tags are removed.
+    if left and text.rfind("<", 0, left) > text.rfind(">", 0, left):
+        close = text.find(">", left, start)
+        if close >= 0:
+            left = close + 1
+    if right < len(text) and text.rfind("<", 0, right) > text.rfind(">", 0, right):
+        open_tag = text.rfind("<", end, right)
+        if open_tag >= 0:
+            right = open_tag
+    left_cut = (
+        left > 0
+        and bool(re.match(r"\w", text[left - 1]))
+        and bool(re.match(r"\w", text[left]))
+    )
+    right_cut = (
+        right < len(text)
+        and bool(re.match(r"\w", text[right - 1]))
+        and bool(re.match(r"\w", text[right]))
+    )
+    snippet = _HTML_TAG.sub(" ", text[left:right])
+    if left_cut:
+        snippet = re.sub(r"^\w+", "", snippet)
+    if right_cut:
+        snippet = re.sub(r"\w+$", "", snippet)
+    return clip_quote(" ".join(snippet.split()))
+
+
+def _fault_signals(text: str, source: str, original: str):
+    headline = source == "title"
+    direct_parts = _DESCRIPTION_PARTS if source == "description" else _DIRECT_PARTS
     for match in re.finditer(_FAULT, text):
         before = text[max(0, match.start() - 72) : match.start()]
         after = text[match.end() : match.end() + 40]
-        quote = (before + match.group() + after).strip()
+        quote = _quote_snippet(original, match.start(), match.end())
         direct = (
             _DIRECT_FAULT.fullmatch(match.group())
             or (
@@ -156,10 +210,7 @@ def _fault_signals(text: str, headline: bool):
             )
             or (match.group() == "неисправности" and before.endswith("с учетом "))
             or (match.group() == "не рабочем" and after.startswith(" состоянии"))
-            or re.search(
-                r"\b(?:только|исключительно|продаю|продам|отдам)\s+(?:на запчасти|под ремонт)\b",
-                before + match.group(),
-            )
+            or direct_parts.search(before + match.group())
         )
         if (
             direct
@@ -172,7 +223,7 @@ def _fault_signals(text: str, headline: bool):
 
 
 def _extract_universal_fields(
-    text: str, headline: bool = False
+    text: str, source: str = "description"
 ) -> list[tuple[str, object, str]]:
     out: list[tuple[str, object, str]] = [
         ("price_unit", "kit", m.group()) for m in re.finditer(_PRICE_KIT, text)
@@ -180,19 +231,26 @@ def _extract_universal_fields(
     out.extend(
         ("price_unit", "piece", m.group()) for m in re.finditer(_PRICE_PIECE, text)
     )
-    # Remove only the matched phrase so an independent fault remains visible.
+    # Mask only negated phrases, preserving offsets for quotes from the source.
+    original = text
     text = re.sub(
         r"\b(?:не\s+(?:неисправ\w*|сломан\w*|работал[аои]?|работаю|работаем|"
-        r"битая|битые|на\s+запчаст\w*|под\s+ремонт|требует(?:ся)?\s+ремонт\w*)|"
+        r"битая|битые|на\s+запчаст\w*|под\s+ремонт|под\s+восстановлен\w*|"
+        r"требует(?:ся)?\s+ремонт\w*)|"
         r"не\s*рабоч(?:ее|ие|их)\s+(?:время|дни|дней)|в\s+не\s*рабочие\s+часы|"
-        r"(?:неисправност\w*|дефект\w*|поломок|брака|битых\s+пикселей)\s+нет|"
-        r"(?:без|нет)\s+(?:неисправност\w*|брака)|"
+        r"(?:повреждений|поломок)\s+и\s+(?:повреждений|поломок)\s+нет|"
+        r"(?:неисправност\w*|дефект\w*|поломок|брака|битых\s+пикселей|"
+        r"поврежден\w*|полом\w*)\s+нет|"
+        r"(?:без|нет)\s+\w+\s+и\s+(?:повреждений|поломок)|"
+        r"(?:без|нет)\s+(?:неисправност\w*|брака|поврежден\w*|полом\w*)|"
+        r"не\s+имеет\s+(?:\w+\s+)?(?:поврежден\w*|полом\w*)|"
+        r"не\s+(?:разбит\w*|поврежден\w*)|"
         r"битые\s+пиксели\s+(?:отсутству\w*|не\s+обнаружен\w*))\b",
-        " ",
+        lambda match: " " * len(match.group()),
         text,
     )
-    out.extend(_fault_signals(text, headline))
-    clean = re.sub(_FAULT, " ", text)
+    out.extend(_fault_signals(text, source, original))
+    clean = re.sub(_FAULT, " ", original)
     out.extend(("condition", "working", m.group()) for m in re.finditer(_WORK, clean))
     # Generic generation normalization (e.g. "A7 Mark 4", "R6 марк 2", "X5 M3")
     # and alphanumeric model tokens compared exactly.
@@ -295,7 +353,7 @@ def extract(
     use_model = rules is None or ("model" in compare_keys and not has_custom_model)
     for source, text in sources:
         fn = _short_universal if len(text) <= 160 else _extract_universal_fields
-        for key, value, quote in fn(text, source == "title"):
+        for key, value, quote in fn(text, source):
             if key == "model" and not use_model:
                 continue
             item = {"source": source, "value": value, "quote": quote}

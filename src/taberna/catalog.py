@@ -14,6 +14,7 @@ from . import crawl, market
 from .db import dump, plan_row
 from .market import OLX_KZ_PROFILE, MarketProfile
 from .market import category_id as offer_category_id
+from .market.evidence import clip_quote
 from .market.queue import BATCH, brief, order_pending
 from .schemas import (
     OFFER_LIST_LIMIT,
@@ -199,7 +200,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
                 if entry["value"] == "faulty" and entry["source"] == "description":
                     signal = {
                         "source": entry["source"],
-                        "quote": entry["quote"][:135],
+                        "quote": clip_quote(entry["quote"]),
                         "certainty": "description",
                     }
                     break
@@ -208,7 +209,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
                 if entry["value"] == "possible_fault":
                     signal = {
                         "source": entry["source"],
-                        "quote": entry["quote"][:135],
+                        "quote": clip_quote(entry["quote"]),
                         "certainty": "weak",
                     }
                     break

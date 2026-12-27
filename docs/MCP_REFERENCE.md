@@ -110,7 +110,7 @@ Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_pl
 | `category_id` | `integer` \| `null` | нет | `null` | Filter by OLX category ID (applied after peer pricing). |
 | `exclude_arranged` | `boolean` | нет | `false` | Exclude listings with arranged/negotiable price_type. |
 | `sort` | `default` \| `price_asc` \| `price_desc` \| `newest` \| `discount` | нет | `"default"` | Sort order applied after peer pricing. |
-| `compact` | `boolean` | нет | `true` | true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps. |
+| `compact` | `boolean` | нет | `true` | True (default) returns coverage_summary and uses brief cards only for group=pending. Other groups return full cards; keep limit moderate. False returns full cards, coverage and gaps. |
 | `include_unpriced` | `boolean` | нет | `false` | Include listings with price=null when min_price/max_price is set. |
 
 ### `review`

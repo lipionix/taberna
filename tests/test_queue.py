@@ -156,6 +156,37 @@ class ReviewQueue(Case):
         )
         self.assertGreater(healthy_score, faulty_score)
 
+    def test_pending_signal_quote_is_clean_and_word_bounded(self):
+        description = (
+            "длинноесловобезпробелов" * 7
+            + " <br />\nне работает "
+            + "хвостовоесловобезпробелов" * 7
+        )
+        p = self.prepare(
+            [dict(lot(1, desc=description), title="Товар")],
+            rules=api.Rules(unit_default="piece"),
+        )
+        card = api.results(p, group="pending")["items"][0]
+        self.assertEqual(card["group"], "check")
+        self.assertEqual(card["signal"]["certainty"], "description")
+        self.assertEqual(card["signal"]["quote"], "не работает")
+
+    def test_visible_decisions_respect_price_filter_before_group(self):
+        p = self.prepare(
+            [
+                dict(lot(1, 100, "Работает"), title="Товар"),
+                dict(lot(2, 200, "Не работает"), title="Товар"),
+                dict(lot(3, 300, "Работает"), title="Товар"),
+            ],
+            rules=api.Rules(unit_default="piece"),
+        )
+        page = api.results(p, group="match", max_price=250)
+        self.assertEqual(page["visible_decisions"], {"match": 1, "check": 1})
+        self.assertEqual(
+            api.results(p, group="all", max_price=100)["visible_decisions"],
+            {"match": 1},
+        )
+
     def test_whole_snapshot_diversity_and_review_refresh(self):
         items: list[dict] = [
             dict(lot(i, desc="Товар рабочий"), title=f"Товар номер {i}")

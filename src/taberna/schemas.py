@@ -564,7 +564,7 @@ class ResultsOut(TypedDict):
     visible_decisions: Annotated[
         dict[str, int],
         Field(
-            description="Pre-classification analysis decision counts (before unpriced and non-Almaty shipping-check routing)."
+            description="Visible analysis decision counts after text, price, category, new_to_plan and exclude_arranged filters, before group routing (including unpriced and shipping checks). Hidden listings are omitted."
         ),
     ]
     pending_reviews: int

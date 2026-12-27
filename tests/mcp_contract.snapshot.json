@@ -1990,7 +1990,7 @@
           },
           "compact": {
             "default": true,
-            "description": "true (default) returns coverage_summary and brief pending cards. Use false for full cards, coverage and gaps.",
+            "description": "True (default) returns coverage_summary and uses brief cards only for group=pending. Other groups return full cards; keep limit moderate. False returns full cards, coverage and gaps.",
             "type": "boolean"
           },
           "cursor": {
@@ -2373,7 +2373,7 @@
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "Pre-classification analysis decision counts (before unpriced and non-Almaty shipping-check routing).",
+            "description": "Visible analysis decision counts after text, price, category, new_to_plan and exclude_arranged filters, before group routing (including unpriced and shipping checks). Hidden listings are omitted.",
             "type": "object"
           }
         },

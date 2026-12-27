@@ -116,6 +116,93 @@ class Selection(Case):
                 result = market.assess(dict(title=title, description=description), plan)
                 self.assertEqual(result["decision"], decision, result)
 
+    def test_description_fault_phrasing_and_negations(self):
+        plan = {"goal": "Устройство", "rules": {"unit_default": "piece"}}
+        for description, decision, value in [
+            ("Продам ультрабук dell 5410 на запчасти", "check", "faulty"),
+            ("Отдам устройство под восстановление", "check", "faulty"),
+            ("Можно на запчасти", "check", "possible_fault"),
+            ("Корпус поврежден (поломка на фото)", "check", "possible_fault"),
+            ("Разбит экран", "check", "possible_fault"),
+            ("Без повреждений, не разбит, поломок нет", "match", None),
+            ("Работает, без царапин и повреждений", "match", "working"),
+            ("Работает, не имеет повреждений", "match", "working"),
+            ("Работает, повреждений и поломок нет", "match", "working"),
+            ("Работает, нет коробки и поврежден экран", "check", "possible_fault"),
+            ("Без зарядки и поврежден корпус", "check", "possible_fault"),
+            ("Продам устройство не под восстановление, работает", "match", "working"),
+            (
+                "Без царапин и повреждений, но разбит экран",
+                "check",
+                "possible_fault",
+            ),
+        ]:
+            with self.subTest(description=description):
+                result = market.assess(
+                    {"title": "Устройство", "description": description}, plan
+                )
+                self.assertEqual(result["decision"], decision, result)
+                condition = result["evidence"].get("condition", [])
+                self.assertEqual(condition[0]["value"] if condition else None, value)
+
+        for title in ("Устройство повреждено", "Устройство разбито"):
+            with self.subTest(title=title):
+                result = market.assess({"title": title}, plan)
+                self.assertEqual(result["decision"], "check")
+                self.assertEqual(
+                    result["evidence"]["condition"][0]["value"], "possible_fault"
+                )
+
+        param = market.assess(
+            {
+                "title": "Устройство",
+                "params": {"state": "Продам устройство на запчасти"},
+            },
+            plan,
+        )
+        self.assertEqual(param["decision"], "check")
+        self.assertEqual(param["evidence"]["condition"][0]["value"], "possible_fault")
+
+        mixed = market.assess(
+            {"title": "Устройство", "description": "Без повреждений, но не работает"},
+            plan,
+        )
+        self.assertEqual(mixed["decision"], "check")
+        self.assertEqual(
+            mixed["evidence"]["condition"][0]["quote"],
+            "без повреждений, но не работает",
+        )
+
+        working_plan = {
+            "goal": "Устройство",
+            "rules": {"unit_default": "piece", "require_working": True},
+        }
+        for description in ("Без дефектов и повреждений", "Без дефектов и поломок"):
+            with self.subTest(description=description):
+                result = market.assess(
+                    {"title": "Устройство", "description": description}, working_plan
+                )
+                self.assertEqual(result["decision"], "match")
+                self.assertEqual(result["facts"]["condition"], "working")
+
+    def test_fault_quote_removes_html_and_partial_words(self):
+        for description in (
+            "длинноесловобезпробелов" * 7
+            + " <br />\nне работает "
+            + "хвостовоесловобезпробелов" * 7,
+            "x" * 100 + "<br />" + " " * 68 + "не работает",
+            "не работает" + " " * 36 + "<br />после",
+        ):
+            with self.subTest(description=description):
+                result = market.assess(
+                    {"title": "Устройство", "description": description},
+                    {"goal": "Устройство"},
+                )
+                self.assertEqual(result["decision"], "check")
+                self.assertEqual(
+                    result["evidence"]["condition"][0]["quote"], "не работает"
+                )
+
     def test_sale_units_and_amounts(self):
         plan = {"goal": "Ноутбук", "rules": {"unit_default": "piece"}}
         for description, expected in [
