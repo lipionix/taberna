@@ -1,25 +1,17 @@
 # Taberna — состояние проекта
 
-Стабильные правила, карта модулей, плейбуки и команды — в [AGENTS.md](AGENTS.md). Архитектура — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Правила — в [AGENTS.md](AGENTS.md), архитектура и поведение — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), команды — `make help`.
 
-- **Стек**: Python 3.13+, `uv.lock`, Pydantic v2, MCP SDK v2 (stdio), SQLite WAL + FTS5, Linux systemd user.
-- **Статус**: `0.2.0` (`taberna --version`, совпадает с версией MCP) + улучшения MCP в `Unreleased`. Локальная приёмка Ф1–Ф6 пройдена из установленного wheel.
-- **CI**: `.github/workflows/ci.yml` (Python 3.13, 3.14, 3.15, pinned SHA, без systemd).
-- **Быстрая проверка**: `make test-fast` и `make mcp-smoke`.
-- **Полная проверка**: `make check` (`lock-check`, `docs-check`, `lint`, `format-check`, `typecheck`, `shellcheck`, `test` ≥90% с ветвями, `build`, `smoke`) и локально `make smoke-systemd`. Первичная настройка окружения и хуков: `make setup`.
-- **База**: v3 (индексы для `offers.seller_id`, `items(plan,scope)`, `runs(plan,revision,mode,id)`, `events(plan,seq)`; авто-миграция v1→v2→v3, до первого открытия старой базы сделать backup).
-- **Сравнение и сигналы**: `results(new_to_plan)` сравнивает ID текущих редакций; аналоги берутся из всего читаемого плана. В пилоте 0.1.0 `alert_checks=false` пропустил 13 из 35 подходящих на сохранённых выборках.
-- **Запросы и сбои**: системный `curl` (путь в `doctor`). После 3 ошибок страницы при частичном успехе сегмент `unresolved`; повтор через `sync mode="retry"` (или `full`). Запрет доступа и 429 не пропускаются. `offer_photos` грузит проверенные фото `apollo.olxcdn.com` по запросу (`ImageContent` в MCP, метаданные в CLI) без записи бинарников в БД.
-- **Пробелы охвата**: отдельные ошибки содержимого учитываются в `skipped_malformed`. Ценовые диапазоны делятся до 10 млн ₸. `retry` пропускает родительский сегмент с ограничением по лотам без цены и обменам.
-- **Повтор и свежие лоты**: `fresh` начинает с непройденных сегментов предыдущего опроса и идёт до первой известной страницы или пяти страниц на сегмент. После него `retry` сохраняет приоритет пробелов последнего полного обхода и его повторов. Worker сначала завершает очередь проверок карточек.
-- **География аналогов**: в personal с `other_cities=true` при нехватке трёх аналогов Алматы допускается медиана по РК с предупреждением. Перепродажа только в Алматы.
-- **Backup/Restore**: жёсткая ссылка при публикации; restore проверяет копию, сбрасывает `views` и сохраняет наиболее строгие ограничения доступа.
-- **Первичный разбор**: `results(group="pending")` выдаёт 15 компактных карточек, `compact=false` возвращает полные. Порядок из `market/queue.py` независим от допуска к ценам. Автоматические исключения доступны в конце.
-- **Пилот и архивы**: [офлайн-сравнение](docs/QUEUE_EVALUATION.md) по 1 354 ID (`scripts.measure_queue`), закрытый бэклог P0–P2 и ранний аудит перенесены в [docs/archive/](docs/archive/FALSE_NEGATIVES_BACKLOG.md). Офлайн-оценка: `scripts.replay --labels` и `scripts.measure --windows` на приватных снимках (см. `docs/ACCEPTANCE.md` и `docs/PILOT.md`). Перенос на независимую выборку, польза по §7 и реальная задержка пока не подтверждены; постоянная служба не включена.
+- **Стек**: Python 3.13+, `uv.lock`, Pydantic v2, MCP SDK v2 (stdio), SQLite WAL + FTS5 (схема v3), Linux systemd user. Точки входа: `taberna` → `src/taberna/app.py`, контракт `TOOLS` в `src/taberna/api.py`.
+- **Статус**: `0.2.0` (+ изменения в `Unreleased`). Приёмка Ф1–Ф6 пройдена из установленного wheel.
+- **CI**: `.github/workflows/ci.yml` — Python 3.13/3.14/3.15, без systemd и без OLX.
+- **Быстро**: `make test-fast`, `make mcp-smoke`. **Полно**: `make check`; локально ещё `make smoke-systemd`. Настройка: `make setup`.
+- **Gotchas**: до первого открытия базы v1/v2 сделать backup (авто-миграция до v3); живые запросы — только системный `curl`; после правок `src/taberna/` перезапускать `taberna` MCP в IDE.
+- **Оценка**: офлайн `scripts.replay --labels`, `scripts.measure --windows`, `scripts.measure_queue` на приватных снимках ([QUEUE_EVALUATION](docs/QUEUE_EVALUATION.md), [ACCEPTANCE](docs/ACCEPTANCE.md), [PILOT](docs/PILOT.md)). Архивы полевых прогонов: `scripts.eval_archive` в `.private/evals/`.
 
 ## Эстафета
 
-- **Активные планы**: нет (оба плана `description-fault-triage.md` и `field-eval-ff4a4b9-fixes.md` реализованы и слиты в `main`).
-- **Последний этап**: реализованы перевод `description`-`faulty` в `check` с контекстом и мягким штрафом очереди, а также все 4 батча исправлений по итогам 5 полевых симуляций на `ff4a4b9` (включая `compare_keys: []`, `seller_type`, план-уровневый `same_seller_count`, нормализацию FTS и типографских кавычек, диагностику `cursor`, фиксы `scripts/client.py` и `scripts/mcp_tap.py`, обновление гайдов и `make docs-sync`).
-- **Следующий шаг**: перезапустить `taberna` MCP в IDE перед новым живым тестом в чате; при необходимости провести повторную полевую симуляцию (`field-eval`) на свежем `HEAD`.
-- **Не проверены** живой OLX после правок, независимая выборка пилота и `make smoke-systemd`.
+- **Активный план**: нет.
+- **Последний этап**: ветка `chore/organize-token-efficiency` — реорганизация агентных доков (единые источники правды, лёгкий `AGENTS.md`), тихий вывод проверок.
+- **Следующий шаг**: слить ветку в `main`; при необходимости повторная полевая симуляция (`field-eval`) на свежем `HEAD`.
+- **Не проверены**: живой OLX после последних правок `src/taberna/`, независимая выборка пилота, `make smoke-systemd`.

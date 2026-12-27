@@ -486,33 +486,28 @@ class ContractTest(unittest.TestCase):
                 )
         self.assertTrue(res)
 
-    def test_module_maps_and_skills_stay_in_sync_with_docs(self) -> None:
+    def test_module_map_and_skills_stay_in_sync_with_docs(self) -> None:
         root = Path(__file__).resolve().parents[1]
         agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
         arch_text = (root / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
 
         pkg_root = root / "src" / "taberna"
-        top_entries = [
+        entries = [
             p.name for p in sorted(pkg_root.glob("*.py")) if p.name != "__init__.py"
-        ] + [
+        ]
+        entries += [
             f"{p.name}/"
             for p in sorted(pkg_root.iterdir())
             if p.is_dir() and (p / "__init__.py").is_file()
         ]
-        for entry in top_entries:
-            with self.subTest(entry=entry):
-                self.assertIn(f"`{entry}`", agents_text)
-                self.assertIn(f"`{entry}`", arch_text)
-
-        market_modules = [
+        entries += [
             p.name
             for p in sorted((pkg_root / "market").glob("*.py"))
             if p.name != "__init__.py"
         ]
-        for mod in market_modules:
-            with self.subTest(market_module=mod):
-                self.assertIn(f"`{mod}`", agents_text)
-                self.assertIn(f"`{mod}`", arch_text)
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertIn(f"`{entry}`", arch_text)
 
         skills = [
             p.parent.name
@@ -523,26 +518,18 @@ class ContractTest(unittest.TestCase):
             with self.subTest(skill=skill):
                 self.assertIn(skill, agents_text)
 
-    def test_test_fast_docs_match_makefile(self) -> None:
+    def test_every_make_target_is_documented_for_make_help(self) -> None:
         import re
 
-        root = Path(__file__).resolve().parents[1]
-        makefile = (root / "Makefile").read_text(encoding="utf-8")
-        match = re.search(r"^test-fast:.*\n\t([^\n]+)", makefile, flags=re.M)
-        self.assertIsNotNone(match)
-        assert match is not None
-        modules = re.findall(r"tests/test_([a-z0-9_]+)\.py", match.group(1))
-        self.assertTrue(modules)
-
-        for doc_name in ("AGENTS.md", "CONTRIBUTING.md"):
-            doc_text = (root / doc_name).read_text(encoding="utf-8")
-            line_match = re.search(r"^make test-fast\b.*$", doc_text, flags=re.M)
-            self.assertIsNotNone(line_match, f"Missing make test-fast in {doc_name}")
-            assert line_match is not None
-            line = line_match.group(0)
-            for mod in modules:
-                with self.subTest(doc=doc_name, module=mod):
-                    self.assertIn(mod, line)
+        makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text(
+            encoding="utf-8"
+        )
+        phony = re.search(r"^\.PHONY:(.*)$", makefile, flags=re.M)
+        assert phony is not None
+        documented = set(re.findall(r"^([a-zA-Z_-]+):.*?## ", makefile, flags=re.M))
+        targets = set(re.findall(r"^([a-zA-Z_-]+):", makefile, flags=re.M))
+        self.assertEqual(set(phony.group(1).split()), targets)
+        self.assertEqual(targets - documented, set())
 
     def test_mcp_stdio_contract_and_olx_edge_payloads(self) -> None:
         import asyncio

@@ -18,6 +18,10 @@
 - Инструмент `offer_photos` (MCP и CLI) для выборочной загрузки и осмотра фотографий объявлений (`ImageContent` в MCP, метаданные без base64 в CLI) с проверкой HTTPS-доменов `apollo.olxcdn.com`, `Content-Type`, magic bytes (`image/jpeg`, `image/png`, `image/webp`) и лимитов размера, без сохранения бинарников в SQLite.
 - Единый агентный пайплайн для Antigravity и Codex: плейбуки `.agents/skills/` (`plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`), секция эстафеты в `PROJECT_STATE.md`, разделение `docs/plans/` и `docs/archive/`, цели `make setup` и `make mcp-smoke`, расширенный pre-commit хук и автоматические anti-drift проверки документации и реального stdio-протокола MCP.
 
+### Изменено
+
+- Агентные доки сведены к единым источникам правды: карта модулей и поведение сбора — только `docs/ARCHITECTURE.md`, команды — `make help`, `AGENTS.md` и `PROJECT_STATE.md` сокращены примерно вдвое и втрое (меньше токенов в каждом ходе агента), плейбуки ссылаются на DoD в `AGENTS.md` вместо его копий. Тест документации проверяет, что каждая цель `Makefile` описана для `make help`; отчёт покрытия пропускает полностью покрытые файлы.
+
 ### Исправлено
 
 - Перевод `condition="faulty"` только из `description` в `check` вместо жёсткого `exclude`:

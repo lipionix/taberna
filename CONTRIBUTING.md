@@ -12,31 +12,21 @@ make setup
 
 ## Структура проекта
 
-- `src/taberna/` — исходники пакета (подробная карта модулей и схема БД v3 — в [AGENTS.md](AGENTS.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- `scripts/` — тонкий MCP-клиент (`client.py`), трассировка и архивы полевых симуляций (`mcp_tap.py`, `eval_archive.py`), генератор MCP-справочника и снапшота (`gen_mcp_docs.py`), сценарии (`pilot.py`, `scenario.py`), офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), генератор unit (`service.sh`) и smoke-проверка (`smoke.sh`).
-- `tests/` — автономные модульные тесты, сквозная приёмка MCP (`test_acceptance.py`) и проверка восстановления (`test_recovery.py`).
-- `.agents/skills/` — проектные плейбуки для ИИ-агентов (Antigravity и Codex): `plan-handoff`, `field-eval`, `audit-backlog`, `project-hygiene`.
-- `docs/` — ТЗ (`SPEC.md`), архитектура (`ARCHITECTURE.md`), автогенерируемый справочник MCP (`MCP_REFERENCE.md`), протокол приёмки (`ACCEPTANCE.md`), план пилота (`PILOT.md`), заметки об API (`OLX-KZ-API.md`), временные планы задач (`docs/plans/`) и архив закрытых аудитов (`docs/archive/`).
+- `src/taberna/` — пакет; карта модулей, схема БД и поведение сбора — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- `scripts/` — MCP-клиент (`client.py`), трассировка и архивы полевых прогонов (`mcp_tap.py`, `eval_archive.py`), генератор MCP-справочника (`gen_mcp_docs.py`), сценарии (`pilot.py`, `scenario.py`), офлайн-оценка (`replay.py`, `measure.py`, `measure_queue.py`), `service.sh`, `smoke.sh`.
+- `tests/` — модульные тесты, общие фикстуры (`sample.py`), приёмка MCP (`test_acceptance.py`), восстановление (`test_recovery.py`).
+- `.agents/skills/` — плейбуки ИИ-агентов; правила — в [AGENTS.md](AGENTS.md).
+- `docs/` — ТЗ (`SPEC.md`), архитектура, генерируемый `MCP_REFERENCE.md`, приёмка, пилот, заметки об API; `docs/plans/` — временные планы, `docs/archive/` — закрытые аудиты.
 
 ## Проверки
 
-Основные команды собраны в `Makefile`:
+Список целей с описаниями — `make help` (единственный источник; описания задаются комментарием `## ...` у цели в `Makefile`). Основное:
 
 ```bash
-make setup          # установить зависимости, включить .githooks и проверить curl/shellcheck
-make lock-check     # uv.lock согласован с pyproject.toml
-make docs-sync      # перегенерировать docs/MCP_REFERENCE.md и tests/mcp_contract.snapshot.json
-make docs-check     # проверить актуальность MCP-справочника и снапшота
-make mcp-smoke      # проверить свежий stdio-сервер MCP (версия, инструменты, ресурсы, ошибки)
-make lint           # ruff check src scripts tests
-make format-check   # ruff format --check src scripts tests
-make typecheck      # ty check
-make test-fast      # Быстрая проверка (contract, market, photos, pilot, queue, release)
-make test           # pytest с покрытием (порог 90% с ветвями)
-make build          # сборка sdist и wheel через uv build --no-sources
-make smoke          # чистая установка wheel из sdist, CLI/MCP и backup/restore
-make smoke-systemd  # то же в офлайн-режиме + запуск временного systemd user unit
-make check          # полный набор проверок без systemd
+make test-fast   # быстрый цикл правок
+make mcp-smoke   # свежий stdio-сервер MCP
+make docs-sync   # после изменения контракта MCP
+make check       # полный набор перед коммитом (без systemd)
 ```
 
 В CI (`.github/workflows/ci.yml`) те же проверки выполняются на Python 3.13, 3.14 и 3.15 без доступа к OLX.
