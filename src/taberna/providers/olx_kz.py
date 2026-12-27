@@ -250,6 +250,14 @@ class OlxKzProvider:
                 raise MalformedListing("Invalid listing field")
         if obj["seller_id"] is not None and type(obj["seller_id"]) not in (int, str):
             raise MalformedListing("Invalid seller")
+        business = raw.get("business")
+        if business is not None and type(business) is not bool:
+            raise MalformedListing("Invalid business flag")
+        obj["seller_type"] = (
+            ("business" if business else "private")
+            if isinstance(business, bool)
+            else None
+        )
         for key in ("last_refresh_time", "pushup_time"):
             if raw.get(key) is not None and not isinstance(raw[key], str):
                 raise MalformedResponse("Invalid listing timestamp")

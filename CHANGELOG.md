@@ -20,6 +20,19 @@
 
 ### Исправлено
 
+- Перевод `condition="faulty"` только из `description` в `check` вместо жёсткого `exclude`:
+  - **`market/evidence.py`**: `_fault_signals()` сохраняет оконный контекст (`before + match + after`) для `faulty` вне заголовка (`description` и `params.*`).
+  - **`market/selection.py`**: жёсткий `exclude` остаётся для `faulty` в `title`/`params.*` и явных правил `rules.exclude_*`; `faulty` только из `description` возвращает `check` с причиной *«В описании упомянута неисправность»*.
+  - **`catalog.py`, `market/queue.py`**: компактные карточки получают `signal` с `certainty: "description"` для `description`-`faulty`; в `_priority()` добавлен штраф `-3`, а слот `ambiguous` ограничен `certainty: "weak"`.
+  - **`instructions.md`, `guides.py`**: добавлен запрет дублировать встроенные слова `_intent` (`аренда`, `прокат`, `обмен`, `куплю`) в `exclude_title`/`exclude_text` и описание `signal.certainty`.
+
+- Исправления P0–P2 по итогам полевых симуляций на `ff4a4b9` (схема БД v3 и входные сигнатуры `TOOLS` без изменений):
+  - **P0 (`market/pricing.py`)**: при переданном `rules` и пустом `compare_keys: []` больше не подставляется дефолт `("model",)` — сравнение идёт широко по единице продажи с явным предупреждением; дефолт `("model",)` остаётся только для `rules is None`.
+  - **P1 (`providers/olx_kz.py`, `schemas.py`, `catalog.py`, `market/queue.py`)**: добавлено аддитивное опциональное поле `seller_type` (`"private" | "business" | None`) из булева `raw["business"]` OLX.kz (валидация в `normalize_listing`, проброс в `OfferSummary`, `_card`, `brief` и `offers`).
+  - **P1 (`catalog.py`)**: `results(text=...)` нормализует запрос через `market.normalize()` перед FTS5-поиском; `same_seller_count` считается по всем активным (`not UNAVAILABLE`) строкам текущей редакции плана и доступен в `offers()`.
+  - **P2 (`market/evidence.py`, `catalog.py`, `schemas.py`, `guides.py`, `instructions.md`)**: нормализация типографских кавычек/дюймов `″`/`“`/`”` → `"` до `NFKC`; в ошибке несовпадения фильтров `cursor` перечисляются расходящиеся поля; уточнены описания `remaining`/`remaining_items`, `run.error="request budget"` и `compare_keys`.
+  - **Оснастка (`scripts/client.py`, `scripts/mcp_tap.py`)**: `client.py --save-images` сохраняет фото как `p{plan_id}_o{offer_id}_idx{loaded_index}.{ext}` без перезаписи; `mcp_tap.py` не помечает штатную паузу `"request budget"` как `upstream_error`.
+
 - Рефакторинг архитектуры, универсальности и границ слоёв (без изменений контракта MCP `TOOLS` и схемы БД v3):
   - **Транспорт и 429-безопасность (`source.py`, `photos.py`, `db.py`, `ops.py`)**: добавлен единый `fixture_path()` (отклоняет пустой `TABERNA_FIXTURE`), общий `_parse_retry_after()` и `Limited(retry_after=...)`; `offer_photos` сохраняет `settings.retry` при HTTP 429 и блокирует повторные запросы до истечения дедлайна без `curl`; таблица `settings` переведена на `db.read_access`/`db.set_access`, а `source.fetch()` не коммитит чужую транзакцию.
   - **Цена и провайдер (`market/pricing.py`, `crawl.py`)**: единый `sortable_price()` переиспользован в `catalog.py` и `market/selection.py`; `market_price()` и `sortable_price()` согласованно отбрасывают `arranged` с `price <= 1`; `provider` прокинут во все хелперы `crawl.py` (`_gaps`, `plan_summary`, `status`, `_select_run`, `_finish_run_if_done`), удалена ветка `if provider is OLX_KZ`.

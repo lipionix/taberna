@@ -222,6 +222,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         "variants": variants,
         "price_mentions": list(islice(market.price_mentions(item), 5)),
         "price_type": item.get("price_type"),
+        "seller_type": item.get("seller_type"),
         "photos_total": len(item.get("photos") or ()),
         "description_len": len((item.get("description") or "").strip()),
         "photo_checked": analysis["photo_checked"],
@@ -311,8 +312,11 @@ def _sort_key(
     return market.result_order(card, target, profile=profile)
 
 
-def _annotate_sellers(cards: list[dict], sellers: dict[int, object]) -> None:
-    seller_counts = Counter(sellers.values())
+def _annotate_sellers(
+    cards: list[dict],
+    sellers: dict[int, object],
+    plan_seller_counts: Counter[object],
+) -> None:
     first_by_seller: dict[object, int] = {}
     for card in cards:
         sid = sellers.get(card["id"])
@@ -320,8 +324,8 @@ def _annotate_sellers(cards: list[dict], sellers: dict[int, object]) -> None:
             first = first_by_seller.setdefault(sid, card["id"])
             if first != card["id"]:
                 card["same_seller_as"] = first
-            if seller_counts[sid] > 1:
-                card["same_seller_count"] = seller_counts[sid]
+            if plan_seller_counts[sid] > 1:
+                card["same_seller_count"] = plan_seller_counts[sid]
 
 
 def _cards(
@@ -412,11 +416,16 @@ def _cards(
             sellers[item["id"]] = item["seller_id"]
         cards.append(card)
 
+    plan_seller_counts = Counter(
+        item["seller_id"]
+        for item in rows
+        if item["seller_id"] is not None and item["status"] not in market.UNAVAILABLE
+    )
     if group == "pending" and sort == "default":
         cards = order_pending(cards, rows, config, target, profile=profile)
     else:
         cards.sort(key=lambda card: _sort_key(card, target, sort, profile=profile))
-    _annotate_sellers(cards, sellers)
+    _annotate_sellers(cards, sellers, plan_seller_counts)
     return cards, counts, pending, unpriced_excluded
 
 
@@ -449,8 +458,11 @@ def snapshot(
     if run.get("revision") != plan["revision"]:
         run = {}
     allowed = None
-    if text.strip():
-        query = " AND ".join('"' + s.replace('"', '""') + '"*' for s in text.split())
+    normalized_text = market.normalize(text)
+    if normalized_text.strip():
+        query = " AND ".join(
+            '"' + s.replace('"', '""') + '"*' for s in normalized_text.split()
+        )
         allowed = {
             r[0]
             for r in db.execute(
@@ -706,6 +718,11 @@ def offers_batch(
     plan = plan_row(db, plan_id)
     config = plan["config"]
     scope_items = list(pool(db, plan, profile=profile))
+    plan_seller_counts = Counter(
+        item["seller_id"]
+        for item in scope_items
+        if item["seller_id"] is not None and item["status"] not in market.UNAVAILABLE
+    )
     by_id = {item["id"]: item for item in scope_items}
     matches = [item for item in scope_items if item["analysis"]["decision"] == "match"]
     out_of_scope_ids = [oid for oid in unique_ids if oid not in by_id]
@@ -731,6 +748,8 @@ def offers_batch(
             "city": x["city"],
             "url": x["url"],
             "category_id": offer_category_id(x),
+            "seller_id": x.get("seller_id"),
+            "seller_type": x.get("seller_type"),
             "photos_total": len(x.get("photos") or []),
             "review_state": x["review_state"],
             "in_scope": x["in_scope"],
@@ -739,6 +758,9 @@ def offers_batch(
             "analysis": x["analysis"],
             "comparison": comparison,
         }
+        sid = x.get("seller_id")
+        if sid is not None and plan_seller_counts[sid] > 1:
+            entry["same_seller_count"] = plan_seller_counts[sid]
         if include_details:
             entry["description"] = x["description"]
             entry["params"] = x["params"]
@@ -805,8 +827,14 @@ def results_page(
         data = json.loads(row[0])
         saved_filters = data.pop("filters", None)
         if has_filters and request_filters != saved_filters:
+            saved = saved_filters if isinstance(saved_filters, dict) else {}
+            diff = sorted(
+                k for k in request_filters if request_filters[k] != saved.get(k)
+            )
+            fields = f" ({', '.join(diff)})" if diff else ""
             raise ValueError(
-                "Cursor filters do not match the saved view. Omit filters or call results without cursor."
+                f"Cursor filters do not match the saved view{fields}. "
+                "Pass only plan_id and cursor (omit all filters), or call results without cursor."
             )
         if "unpriced_excluded" not in data or start >= data["total"]:
             raise ValueError(

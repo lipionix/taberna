@@ -22,8 +22,10 @@ PEER_WINDOW_SECONDS = 90 * 86400
 
 
 def compare_keys(plan: dict) -> tuple[str, ...]:
-    rules_keys = tuple((plan.get("rules") or {}).get("compare_keys") or ())
-    return rules_keys if rules_keys else ("model",)
+    rules = plan.get("rules")
+    if rules is None:
+        return ("model",)
+    return tuple(rules.get("compare_keys") or ())
 
 
 def market_price(
@@ -245,15 +247,44 @@ def _target_rejection(
         return "Характеристики противоречат друг другу"
     missing = [k for k in required if facts.get(k) in (None, "unknown", "")]
     if missing:
-        default = (
-            "" if (plan.get("rules") or {}).get("compare_keys") else " (по умолчанию)"
-        )
+        default = " (по умолчанию)" if plan.get("rules") is None else ""
         return f"Не хватает характеристик compare_keys{default}: {', '.join(missing)}"
     if plan.get("mode") == "resale" and not is_home_city_offer(target, profile):
         return (
             f"Для перепродажи требуется подтверждённый город {profile.home_city_label}"
         )
     return None
+
+
+def _peer_warnings(
+    result: dict,
+    target: dict,
+    plan: dict,
+    required: tuple[str, ...],
+    facts: dict,
+    examples: list[_Example],
+    known_sellers: int,
+    peer_unknown_cond: bool,
+    profile: MarketProfile,
+) -> None:
+    if facts.get("condition") in (None, "unknown", "") or peer_unknown_cond:
+        result["warnings"].append(
+            "Состояние не подтверждено, сопоставимость ограничена"
+        )
+    if len(examples) > known_sellers:
+        result["warnings"].append(
+            "Не у всех аналогов известен продавец, независимость не подтверждена"
+        )
+    if examples and not is_home_city_offer(target, profile):
+        result["warnings"].append(
+            "Согласие продавца на доставку требует проверки"
+            if plan.get("shipping") is not None
+            else "Доставка и согласие продавца требуют проверки"
+        )
+    if examples and plan.get("rules") is not None and not required:
+        result["warnings"].append(
+            "Сравнение без compare_keys: аналоги сгруппированы только по единице продажи"
+        )
 
 
 def quote(
@@ -360,14 +391,17 @@ def quote(
             result["warnings"].append(
                 f"Медиана рассчитана по {profile.all_regions_label} из-за нехватки аналогов в {profile.home_city_label}"
             )
-    if facts.get("condition") in (None, "unknown", "") or peer_unknown_cond:
-        result["warnings"].append(
-            "Состояние не подтверждено, сопоставимость ограничена"
-        )
-    if len(examples) > known_sellers:
-        result["warnings"].append(
-            "Не у всех аналогов известен продавец, независимость не подтверждена"
-        )
+    _peer_warnings(
+        result,
+        target,
+        plan,
+        required,
+        facts,
+        examples,
+        known_sellers,
+        peer_unknown_cond,
+        profile,
+    )
     result["examples"] = examples
     result["count"] = len(examples)
     if not examples:
@@ -395,10 +429,4 @@ def quote(
                 result["net_savings"] = round(
                     midpoint - target_price - shipping - costs, 2
                 )
-    if not is_home_city_offer(target, profile):
-        result["warnings"].append(
-            "Согласие продавца на доставку требует проверки"
-            if plan.get("shipping") is not None
-            else "Доставка и согласие продавца требуют проверки"
-        )
     return result

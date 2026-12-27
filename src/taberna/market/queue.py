@@ -4,7 +4,7 @@ import re
 from collections import Counter, deque
 
 from .evidence import WORD, is_home_city_offer, normalize, plan_goal
-from .pricing import market_price
+from .pricing import UNAVAILABLE, market_price
 from .profile import OLX_KZ_PROFILE, MarketProfile
 from .selection import GENERIC_STOP, target_values
 
@@ -154,7 +154,9 @@ def order_pending(
     discounts = {i: remaining[i]["comparison"]["discount_pct"] or 0 for i in ranked}
     query_words = goal.union(*queries)
     seller_counts = Counter(
-        row["seller_id"] for row in rows if row["seller_id"] is not None
+        row["seller_id"]
+        for row in rows
+        if row["seller_id"] is not None and row.get("status") not in UNAVAILABLE
     )
     sparse_ids = [
         i
@@ -250,6 +252,8 @@ def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     result["reason"] = result["reason"][:100]
     if card.get("same_seller_count", 0) > 1:
         result["same_seller_count"] = card["same_seller_count"]
+    if card.get("seller_type"):
+        result["seller_type"] = card["seller_type"]
     price_type = card.get("price_type")
     if profile.is_negotiable(price_type) or profile.is_exchange(price_type):
         result["price_type"] = price_type

@@ -772,6 +772,21 @@
                 ],
                 "description": "OLX seller user ID."
               },
+              "seller_type": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "private",
+                      "business"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Seller account type ('private' or 'business') when reported by the marketplace."
+              },
               "status": {
                 "anyOf": [
                   {
@@ -1578,7 +1593,7 @@
             ],
             "properties": {
               "compare_keys": {
-                "description": "Fact keys used (alongside unit) to group comparable price peers.",
+                "description": "Fact keys used alongside unit to group comparable price peers. When rules is omitted (null), Taberna defaults to ['model']; inside rules, [] compares broadly by unit without auto-extracting model (pass ['model'] to opt in).",
                 "items": {
                   "maxLength": 500,
                   "minLength": 1,
@@ -2132,7 +2147,7 @@
                 "type": "integer"
               },
               "remaining": {
-                "description": "Pending segments/pages in the run.",
+                "description": "Pending crawl segment tasks remaining in the sync run (same as top-level remaining; distinct from remaining_items).",
                 "type": "integer"
               },
               "run_id": {
@@ -2318,9 +2333,11 @@
             "type": "integer"
           },
           "remaining": {
+            "description": "Pending crawl segment tasks remaining in the sync run (0 means sync queue is empty; see remaining_items for unread local result items).",
             "type": "integer"
           },
           "remaining_items": {
+            "description": "Unread local items remaining in this results snapshot after the current page (paginate via cursor).",
             "type": "integer"
           },
           "revision": {
@@ -3199,7 +3216,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Last error message if any."
+                "description": "Last error or stop reason; 'request budget' means the call paused cleanly after reaching budget HTTP requests (continue via sync mode='resume')."
               },
               "gaps": {
                 "description": "Segment keys that are not yet observed or split.",
@@ -3561,7 +3578,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Last error message if any."
+                "description": "Last error or stop reason; 'request budget' means the call paused cleanly after reaching budget HTTP requests (continue via sync mode='resume')."
               },
               "gaps": {
                 "description": "Segment keys that are not yet observed or split.",

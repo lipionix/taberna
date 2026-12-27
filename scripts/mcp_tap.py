@@ -179,10 +179,13 @@ def _detect_upstream_error(
         structured = sanitized_result.get("structuredContent")
         if isinstance(structured, dict):
             run = structured.get("run")
-            if isinstance(run, dict) and run.get("error"):
-                return True
-            if structured.get("error"):
-                haystack_parts.append(str(structured["error"]))
+            if isinstance(run, dict):
+                run_error = run.get("error")
+                if run_error and run_error != "request budget":
+                    return True
+            top_error = structured.get("error")
+            if top_error and top_error != "request budget":
+                haystack_parts.append(str(top_error))
         if is_error:
             content = sanitized_result.get("content")
             if isinstance(content, list):
