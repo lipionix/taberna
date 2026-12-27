@@ -9,7 +9,6 @@ from .evidence import (
     WORD,
     contains,
     extract,
-    has_other_price,
     is_home_city_offer,
     is_unknown_city,
     listing_sources,
@@ -173,15 +172,22 @@ def _intent(
 ) -> tuple[str, str, str] | None:
     sale = contains(text, SALE)
     exchange = profile.is_exchange(offer.get("price_type"))
-    if exchange or (
-        not offer.get("price") and contains(text, r"\bтолько\s+обмен\b") and not sale
-    ):
+    if exchange or contains(text, r"\bтолько\s+обмен\b"):
         if (
-            sale
-            or offer.get("price")
+            offer.get("price")
             or any(price_mentions(offer))
-            or not contains(text, r"\b(?:обмен\w*|меняю|айырбас\w*|exchange|swap)\b")
-            or contains(text, r"\b(?:торг\w*|цена\s*[:–-]?\s*\d+|за\s+деньги)\b")
+            or (
+                exchange
+                and (
+                    sale
+                    or not contains(
+                        text, r"\b(?:обмен\w*|меняю|айырбас\w*|exchange|swap)\b"
+                    )
+                    or contains(
+                        text, r"\b(?:торг\w*|цена\s*[:–-]?\s*\d+|за\s+деньги)\b"
+                    )
+                )
+            )
         ):
             return (
                 "check",
@@ -241,12 +247,7 @@ def _check_rules(
     intent = _intent(offer, title, text, profile=profile)
     if intent and intent[0] == "exclude":
         return intent
-    condition_evidence = evidence.get("condition", [])
-    if facts.get("condition") == "faulty" and any(
-        e["value"] == "faulty"
-        and (e["source"] == "title" or e["source"].startswith("params."))
-        for e in condition_evidence
-    ):
+    if facts.get("condition") == "faulty":
         return ("exclude", "Продавец указывает неисправность", "")
     cat_id = category_id(offer)
     pmap = _param_map(sources) if rules else {}
@@ -259,18 +260,6 @@ def _check_rules(
             return excluded
     if intent:
         return intent
-    if facts.get("condition") == "faulty":
-        return (
-            "check",
-            "В описании упомянута неисправность",
-            "Относится ли упоминание неисправности к самому товару?",
-        )
-    if any(e["value"] == "possible_fault" for e in condition_evidence):
-        return (
-            "check",
-            "Упоминание возможного дефекта",
-            "К чему относится упоминание неисправности?",
-        )
     if not contains(text, SALE) and any(
         source == "description" and contains(value, NEGATIVE)
         for source, value in sources
@@ -304,28 +293,11 @@ def _join_units(text: str) -> str:
 
 def _is_decisive_mismatch(
     key: str,
-    actual: object,
-    expected: tuple,
     sources: set[str],
     rules: dict | None,
     required_rule_keys: set[str],
     mismatches: set[str],
 ) -> bool:
-    inferred = key == "model" and not any(
-        rule["key"] == key for rule in (rules or {}).get("extract", [])
-    )
-    if inferred:
-        # Different numbers in one explicit series (e.g. T14 vs T15).
-        return (
-            "title" in sources
-            and isinstance(actual, str)
-            and any(
-                isinstance(exp, str)
-                and (series := re.fullmatch(r"([A-Z]+)\d+", exp))
-                and re.fullmatch(series[1] + r"\d+", actual)
-                for exp in expected
-            )
-        )
     return (rules is None or key in required_rule_keys) and (
         sources != {"description"} or len(mismatches) > 1
     )
@@ -374,8 +346,6 @@ def _match_target(
                 sources = {entry["source"] for entry in evidence.get(key, [])}
                 if _is_decisive_mismatch(
                     key,
-                    actual,
-                    expected,
                     sources,
                     rules,
                     required_rule_keys,
@@ -468,11 +438,6 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
         if conflict
         else []
     )
-    if facts.get("condition") == "working" and contains(
-        text,
-        r"\b(?:не\s+(?:провер|протестирован)\w*|not\s+tested|без\s+проверк\w*\b(?!\s+не\s+(?:отда|прода)\w*)|предположительно|вроде|не\s+знаю[,\s]+(?:работа|исправ|жив|включа|состояни)\w*|не\s+уверен\w*|untested|работает\s+только(?!\s+от\s+сети\b)|работа\w*\s+(?:через\s+раз|с\s+перебо\w*|с\s+нюанс\w*|нестабильн\w*)|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b|\bрабоч\w*\s*\?",
-    ):
-        facts["condition"] = "unknown"
     early = _check_rules(
         offer,
         sources,
@@ -489,15 +454,6 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
         if early is not None
         else _match_target(target, facts, evidence, rules, goal, text, profile=profile)
     )
-    if decision == "match" and contains(
-        text,
-        r"\b(?:под\s+замену|требу\w*\s+замен\w*|трещин\w*|есть\s+(?:нюанс\w*|минус\w*|дефект\w*|проблем\w*)|из\s+минусов)\b",
-    ):
-        decision, reason, question = (
-            "check",
-            "Возможны повреждения или замена деталей",
-            "Что нужно заменить?",
-        )
     if decision == "match" and rules:
         for pat in rules.get("flag_text") or ():
             if contains(text, pat):
@@ -507,17 +463,6 @@ def assess(offer: dict, plan: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) 
                     "Проверьте упомянутое условие в описании.",
                 )
                 break
-    if (
-        decision == "match"
-        and offer.get("price")
-        and profile.is_currency(offer.get("currency"))
-        and has_other_price(offer)
-    ):
-        decision, reason, question = (
-            "check",
-            "В тексте есть другая сумма",
-            "Какая итоговая цена и что в неё входит?",
-        )
     if (
         decision != "exclude"
         and plan.get("mode") == "resale"

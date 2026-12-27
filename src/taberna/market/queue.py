@@ -13,7 +13,7 @@ SPARSE_DESC_MAX = 120
 _SLOTS = (
     "relevance",
     "discount",
-    "ambiguous",
+    "uncertain",
     "relevance",
     "fresh",
     "uncertain",
@@ -21,7 +21,7 @@ _SLOTS = (
     "discount",
     "sparse",
     "oldest",
-    "ambiguous",
+    "relevance",
     "relevance",
     "fresh",
     "discount",
@@ -198,13 +198,6 @@ def order_pending(
         "discount": deque(
             sorted((i for i in ranked if discounts[i] > 0), key=lambda i: -discounts[i])
         ),
-        "ambiguous": deque(
-            i
-            for i in ranked
-            if (sig := remaining[i].get("signal"))
-            and sig.get("certainty") == "weak"
-            and (not goal or _words(remaining[i]["title"]) & query_words)
-        ),
         "uncertain": deque(i for i in ranked if remaining[i]["group"] == "check"),
         "sparse": deque(sparse_ids),
         "fresh": deque(sorted(ranked, key=lambda i: -remaining[i]["first_seen"])),
@@ -243,7 +236,6 @@ def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
         "group",
         "priority",
         "reason",
-        "signal",
         "photos_total",
         "description_len",
     )

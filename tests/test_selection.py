@@ -88,20 +88,7 @@ class Selection(Case):
     def test_fault_and_purchase_context(self):
         plan = {"goal": "Ноутбук", "rules": {"unit_default": "piece"}}
         for title, description, decision in [
-            (
-                "Ноутбук",
-                "В воскресенье не работаем. В нерабочее время пишите.",
-                "match",
-            ),
-            (
-                "Ноутбук",
-                "Не битая, не на запчасти, не под ремонт, не требует ремонта, брака нет, битые пиксели отсутствуют.",
-                "match",
-            ),
-            ("Ноутбук", "Нет брака. Битые пиксели не обнаружены. Работает.", "match"),
-            ("Ноутбук", "Брака нет, но не работает экран", "check"),
             ("Ноутбук не работает экран", "", "exclude"),
-            ("Ноутбук", "В нерабочие часы пишите", "match"),
             ("Нерабочие часы", "", "exclude"),
             (
                 "Ноутбук",
@@ -111,48 +98,27 @@ class Selection(Case):
             ("", "Ищу ноутбук", "check"),
             ("Куплю ноутбук", "Срочно", "exclude"),
             ("Продам ноутбук", "Ищу нового хозяина", "match"),
+            ("Ноутбук", "Не работает экран", "match"),
         ]:
             with self.subTest(description=description):
                 result = market.assess(dict(title=title, description=description), plan)
                 self.assertEqual(result["decision"], decision, result)
 
-    def test_description_fault_phrasing_and_negations(self):
+    def test_description_fault_does_not_exclude_without_title_or_params(self):
         plan = {"goal": "Устройство", "rules": {"unit_default": "piece"}}
-        for description, decision, value in [
-            ("Продам ультрабук dell 5410 на запчасти", "check", "faulty"),
-            ("Отдам устройство под восстановление", "check", "faulty"),
-            ("Можно на запчасти", "check", "possible_fault"),
-            ("Корпус поврежден (поломка на фото)", "check", "possible_fault"),
-            ("Разбит экран", "check", "possible_fault"),
-            ("Без повреждений, не разбит, поломок нет", "match", None),
-            ("Работает, без царапин и повреждений", "match", "working"),
-            ("Работает, не имеет повреждений", "match", "working"),
-            ("Работает, повреждений и поломок нет", "match", "working"),
-            ("Работает, нет коробки и поврежден экран", "check", "possible_fault"),
-            ("Без зарядки и поврежден корпус", "check", "possible_fault"),
-            ("Продам устройство не под восстановление, работает", "match", "working"),
-            (
-                "Без царапин и повреждений, но разбит экран",
-                "check",
-                "possible_fault",
-            ),
-        ]:
+        for description in (
+            "Продам ультрабук dell 5410 на запчасти",
+            "Отдам устройство под восстановление",
+            "Разбит экран",
+            "Корпус поврежден",
+        ):
             with self.subTest(description=description):
                 result = market.assess(
                     {"title": "Устройство", "description": description}, plan
                 )
-                self.assertEqual(result["decision"], decision, result)
-                condition = result["evidence"].get("condition", [])
-                self.assertEqual(condition[0]["value"] if condition else None, value)
+                self.assertEqual(result["decision"], "match", result)
 
-        for title in ("Устройство повреждено", "Устройство разбито"):
-            with self.subTest(title=title):
-                result = market.assess({"title": title}, plan)
-                self.assertEqual(result["decision"], "check")
-                self.assertEqual(
-                    result["evidence"]["condition"][0]["value"], "possible_fault"
-                )
-
+        # params.* faulty is excluded directly.
         param = market.assess(
             {
                 "title": "Устройство",
@@ -160,70 +126,19 @@ class Selection(Case):
             },
             plan,
         )
-        self.assertEqual(param["decision"], "check")
-        self.assertEqual(param["evidence"]["condition"][0]["value"], "possible_fault")
-
-        mixed = market.assess(
-            {"title": "Устройство", "description": "Без повреждений, но не работает"},
-            plan,
-        )
-        self.assertEqual(mixed["decision"], "check")
-        self.assertEqual(
-            mixed["evidence"]["condition"][0]["quote"],
-            "без повреждений, но не работает",
-        )
-
-        working_plan = {
-            "goal": "Устройство",
-            "rules": {"unit_default": "piece", "require_working": True},
-        }
-        for description in ("Без дефектов и повреждений", "Без дефектов и поломок"):
-            with self.subTest(description=description):
-                result = market.assess(
-                    {"title": "Устройство", "description": description}, working_plan
-                )
-                self.assertEqual(result["decision"], "match")
-                self.assertEqual(result["facts"]["condition"], "working")
-
-    def test_fault_quote_removes_html_and_partial_words(self):
-        for description in (
-            "длинноесловобезпробелов" * 7
-            + " <br />\nне работает "
-            + "хвостовоесловобезпробелов" * 7,
-            "x" * 100 + "<br />" + " " * 68 + "не работает",
-            "не работает" + " " * 36 + "<br />после",
-        ):
-            with self.subTest(description=description):
-                result = market.assess(
-                    {"title": "Устройство", "description": description},
-                    {"goal": "Устройство"},
-                )
-                self.assertEqual(result["decision"], "check")
-                self.assertEqual(
-                    result["evidence"]["condition"][0]["quote"], "не работает"
-                )
+        self.assertEqual(param["decision"], "exclude")
 
     def test_sale_units_and_amounts(self):
         plan = {"goal": "Ноутбук", "rules": {"unit_default": "piece"}}
-        for description, expected in [
-            (
-                "Покупал за 450 000 тг, торг 10 тыс, доставка 2000 тг, пробег 40к кадров",
-                "match",
-            ),
-            (
-                "В магазине 600 тыс, чехол за 15 000 тг в подарок, пробег 15 тыс",
-                "match",
-            ),
-            ("Есть Kaspi рассрочка 29 166 тг в месяц", "match"),
-            ("Айына 29 000 тг бөліп төлеу", "match"),
-            ("Цена 281 тыс", "match"),
-            ("29 тыс тг. в месяц", "match"),
-            ("Покупал за 450 000 тг, отдам за 230 тыс, торг", "check"),
-            (
-                "За всё время был в чехле. Покупал за 1 200 000 тг, заряжается за 1 час.",
-                "match",
-            ),
-        ]:
+        for description in (
+            "Покупал за 450 000 тг, торг 10 тыс, доставка 2000 тг, пробег 40к кадров",
+            "В магазине 600 тыс, чехол за 15 000 тг в подарок, пробег 15 тыс",
+            "Есть Kaspi рассрочка 29 166 тг в месяц",
+            "Айына 29 000 тг бөліп төлеу",
+            "Цена 281 тыс",
+            "29 тыс тг. в месяц",
+            "Покупал за 450 000 тг, отдам за 230 тыс, торг",
+        ):
             with self.subTest(description=description):
                 item = dict(
                     title="Ноутбук",
@@ -232,7 +147,7 @@ class Selection(Case):
                     currency="KZT",
                 )
                 result = market.assess(item, plan)
-                self.assertEqual(result["decision"], expected, result)
+                self.assertEqual(result["decision"], "match", result)
                 self.assertEqual(result["facts"]["price_unit"], "piece")
         for phrase, unit in [
             ("За всё время, за 1 год, за 1.5 месяца, за 1 млн", "unknown"),
@@ -268,7 +183,7 @@ class Selection(Case):
                 market.result_order(dict(card, price=250000, price_type="price"), {}),
             )
 
-    def test_price_evidence_and_ambiguity(self):
+    def test_price_evidence_shown_as_hints(self):
         self.search(
             [
                 lot(1, 32000, RAM + " за комплект 60 000 ₸"),
@@ -283,11 +198,10 @@ class Selection(Case):
         self.assertEqual(
             cards[1]["price_mentions"], [dict(source="description", quote="60 000 ₸")]
         )
-        self.assertEqual(cards[1]["group"], "check")
+        self.assertEqual(cards[1]["group"], "unpriced")
         self.assertEqual(cards[2]["group"], "unpriced")
         self.assertEqual(len(cards[3]["price_mentions"]), 5)
-        self.assertEqual(cards[3]["group"], "check")
-        self.assertIsNone(api.offer(1, 1)["comparison"]["profit"])
+        self.assertEqual(cards[3]["group"], "unpriced")
 
     def test_upgrade_and_real_generation_conflict(self):
         cfg = {"goal": "ОЗУ", "mode": "resale", "rules": RAM_RULES.model_dump()}
@@ -381,8 +295,6 @@ class FieldEdgeCasesTest(unittest.TestCase):
 
     def test_uncertain_model_and_description_mismatch(self):
         for item in [
-            dict(title="Sony A7 4 (ILCE-7M4)"),
-            dict(title="Sony ILCE-7M4"),
             dict(title="Камера", description="X123"),
         ]:
             self.assertEqual(
@@ -511,86 +423,10 @@ class FieldEdgeCasesTest(unittest.TestCase):
                 "rules": {"unit_default": "piece"},
             },
         )
-        self.assertEqual(res["decision"], "check")
+        self.assertEqual(res["decision"], "match")
 
-    def test_working_caveats_and_fault_phrases(self):
+    def test_title_and_params_fault_excluded(self):
         from taberna.market import assess
-
-        caveat = {
-            "id": 3,
-            "title": "Device X",
-            "description": "Работает только от сети, есть нюанс по батарее",
-            "price": 99000,
-            "price_type": "price",
-            "currency": "KZT",
-            "city": "Алматы",
-            "city_id": 1,
-        }
-        res = assess(
-            caveat,
-            {
-                "goal": "Device X",
-                "mode": "personal",
-                "rules": {"require_working": True},
-            },
-        )
-        self.assertEqual(res["decision"], "check")
-        self.assertEqual(res["facts"]["condition"], "unknown")
-
-        faulty = {
-            **caveat,
-            "id": 4,
-            "description": "Продаю на запчасти, требует ремонта",
-        }
-        self.assertEqual(
-            assess(faulty, {"goal": "Device X", "mode": "personal"})["decision"],
-            "check",
-        )
-        title_faulty = {
-            **caveat,
-            "id": 5,
-            "title": "Device X на запчасти",
-            "description": "Состояние хорошее",
-        }
-        self.assertEqual(
-            assess(title_faulty, {"goal": "Device X", "mode": "personal"})["decision"],
-            "exclude",
-        )
-
-    def test_description_fault_triage_and_precedence(self):
-        from taberna.market import assess
-
-        whatsapp_desc = "звонить на WhatsApp так как сотовый связь у меня не работает"
-        res = assess(
-            {"title": "Ноутбук", "description": whatsapp_desc},
-            {"goal": "Ноутбук", "rules": {"unit_default": "piece"}},
-        )
-        self.assertEqual(res["decision"], "check")
-        self.assertEqual(res["facts"]["condition"], "faulty")
-        cond_quotes = [
-            e["quote"]
-            for e in res["evidence"]["condition"]
-            if e["value"] == "faulty" and e["source"] == "description"
-        ]
-        self.assertTrue(
-            any("сотовый связь" in q and "не работает" in q for q in cond_quotes)
-        )
-
-        for title, desc in [
-            ("Велосипед", "Велосипед как новый. Сломана спица но это не страшно"),
-            (
-                "Велосипед",
-                "Не работает задний переключатель скоростей, но есть новый в комплекте",
-            ),
-            (
-                "Велосипед",
-                "Требуется ремонт или замена заднего переключателя (погнута лапка)",
-            ),
-        ]:
-            with self.subTest(desc=desc):
-                out = assess({"title": title, "description": desc}, {"goal": title})
-                self.assertEqual(out["decision"], "check")
-                self.assertEqual(out["facts"]["condition"], "faulty")
 
         # Title and params faulty stay excluded
         for offer_data in [
@@ -609,14 +445,6 @@ class FieldEdgeCasesTest(unittest.TestCase):
                 self.assertEqual(out["decision"], "exclude")
                 self.assertEqual(out["reason"], "Продавец указывает неисправность")
 
-        # Explicit rules.exclude_title / rules.exclude_text take precedence over description-faulty
-        ruled_title = assess(
-            {"title": "Велосипед аренда", "description": "Не работает тормоз"},
-            {"goal": "Велосипед", "rules": {"exclude_title": [r"\bаренда\b"]}},
-        )
-        self.assertEqual(ruled_title["decision"], "exclude")
-        self.assertNotEqual(ruled_title["reason"], "В описании упомянута неисправность")
-
         ruled_text = assess(
             {
                 "title": "Велосипед",
@@ -626,55 +454,6 @@ class FieldEdgeCasesTest(unittest.TestCase):
         )
         self.assertEqual(ruled_text["decision"], "exclude")
         self.assertIn("разбор", ruled_text["reason"].lower())
-
-        # In resale mode, description-faulty check lots support offer(scenario=...)
-        import os
-        import tempfile
-
-        from taberna import api
-        from taberna.schemas import Config, ResaleScenario
-
-        old_home = os.environ.get("TABERNA_HOME")
-        old_fix = os.environ.get("TABERNA_FIXTURE")
-        with tempfile.TemporaryDirectory() as tmp:
-            os.environ["TABERNA_HOME"] = tmp
-            item = lot(
-                77,
-                50000,
-                "Требуется ремонт или замена заднего переключателя (погнута лапка)",
-            )
-            item["title"] = "Велосипед Trek"
-            import json
-            from pathlib import Path
-
-            fx = Path(tmp) / "fx.json"
-            fx.write_text(json.dumps({"*": {"0": {"data": [item]}}}))
-            os.environ["TABERNA_FIXTURE"] = str(fx)
-            try:
-                pid = api.plan(
-                    Config(goal="Велосипед", mode="resale", queries=["велосипед"])
-                )["id"]
-                api.sync(pid)
-                detail = api.offer(
-                    pid,
-                    77,
-                    scenario=ResaleScenario(
-                        resale_price=90000,
-                        resale_basis="рыночная цена после ремонта",
-                        costs=15000,
-                    ),
-                )
-                self.assertEqual(detail["offer"]["analysis"]["decision"], "check")
-                self.assertEqual(detail["comparison"]["profit"], 25000)
-            finally:
-                if old_home is None:
-                    os.environ.pop("TABERNA_HOME", None)
-                else:
-                    os.environ["TABERNA_HOME"] = old_home
-                if old_fix is None:
-                    os.environ.pop("TABERNA_FIXTURE", None)
-                else:
-                    os.environ["TABERNA_FIXTURE"] = old_fix
 
     def test_possible_reposts_detects_normalized_and_cross_seller_clones(self):
         import os
@@ -999,16 +778,14 @@ class UxSimulationRegressionTest(Case):
 
         mixed = market.assess(
             {
-                "title": "Двигатель",
-                "description": "Двигатель работает, требуется ремонт",
+                "title": "Двигатель требуется ремонт",
+                "description": "Двигатель работает",
             },
             plan,
         )
         self.assertEqual(mixed["decision"], "check")
         self.assertTrue(mixed["conflict"])
         self.assertIn("condition", mixed["reason"])
-        self.assertIn("working", mixed["reason"])
-        self.assertIn("faulty", mixed["reason"])
 
     def test_conflict_reason_and_relevant_keys(self):
         plan = {
@@ -1084,12 +861,6 @@ class UxSimulationRegressionTest(Case):
         ):
             with self.subTest(noise=noise):
                 self.assertEqual(list(price_mentions({"description": noise})), [])
-
-        for bg in ("новый стоит цена 90000", "цена 45000 в месяц"):
-            with self.subTest(bg=bg):
-                self.assertEqual(
-                    list(price_mentions({"description": bg}, sale_only=True)), []
-                )
 
     def test_multi_value_goals_extract_rules_and_queue_ranking(self):
         from taberna.market import assess, quote, requested_facts, result_order
@@ -1327,36 +1098,3 @@ class UxSimulationRegressionTest(Case):
         ]
         ordered = order_pending([card_miss, card_hit], rows, plan_cap, target)
         self.assertEqual(ordered[0]["id"], 10)
-
-    def test_defect_phrases_route_match_to_check_when_working_not_required(self):
-        from taberna.market import assess
-
-        plan = {
-            "goal": "Widget X1",
-            "mode": "personal",
-            "other_cities": True,
-            "rules": {"require_working": False},
-        }
-        for bad in ("есть дефект экрана", "из минусов потертости", "есть нюанс"):
-            with self.subTest(bad=bad):
-                res = assess({"title": "Widget X1", "description": bad}, plan)
-                self.assertEqual(res["decision"], "check")
-        clean = assess({"title": "Widget X1", "description": "без дефектов"}, plan)
-        self.assertEqual(clean["decision"], "match")
-
-    def test_other_price_checked_without_unit_default(self):
-        from taberna.market import assess
-
-        plan = {"goal": "Widget X1", "mode": "personal", "other_cities": True}
-        res = assess(
-            {
-                "title": "Widget X1",
-                "price": 33000,
-                "currency": "KZT",
-                "description": "Цена 40 тыс., торга нет",
-            },
-            plan,
-        )
-        self.assertEqual(res["decision"], "check")
-        self.assertEqual(res["unit"], "unknown")
-        self.assertIn("другая сумма", res["reason"])

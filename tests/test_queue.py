@@ -17,16 +17,13 @@ class ReviewQueue(Case):
         api.sync(p)
         return p
 
-    def test_weak_evidence_and_alerts(self):
+    def test_description_fault_stays_for_host_review(self):
         p = self.prepare([], rules=api.Rules(unit_default="piece"))
         api.watch(p, "start")
         api.sync(p)
         examples = [
             "Есть гарантия на брак",
             "Заберём вашу старую или неисправную технику",
-            "Скидка на вашу не рабочую технику",
-            "В подарок другой товар, есть битые пиксели",
-            "Проверим на битые пиксели",
             "В рабочем состоянии, можно и на запчасти",
             "Если не работает, вернём деньги",
         ]
@@ -37,19 +34,16 @@ class ReviewQueue(Case):
         cards = api.results(p, "pending")["items"]
         self.assertEqual(len(cards), len(items))
         self.assertEqual(cards[-1]["priority"], "audit")
+        self.assertEqual(cards[-1]["group"], "exclude")
         for card in cards[:-1]:
-            self.assertEqual(card["group"], "check")
-            self.assertEqual(card["signal"]["source"], "description")
-            self.assertEqual(card["signal"]["certainty"], "weak")
-            self.assertTrue(card["signal"]["quote"])
+            self.assertNotEqual(card["group"], "exclude")
             self.assertNotIn("comparison", card)
-            self.assertIsNone(api.offer(p, card["id"])["comparison"]["median"])
         self.assertEqual(
             {e["id"] for e in api.events(p)["events"] if e["kind"] == "new"},
-            set(range(1, 8)),
+            set(range(1, len(examples) + 1)),
         )
 
-    def test_contradictory_intent_or_repair_needs_review(self):
+    def test_contradictory_intent_needs_review(self):
         for title, desc, kind in [
             ("Обмен", "Если хотите купить, цена 150 000", "exchange"),
             ("Обмен", "Торг уместен", "exchange"),
@@ -57,8 +51,6 @@ class ReviewQueue(Case):
             ("Товар в аренду", "Возможен выкуп", "price"),
             ("Ищу нового хозяина", "Товар", "price"),
             ("Товар не в аренду", "Хорошее состояние", "price"),
-            ("Товар", "Работает, но деталь под замену", "price"),
-            ("Товар", "Есть трещина", "price"),
         ]:
             with self.subTest(title=title, desc=desc):
                 result = market.assess(
@@ -66,16 +58,6 @@ class ReviewQueue(Case):
                     {"goal": "Товар"},
                 )
                 self.assertEqual(result["decision"], "check")
-        for desc in (
-            "Продаётся с учётом неисправности",
-            "Не рабочем состоянии",
-            "Не работает",
-        ):
-            res = market.assess(
-                dict(title="Товар", description=desc), {"goal": "Товар"}
-            )
-            self.assertEqual(res["decision"], "check")
-            self.assertEqual(res["facts"]["condition"], "faulty")
         self.assertEqual(
             market.assess(
                 dict(title="Товар на запчасти", description="На запчасти"),
@@ -83,105 +65,24 @@ class ReviewQueue(Case):
             )["decision"],
             "exclude",
         )
-
-    def test_description_fault_signal_and_queue_ordering(self):
-        # 3 healthy candidates (so relevance/fallback slots are filled first)
-        # + 1 description-faulty candidate + 1 weak possible_fault candidate
-        healthy_1 = dict(
-            lot(1, 10000, "Отличное состояние, полностью комплект"),
-            title="Товар альфа",
-            user={"id": 101},
+        self.assertEqual(
+            market.assess(
+                dict(title="Товар", description="Не работает"), {"goal": "Товар"}
+            )["decision"],
+            "match",
         )
-        healthy_2 = dict(
-            lot(4, 10000, "Отличное состояние, рабочий"),
-            title="Товар бета",
-            user={"id": 104},
-        )
-        healthy_3 = dict(
-            lot(5, 10000, "Отличное состояние, оригинал"),
-            title="Товар гамма",
-            user={"id": 105},
-        )
-        desc_faulty = dict(
-            lot(2, 10000, "Продаю товар, но сотовая связь у меня не работает, пишите"),
-            title="Товар дельта",
-            user={"id": 102},
-        )
-        weak_fault = dict(
-            lot(3, 10000, "Гарантия на брак, всё в порядке"),
-            title="Товар эпсилон",
-            user={"id": 103},
-        )
-        p = self.prepare(
-            [healthy_1, healthy_2, healthy_3, desc_faulty, weak_fault],
-            rules=api.Rules(unit_default="piece"),
-        )
-        cards = api.results(p, "pending")["items"]
-        by_id = {c["id"]: c for c in cards}
-
-        # description-faulty gets certainty="description" with windowed quote
-        self.assertEqual(by_id[2]["group"], "check")
-        self.assertEqual(by_id[2]["signal"]["source"], "description")
-        self.assertEqual(by_id[2]["signal"]["certainty"], "description")
-        self.assertIn("сотовая связь", by_id[2]["signal"]["quote"])
-
-        # description-faulty must not take the ambiguous lane (only weak does)
-        self.assertNotEqual(by_id[2]["priority"], "ambiguous")
-        self.assertEqual(by_id[3]["priority"], "ambiguous")
-        self.assertEqual(by_id[3]["signal"]["certainty"], "weak")
-
-        # healthy ranks ahead of description-faulty in relevance
-        from taberna.market.queue import _priority
-
-        full_by_id = {
-            c["id"]: c for c in api.results(p, "pending", compact=False)["items"]
-        }
-        goal_words = {"товар"}
-        queries = [{"товар"}]
-        healthy_score = _priority(
-            full_by_id[1],
-            api.offer(p, 1)["offer"],
-            goal_words,
-            queries,
-            {},
-            set(),
-        )
-        faulty_score = _priority(
-            full_by_id[2],
-            api.offer(p, 2)["offer"],
-            goal_words,
-            queries,
-            {},
-            set(),
-        )
-        self.assertGreater(healthy_score, faulty_score)
-
-    def test_pending_signal_quote_is_clean_and_word_bounded(self):
-        description = (
-            "длинноесловобезпробелов" * 7
-            + " <br />\nне работает "
-            + "хвостовоесловобезпробелов" * 7
-        )
-        p = self.prepare(
-            [dict(lot(1, desc=description), title="Товар")],
-            rules=api.Rules(unit_default="piece"),
-        )
-        card = api.results(p, group="pending")["items"][0]
-        self.assertEqual(card["group"], "check")
-        self.assertEqual(card["signal"]["certainty"], "description")
-        self.assertEqual(card["signal"]["quote"], "не работает")
 
     def test_visible_decisions_respect_price_filter_before_group(self):
         p = self.prepare(
             [
                 dict(lot(1, 100, "Работает"), title="Товар"),
-                dict(lot(2, 200, "Не работает"), title="Товар"),
+                dict(lot(2, 200, "Не работает"), title="Товар не работает"),
                 dict(lot(3, 300, "Работает"), title="Товар"),
             ],
             rules=api.Rules(unit_default="piece"),
         )
         page = api.results(p, group="match", max_price=250)
-        self.assertEqual(page["visible_decisions"], {"match": 1, "check": 1})
+        self.assertEqual(page["visible_decisions"], {"match": 1, "exclude": 1})
         self.assertEqual(
             api.results(p, group="all", max_price=100)["visible_decisions"],
             {"match": 1},
@@ -305,8 +206,8 @@ class ReviewQueue(Case):
 
         p = api.plan(api.Config(goal="Товар", queries=["товар"]))["id"]
         item = dict(
-            lot(1, desc="Товар A7III работает, но требуется ремонт и FX30"),
-            title="Товар A7III",
+            lot(1, desc="Товар работает"),
+            title="Товар не работает",
         )
         self.feed({"*": {"0": {"data": [item], "metadata": {"total_elements": 1}}}})
         api.sync(p)

@@ -24,7 +24,7 @@ PEER_WINDOW_SECONDS = 90 * 86400
 def compare_keys(plan: dict) -> tuple[str, ...]:
     rules = plan.get("rules")
     if rules is None:
-        return ("model",)
+        return ()
     return tuple(rules.get("compare_keys") or ())
 
 
@@ -247,8 +247,7 @@ def _target_rejection(
         return "Характеристики противоречат друг другу"
     missing = [k for k in required if facts.get(k) in (None, "unknown", "")]
     if missing:
-        default = " (по умолчанию)" if plan.get("rules") is None else ""
-        return f"Не хватает характеристик compare_keys{default}: {', '.join(missing)}"
+        return f"Не хватает характеристик compare_keys: {', '.join(missing)}"
     if plan.get("mode") == "resale" and not is_home_city_offer(target, profile):
         return (
             f"Для перепродажи требуется подтверждённый город {profile.home_city_label}"
@@ -281,7 +280,7 @@ def _peer_warnings(
             if plan.get("shipping") is not None
             else "Доставка и согласие продавца требуют проверки"
         )
-    if examples and plan.get("rules") is not None and not required:
+    if examples and not required:
         result["warnings"].append(
             "Сравнение без compare_keys: аналоги сгруппированы только по единице продажи"
         )

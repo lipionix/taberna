@@ -44,7 +44,7 @@ class UniversalAssessmentTests(unittest.TestCase):
             (dict(analysis=analysis | dict(decision="check")), "decision=match"),
             (dict(analysis=analysis | dict(unit="unknown")), "единицу"),
             (dict(analysis=analysis | dict(conflict=True)), "противоречат"),
-            ({}, "по умолчанию): model"),
+            ({}, "Нет независимых сопоставимых предложений"),
         ]:
             with self.subTest(reason=reason):
                 self.assertIn(reason, quote(target | changes, [], {})["reason"])
@@ -58,7 +58,7 @@ class UniversalAssessmentTests(unittest.TestCase):
             ("Велосипед Trek Marlin 7", "Аренда на сутки", "match"),
             ("Аренда велосипеда Trek Marlin 7", "Посуточно", "exclude"),
             ("Прокат велосипеда Trek Marlin 7", "Напрокат", "exclude"),
-            ("Велосипед Trek Marlin 7", "Неисправен, сломана рама", "check"),
+            ("Велосипед Trek Marlin 7", "Неисправен, сломана рама", "match"),
             ("Велосипед Trek Marlin 7, сломана рама", "", "exclude"),
             ("Велосипед Trek Marlin 7", "Рабочий, отличное состояние", "match"),
             ("Велосипед Trek Marlin 7", "Не проверял, вроде рабочий", "match"),
@@ -69,6 +69,17 @@ class UniversalAssessmentTests(unittest.TestCase):
             with self.subTest(title=title, body=body):
                 r = assess(offer(1, title=title, description=body), plan)
                 self.assertEqual(r["decision"], expected, r)
+        # params.* faulty is excluded directly without description NLP.
+        r_param = assess(
+            offer(
+                1,
+                title="Велосипед Trek Marlin 7",
+                description="",
+                params=[{"key": "state", "value": "Неисправен"}],
+            ),
+            plan,
+        )
+        self.assertEqual(r_param["decision"], "exclude", r_param)
 
     def test_arbitrary_category_without_rules(self):
         plan = {"goal": "Найти кофемолку Bosch T14"}
@@ -76,7 +87,7 @@ class UniversalAssessmentTests(unittest.TestCase):
             assess({"title": "Кофемолка Bosch T14"}, plan)["decision"], "match"
         )
         self.assertEqual(
-            assess({"title": "Кофемолка Bosch T15"}, plan)["decision"], "exclude"
+            assess({"title": "Кофемолка Bosch T15"}, plan)["decision"], "match"
         )
         self.assertEqual(
             assess({"title": "Кофемолко Bosch T14"}, plan)["decision"], "match"
@@ -85,16 +96,15 @@ class UniversalAssessmentTests(unittest.TestCase):
             assess({"title": "Куплю кофемолку"}, plan)["decision"], "exclude"
         )
 
-    def test_generic_generation_normalization_and_prefix_suppression(self):
-        for goal, title, expected_model in [
-            ("Камера Sony A7 IV", "Гибридная камера Sony A7 M4", "A7 IV"),
-            ("Камера Sony A7 IV", "Камера Sony А7 Марк 4", "A7 IV"),
-            ("Камера Canon R6 II", "Камера Canon R6 Mark 2", "R6 II"),
-            ("Экшн-камера X5 III", "X5 Mark 3, также есть просто X5", "X5 III"),
+    def test_no_auto_model_extraction_without_rules(self):
+        for goal, title in [
+            ("Камера Sony A7 IV", "Гибридная камера Sony A7 M4"),
+            ("Камера Canon R6 II", "Камера Canon R6 Mark 2"),
+            ("Часы Casio", "Часы Casio GLX -5600(TM79)"),
         ]:
             with self.subTest(title=title):
                 r = assess(offer(1, title=title, description=""), {"goal": goal})
-                self.assertEqual(r["facts"].get("model"), expected_model, r)
+                self.assertNotIn("model", r["facts"])
                 self.assertFalse(r["conflict"], r)
 
     def test_unit_tokens_not_treated_as_models(self):
@@ -113,10 +123,13 @@ class UniversalAssessmentTests(unittest.TestCase):
             "для рабочих станций",
             "наработала 176 часов, вообще не работала",
             "рабочая частота 3200",
+            "рабочее время с 9 до 18",
+            "рабочие дни пн-пт",
+            "рабочие часы уточняйте",
         ]:
             result = assess({"title": "Товар", "description": fragment}, RAM)
-            self.assertEqual(result["facts"]["condition"], "unknown")
-            self.assertEqual(result["decision"], "check")
+            self.assertEqual(result["facts"]["condition"], "unknown", fragment)
+            self.assertEqual(result["decision"], "check", fragment)
 
 
 class DeclarativeRulesTests(unittest.TestCase):
@@ -225,18 +238,24 @@ class QuoteTests(unittest.TestCase):
         )
         self.assertIsNone(quote(offer(1, price=0), [offer(2)], RAM)["discount_pct"])
 
-    def test_two_prices_in_one_listing(self):
+    def test_two_prices_in_one_listing_are_hints_not_gate(self):
+        from taberna.market import price_mentions
+
         pair = offer(1, description="DDR4 2x16 рабочие, за комплект")
         self.assertEqual(quote(pair, [], RAM)["break_even_resale"], 15000)
         pair["description"] = (
             "DDR4 2х16 рабочие. Цена 1 планки 32000 тенге. За комплект 60000 тенге."
         )
-        self.assertEqual(assess(pair, RAM)["decision"], "check")
-        self.assertIsNone(quote(pair, [], RAM)["break_even_resale"])
+        self.assertEqual(assess(pair, RAM)["decision"], "match")
+        mentions = [m["quote"] for m in price_mentions(pair)]
+        self.assertTrue(any("32000" in q for q in mentions), mentions)
+        self.assertTrue(any("60000" in q for q in mentions), mentions)
 
     def test_monthly_payment_and_full_price(self):
         for price, description, expected in [
             (350000, "Есть Kaspi рассрочка 29 166 тг в месяц", 350000),
+            (100000, "Рассрочка Kaspi 60 000 тг в месяц", 100000),
+            (100000, "Рассрочка Kaspi 70 000 тг в месяц", None),
             (350000, "Айына 29 000 тг бөліп төлеу", 350000),
             (120000, "Пользовался 2 раза в месяц", 120000),
             (29166, "Аренда 29 166 тг в месяц", None),
@@ -254,6 +273,21 @@ class QuoteTests(unittest.TestCase):
                     market_price(offer(1, price, description=description)), expected
                 )
         self.assertIsNone(market_price(offer(1, price_type="installment")))
+
+    def test_exchange_only_with_and_without_price(self):
+        plan = {"goal": "Товар"}
+        self.assertEqual(
+            assess(offer(1, 0, title="Товар", description="Только обмен"), plan)[
+                "decision"
+            ],
+            "exclude",
+        )
+        self.assertEqual(
+            assess(offer(1, 50000, title="Товар", description="Только обмен"), plan)[
+                "decision"
+            ],
+            "check",
+        )
 
     def test_partial_prices_and_stale_reviews(self):
         peers = [offer(2), offer(3), offer(4)]
@@ -300,47 +334,15 @@ class QuoteTests(unittest.TestCase):
         result = quote(offer(1), [offer(2, 18000), offer(2, 18000), pending], RAM)
         self.assertEqual(result["count"], 1)
 
-    def test_model_extraction_field_regressions(self):
-        plan = {"goal": "Часы Casio"}
-        for title, desc, expected, conflict in [
-            ("Часы Casio GLX -5600(TM79)", "", "GLX-5600", False),
-            ("CASIO G-Shock GA-400GB (A4)", "", "GA-400GB", False),
-            ("Casio G-SHOCK Gw5000u Made in Japan", "5000U", "GW5000U", False),
-            ("Casio", "MTP-1374D-1A", "MTP-1374D-1A", False),
-            ("Часы", "MTP-1239D-2ADF и DB360-1ADF", None, True),
-            ("Converse (Japan, 90s)", "#365drop 2000s", None, False),
-            ("Новые джинсы Levis", "W30 L32", None, False),
-            ("Одежда Levis", "32L W38", None, False),
-            ("Камера Sony W30", "", "W30", False),
-        ]:
-            with self.subTest(title=title, desc=desc):
-                r = assess(offer(1, title=title, description=desc), plan)
-                self.assertEqual(r["facts"].get("model"), expected, r)
-                self.assertEqual(r["conflict"], conflict, r)
-
-    def test_generic_model_prefers_title_only_for_description_noise(self):
-        plan = {"goal": "Sony A7 IV"}
-        for title, description in [
-            ("Sony A7 IV", "В комплекте батарея NP-FZ100, 5G WiFi, перешёл с M1"),
-            ("Sony A7 IV 5G 1000VA 5600MT 3000RPM 3D 24H 1000LM 40Wh 5nm 4mW 2kW", ""),
-        ]:
-            result = assess(dict(title=title, description=description), plan)
-            self.assertEqual(result["facts"]["model"], "A7 IV")
-            self.assertFalse(result["conflict"])
-        for item in [
-            dict(title="A7 IV или B8"),
-            dict(title="A7 IV", params={"code": "B8"}),
-        ]:
-            self.assertTrue(assess(item, plan)["conflict"])
-        custom = {
-            "extract": [{"key": "model", "pattern": r"\b([AB]\d)\b"}],
-            "compare_keys": ["model"],
+    def test_explicit_model_extract_rule_detects_conflict(self):
+        plan = {
+            "goal": "Sony A7 IV",
+            "rules": {
+                "extract": [{"key": "model", "pattern": r"\b([AB]\d)\b"}],
+                "compare_keys": ["model"],
+            },
         }
-        self.assertTrue(
-            assess(dict(title="A7", description="B8"), dict(plan, rules=custom))[
-                "conflict"
-            ]
-        )
+        self.assertTrue(assess(dict(title="A7", description="B8"), plan)["conflict"])
 
     def test_rules_ignore_unrelated_model_conflicts_and_unit_tokens(self):
         rules = {
@@ -362,16 +364,31 @@ class QuoteTests(unittest.TestCase):
         self.assertNotEqual(phone["facts"].get("model"), "IP68")
 
     def test_price_mention_ignores_non_price_thousands(self):
+        from taberna.market import price_mentions
+
         r = assess(
             offer(1, title="Камера Sony A7 IV пробег 15 тыс кадров", price=500000),
             {"goal": "Sony A7 IV", "rules": {"unit_default": "body"}},
         )
         self.assertEqual(r["decision"], "match")
-        real_mention = assess(
-            offer(2, title="Камера Sony A7 IV чехол 15 тыс тг", price=500000),
-            {"goal": "Sony A7 IV", "rules": {"unit_default": "body"}},
+        self.assertEqual(
+            list(
+                price_mentions(
+                    offer(
+                        1, title="Камера Sony A7 IV пробег 15 тыс кадров", price=500000
+                    )
+                )
+            ),
+            [],
         )
-        self.assertEqual(real_mention["decision"], "check")
+        real_mention = offer(2, title="Камера Sony A7 IV чехол 15 тыс тг", price=500000)
+        self.assertEqual(
+            assess(
+                real_mention, {"goal": "Sony A7 IV", "rules": {"unit_default": "body"}}
+            )["decision"],
+            "match",
+        )
+        self.assertTrue(list(price_mentions(real_mention)))
 
     def test_home_city_offer_and_arranged_sort_order(self):
         from taberna.market import MarketProfile, is_home_city_offer, result_order
@@ -463,23 +480,11 @@ if __name__ == "__main__":
 
 
 class BacklogRegressions(unittest.TestCase):
-    def test_mixed_scripts_and_condition_context(self):
+    def test_mixed_scripts_and_kazakh_folding(self):
         from taberna.market import normalize
 
         self.assertEqual(normalize("рабочaя рaбoчая АB12"), "рабочая рабочая ab12")
-        plan = {"goal": "Товар", "rules": {"require_working": True}}
-        for text in (
-            "рабочaя, дату покупки не знаю",
-            "рабочая, без проверки не отдам",
-            "работает только от сети",
-        ):
-            self.assertEqual(assess({"title": text}, plan)["decision"], "match", text)
-        for text in (
-            "не знаю, работает ли",
-            "рабочая без проверки",
-            "работает только иногда",
-        ):
-            self.assertEqual(assess({"title": text}, plan)["decision"], "check", text)
+        self.assertEqual(normalize("қaзақ өңірi"), "қазақ өңірі")
 
     def test_exclude_text_does_not_read_params(self):
         rules = {"exclude_title": ["аренда"], "exclude_text": ["used"]}
@@ -660,9 +665,23 @@ class BacklogRegressions(unittest.TestCase):
         plan_none = {"goal": "Устройство", "mode": "personal", "rules": None}
         base_unit = {**base, "description": "Цена за штуку"}
         target_none = {**base_unit, "analysis": assess(base_unit, plan_none)}
-        res_none = quote(target_none, peers, plan_none)
-        self.assertIsNone(res_none["median"])
-        self.assertIn("(по умолчанию): model", res_none["reason"])
+        peers_unit = [
+            {
+                **base_unit,
+                "id": 10 + i,
+                "seller_id": 200 + i,
+                "price": 80000 + i * 10000,
+                "analysis": assess({**base_unit, "id": 10 + i}, plan_none),
+            }
+            for i in range(3)
+        ]
+        res_none = quote(target_none, peers_unit, plan_none)
+        self.assertEqual(res_none["criteria"], "price_unit")
+        self.assertEqual(res_none["median"], 90000)
+        self.assertTrue(
+            any("compare_keys" in w for w in res_none["warnings"]),
+            res_none["warnings"],
+        )
 
         plan_model = {
             "goal": "Устройство",

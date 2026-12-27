@@ -284,14 +284,6 @@ class Release(Case):
         self.assertIsNone(quote(offer(7, last_seen=1), peers, RAM)["median"])
 
     def test_ambiguous_language(self):
-        for title in (
-            "неисправностей нет",
-            "не проверял, предположительно рабочая",
-            "рабочая? не знаю",
-        ):
-            self.assertEqual(
-                assess({"title": "DDR-4 2x16 " + title}, RAM)["decision"], "check"
-            )
         self.assertEqual(
             assess(offer(1, title="Системный блок", description=""), RAM)["decision"],
             "check",

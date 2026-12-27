@@ -14,7 +14,6 @@ from . import crawl, market
 from .db import dump, plan_row
 from .market import OLX_KZ_PROFILE, MarketProfile
 from .market import category_id as offer_category_id
-from .market.evidence import clip_quote
 from .market.queue import BATCH, brief, order_pending
 from .schemas import (
     OFFER_LIST_LIMIT,
@@ -192,29 +191,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         for key, entries in analysis.get("evidence", {}).items()
         if item["review_state"] != "current" and analysis["facts"].get(key) is None
     }
-    signal = None
-    if item["review_state"] != "current":
-        condition_evidence = analysis.get("evidence", {}).get("condition", [])
-        if analysis["decision"] == "check":
-            for entry in condition_evidence:
-                if entry["value"] == "faulty" and entry["source"] == "description":
-                    signal = {
-                        "source": entry["source"],
-                        "quote": clip_quote(entry["quote"]),
-                        "certainty": "description",
-                    }
-                    break
-        if signal is None:
-            for entry in condition_evidence:
-                if entry["value"] == "possible_fault":
-                    signal = {
-                        "source": entry["source"],
-                        "quote": clip_quote(entry["quote"]),
-                        "certainty": "weak",
-                    }
-                    break
     return {
-        **({"signal": signal} if signal else {}),
         **{k: item[k] for k in fields},
         "category_id": offer_category_id(item),
         "group": label,

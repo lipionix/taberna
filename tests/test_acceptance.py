@@ -189,6 +189,11 @@ class Acceptance(Case):
                     dict(
                         extract=[
                             dict(
+                                key="model",
+                                pattern=r"\b(a\d\s*(?:iv|iii|ii|v|\d))\b",
+                                value="A7 IV",
+                            ),
+                            dict(
                                 key="lens", pattern=r"\bс\s+объектив\w*\b", value=True
                             ),
                             dict(key="lens_range", pattern=r"\b(\d{2}[-–]\d{2})\b"),
@@ -209,7 +214,7 @@ class Acceptance(Case):
                         unit_default="pair",
                     ),
                 ),
-                ("Кофемолка Bosch T14", 205, "model", "T14", None),
+                ("Кофемолка Bosch T14", 205, "price_unit", "unknown", None),
             ]:
                 cfg: dict[str, object] = dict(
                     goal=goal, queries=[goal], other_cities=oid == 206
