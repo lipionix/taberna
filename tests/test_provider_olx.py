@@ -55,6 +55,7 @@ class OlxKzProviderTests(unittest.TestCase):
                 "city_id",
                 "location",
                 "seller_id",
+                "seller_type",
                 "photos",
                 "params",
                 "price",
@@ -95,6 +96,8 @@ class OlxKzProviderTests(unittest.TestCase):
             {**base, "description": 123},
             {**base, "user": "bad"},
             {**base, "user": {"id": [1]}},
+            {**base, "business": "yes"},
+            {**base, "business": 1},
             {**base, "photos": ["bad"]},
             {**base, "params": [{"no_key": 1}]},
             {
@@ -109,6 +112,21 @@ class OlxKzProviderTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(MalformedListing):
                 OLX_KZ.normalize_listing(bad)
+
+    def test_normalize_listing_seller_type(self) -> None:
+        base = lot(202, 15000, "Товар", city=1)
+        self.assertIsNone(OLX_KZ.normalize_listing(base).offer["seller_type"])
+        self.assertEqual(
+            OLX_KZ.normalize_listing({**base, "business": True}).offer["seller_type"],
+            "business",
+        )
+        self.assertEqual(
+            OLX_KZ.normalize_listing({**base, "business": False}).offer["seller_type"],
+            "private",
+        )
+        self.assertIsNone(
+            OLX_KZ.normalize_listing({**base, "business": None}).offer["seller_type"]
+        )
 
     def test_scopes_and_split_segment_gap_reason(self) -> None:
         cfg = {

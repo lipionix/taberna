@@ -189,7 +189,12 @@ class CoverageSummary(TypedDict):
         int | None, Field(description="Distinct listing IDs found via search segments.")
     ]
     gaps_count: Annotated[int, Field(description="Number of recorded crawl gaps.")]
-    remaining: Annotated[int, Field(description="Pending segments/pages in the run.")]
+    remaining: Annotated[
+        int,
+        Field(
+            description="Pending crawl segment tasks remaining in the sync run (same as top-level remaining; distinct from remaining_items)."
+        ),
+    ]
 
 
 class CoverageInfo(TypedDict):
@@ -229,7 +234,12 @@ class RunInfo(TypedDict):
         dict[str, Any],
         Field(description="Per-segment crawl state and pagination info."),
     ]
-    error: Annotated[str | None, Field(description="Last error message if any.")]
+    error: Annotated[
+        str | None,
+        Field(
+            description="Last error or stop reason; 'request budget' means the call paused cleanly after reaching budget HTTP requests (continue via sync mode='resume')."
+        ),
+    ]
     unfinished_full: Annotated[
         int | None,
         Field(description="ID of an unfinished full run for this plan, if any."),
@@ -395,6 +405,14 @@ class OfferSummary(TypedDict):
     seller_id: NotRequired[
         Annotated[int | str | None, Field(description="OLX seller user ID.")]
     ]
+    seller_type: NotRequired[
+        Annotated[
+            Literal["private", "business"] | None,
+            Field(
+                description="Seller account type ('private' or 'business') when reported by the marketplace."
+            ),
+        ]
+    ]
     params: NotRequired[
         Annotated[list[dict[str, Any]], Field(description="Listing attribute pairs.")]
     ]
@@ -536,7 +554,12 @@ class ResultsOut(TypedDict):
     geography: str
     error: str | None
     unfinished_full: int | None
-    remaining: int
+    remaining: Annotated[
+        int,
+        Field(
+            description="Pending crawl segment tasks remaining in the sync run (0 means sync queue is empty; see remaining_items for unread local result items)."
+        ),
+    ]
     overlap: OverlapInfo | None
     visible_decisions: Annotated[
         dict[str, int],
@@ -550,7 +573,12 @@ class ResultsOut(TypedDict):
     items: list[dict[str, Any]]
     page_size: int
     offset: int
-    remaining_items: int
+    remaining_items: Annotated[
+        int,
+        Field(
+            description="Unread local items remaining in this results snapshot after the current page (paginate via cursor)."
+        ),
+    ]
     truncated: bool
     cursor: str | None
     coverage: NotRequired[dict[str, Any] | None]
@@ -696,7 +724,7 @@ class Rules(BaseModel):
     compare_keys: list[Text] = Field(
         default_factory=list,
         max_length=20,
-        description="Fact keys used (alongside unit) to group comparable price peers.",
+        description="Fact keys used alongside unit to group comparable price peers. When rules is omitted (null), Taberna defaults to ['model']; inside rules, [] compares broadly by unit without auto-extracting model (pass ['model'] to opt in).",
     )
     compare_same_category: bool = Field(
         default=False,

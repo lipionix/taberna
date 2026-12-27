@@ -615,3 +615,81 @@ class BacklogRegressions(unittest.TestCase):
         self.assertFalse(any("Алматы" in w or "РК" in w for w in result["warnings"]))
         group, _ = classify_offer(item_sale, result, plan, profile=alt)
         self.assertEqual(group, "match")
+
+    def test_compare_keys_empty_inside_rules_vs_rules_none_vs_model(self):
+        now = int(time.time())
+        base = {
+            "id": 1,
+            "title": "Устройство без модели",
+            "description": "",
+            "currency": "KZT",
+            "price_type": "price",
+            "city_id": 1,
+            "city": "Алматы",
+            "status": "active",
+            "last_seen": now,
+            "seller_id": 100,
+            "price": 50000,
+        }
+        plan_empty = {
+            "goal": "Устройство",
+            "mode": "personal",
+            "rules": {"unit_default": "piece", "compare_keys": []},
+        }
+        target = {**base, "analysis": assess(base, plan_empty)}
+        peers = [
+            {
+                **base,
+                "id": 10 + i,
+                "seller_id": 200 + i,
+                "price": 80000 + i * 10000,
+                "analysis": assess({**base, "id": 10 + i}, plan_empty),
+            }
+            for i in range(3)
+        ]
+        res_empty = quote(target, peers, plan_empty)
+        self.assertEqual(res_empty["criteria"], "price_unit")
+        self.assertEqual(res_empty["median"], 90000)
+        self.assertIsNotNone(res_empty["discount_pct"])
+        self.assertTrue(
+            any("compare_keys" in w for w in res_empty["warnings"]),
+            res_empty["warnings"],
+        )
+
+        plan_none = {"goal": "Устройство", "mode": "personal", "rules": None}
+        base_unit = {**base, "description": "Цена за штуку"}
+        target_none = {**base_unit, "analysis": assess(base_unit, plan_none)}
+        res_none = quote(target_none, peers, plan_none)
+        self.assertIsNone(res_none["median"])
+        self.assertIn("(по умолчанию): model", res_none["reason"])
+
+        plan_model = {
+            "goal": "Устройство",
+            "mode": "personal",
+            "rules": {"compare_keys": ["model"], "unit_default": "piece"},
+        }
+        target_model = {**base, "analysis": assess(base, plan_model)}
+        res_model = quote(target_model, peers, plan_model)
+        self.assertIsNone(res_model["median"])
+        self.assertIn("compare_keys: model", res_model["reason"])
+        self.assertNotIn("(по умолчанию)", res_model["reason"])
+
+    def test_normalize_typographic_quotes_and_extract(self):
+        from taberna.market import evidence
+
+        self.assertEqual(
+            evidence.normalize('27″ 27\u201d 27\u201c 27"'),
+            '27" 27" 27" 27"',
+        )
+        plan = {
+            "goal": "Товар",
+            "mode": "personal",
+            "rules": {
+                "unit_default": "piece",
+                "extract": [{"key": "size", "pattern": r'\b(27)"'}],
+            },
+        }
+        for title in ("Товар 27″", "Товар 27\u201d", "Товар 27\u201c"):
+            with self.subTest(title=title):
+                res = assess({"title": title, "description": ""}, plan)
+                self.assertEqual(res["facts"].get("size"), "27")

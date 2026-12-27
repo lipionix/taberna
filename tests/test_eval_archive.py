@@ -650,3 +650,99 @@ class TestEvalArchive(unittest.TestCase):
             )
             records = eval_archive._read_trace_records(bad)
             self.assertEqual(len(records), 1)
+
+    def test_mcp_tap_ignores_request_budget_as_upstream_error(self) -> None:
+        from scripts import mcp_tap
+
+        self.assertFalse(
+            mcp_tap._detect_upstream_error(
+                {"structuredContent": {"run": {"error": "request budget"}}},
+                False,
+                None,
+            )
+        )
+        self.assertFalse(
+            mcp_tap._detect_upstream_error(
+                {"structuredContent": {"error": "request budget"}},
+                False,
+                None,
+            )
+        )
+        self.assertTrue(
+            mcp_tap._detect_upstream_error(
+                {"structuredContent": {"run": {"error": "HTTP 429"}}},
+                False,
+                None,
+            )
+        )
+        self.assertTrue(
+            mcp_tap._detect_upstream_error(
+                {
+                    "structuredContent": {
+                        "run": {"error": "Invalid OLX response: bad payload"}
+                    }
+                },
+                False,
+                None,
+            )
+        )
+        self.assertTrue(
+            mcp_tap._detect_upstream_error(
+                {"structuredContent": {"error": "HTTP 429 rate limit"}},
+                False,
+                None,
+            )
+        )
+
+    def test_client_save_images_uses_loaded_indices_and_no_overwrite(self) -> None:
+        import base64
+
+        from mcp.types import CallToolResult, ImageContent, TextContent
+
+        from scripts import client
+
+        png = base64.b64encode(b"fake-img").decode("ascii")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            res1 = CallToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text=json.dumps({"loaded": [{"index": 0}, {"index": 1}]}),
+                    ),
+                    ImageContent(type="image", data=png, mime_type="image/jpeg"),
+                    ImageContent(type="image", data=png, mime_type="image/jpeg"),
+                ]
+            )
+            res2 = CallToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text=json.dumps({"loaded": [{"index": 2}, {"index": 3}]}),
+                    ),
+                    ImageContent(type="image", data=png, mime_type="image/jpeg"),
+                    ImageContent(type="image", data=png, mime_type="image/jpeg"),
+                ]
+            )
+            client.format_result(res1, save_images=out_dir, prefix="p1_o10")
+            client.format_result(res2, save_images=out_dir, prefix="p1_o10")
+            client.format_result(res1, save_images=out_dir, prefix="p1_o20")
+            expected = {
+                "p1_o10_idx0.jpeg",
+                "p1_o10_idx1.jpeg",
+                "p1_o10_idx2.jpeg",
+                "p1_o10_idx3.jpeg",
+                "p1_o20_idx0.jpeg",
+                "p1_o20_idx1.jpeg",
+            }
+            self.assertTrue(expected.issubset({p.name for p in out_dir.iterdir()}))
+
+            # Non-offer_photos avoids silently overwriting existing files.
+            generic = CallToolResult(
+                content=[ImageContent(type="image", data=png, mime_type="image/jpeg")]
+            )
+            client.format_result(generic, save_images=out_dir, prefix="0_other")
+            client.format_result(generic, save_images=out_dir, prefix="0_other")
+            names = {p.name for p in out_dir.iterdir()}
+            self.assertIn("0_other_idx0.jpeg", names)
+            self.assertIn("0_other_idx0_1.jpeg", names)

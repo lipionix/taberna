@@ -28,9 +28,12 @@ def _fold_mixed(match: re.Match[str]) -> str:
     return token.translate(_LOOKALIKES)
 
 
+_QUOTES = str.maketrans({"\u2033": '"', "\u201c": '"', "\u201d": '"'})
+
+
 def normalize(value: str) -> str:
     text = (
-        unicodedata.normalize("NFKC", str(value))
+        unicodedata.normalize("NFKC", str(value).translate(_QUOTES))
         .casefold()
         .replace("\u0307", "")
         .replace("ё", "е")

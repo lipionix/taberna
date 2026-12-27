@@ -277,7 +277,7 @@ Local write. Toggle monitoring; req: plan_id, action (start/pause/resume/delete)
 | `exclude_params` | `object` | нет | — | Map of param key to regexes; matching params exclude the listing. |
 | `require_working` | `boolean` | нет | `false` | Require explicit working-condition wording before matching. |
 | `extract` | array[`ExtractRule`] | нет | — | Declarative regex rules to extract normalized facts. |
-| `compare_keys` | array[`string`] | нет | — | Fact keys used (alongside unit) to group comparable price peers. |
+| `compare_keys` | array[`string`] | нет | — | Fact keys used alongside unit to group comparable price peers. When rules is omitted (null), Taberna defaults to ['model']; inside rules, [] compares broadly by unit without auto-extracting model (pass ['model'] to opt in). |
 | `compare_same_category` | `boolean` | нет | `false` | If true, price comparison peers must share the same OLX category_id. |
 | `unit_default` | `unknown` \| `piece` \| `kit` \| `pair` \| `body` | нет | `"unknown"` | Default selling unit when listing text does not specify one. |
 | `require_unit` | `piece` \| `kit` \| `pair` \| `body` \| `null` | нет | `null` | Exclude or hold listings whose detected unit differs. |

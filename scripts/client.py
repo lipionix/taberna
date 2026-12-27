@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from mcp import Client, StdioServerParameters
 from mcp.types import CallToolResult, ImageContent, TextContent
@@ -54,6 +55,19 @@ def format_result(
     if not result.content:
         raise ValueError("Expected an MCP response with content")
     parts: list[str] = []
+    loaded_indices: list[Any] = []
+    for block in result.content:
+        if isinstance(block, TextContent):
+            try:
+                payload = json.loads(block.text)
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("loaded"), list):
+                loaded_indices = [
+                    item.get("index")
+                    for item in payload["loaded"]
+                    if isinstance(item, dict)
+                ]
     img_idx = 0
     for block in result.content:
         if isinstance(block, TextContent):
@@ -66,7 +80,22 @@ def format_result(
             if save_images is not None and isinstance(block.data, str):
                 save_images.mkdir(parents=True, exist_ok=True)
                 ext = mime.split("/")[-1].split(";")[0] if "/" in mime else "bin"
-                out_path = save_images / f"{prefix}_{img_idx}.{ext}"
+                is_offer_photos = bool(loaded_indices)
+                idx_label = (
+                    loaded_indices[img_idx]
+                    if img_idx < len(loaded_indices)
+                    and loaded_indices[img_idx] is not None
+                    else img_idx
+                )
+                out_path = save_images / f"{prefix}_idx{idx_label}.{ext}"
+                if not is_offer_photos and out_path.exists():
+                    suffix = 1
+                    while (
+                        candidate := save_images
+                        / f"{prefix}_idx{idx_label}_{suffix}.{ext}"
+                    ).exists():
+                        suffix += 1
+                    out_path = candidate
                 out_path.write_bytes(base64.b64decode(block.data))
                 parts.append(f"[image saved: {out_path} ({mime}, {size} b64 chars)]")
                 img_idx += 1
@@ -126,11 +155,20 @@ async def main() -> None:
         for call_idx, line in enumerate(args.calls):
             name, tool_args = json.loads(line)
             result = await client.call_tool(name, tool_args)
+            if (
+                name == "offer_photos"
+                and isinstance(tool_args, dict)
+                and "plan_id" in tool_args
+                and "offer_id" in tool_args
+            ):
+                prefix = f"p{tool_args['plan_id']}_o{tool_args['offer_id']}"
+            else:
+                prefix = f"{call_idx}_{name}"
             print(
                 format_result(
                     result,
                     save_images=args.save_images,
-                    prefix=f"{call_idx}_{name}",
+                    prefix=prefix,
                 ),
                 flush=True,
             )

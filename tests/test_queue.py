@@ -532,3 +532,148 @@ class ReviewQueue(Case):
         for prefix in ("Ремонт", "Жөндеу", "Repair", "Parts"):
             with self.subTest(prefix=prefix):
                 self.assertEqual(score(f"{prefix} Item good condition"), neutral - 5)
+
+    def test_fts_normalization_seller_type_plan_counts_and_cursor_diff(self):
+        import time
+
+        from taberna import db, ingest
+        from taberna.market.queue import brief
+        from taberna.providers import OLX_KZ
+
+        now = int(time.time())
+
+        plan = api.plan(
+            api.Config(
+                goal="Устройство",
+                mode="personal",
+                queries=["устройство"],
+                ranked=[],
+                categories=[1],
+                rules={"unit_default": "piece", "compare_keys": []},
+            )
+        )
+        pid = plan["id"]
+        with db.connect() as conn:
+            for idx, (title, price, seller, business, status) in enumerate(
+                [
+                    ("Устройство чёрный редкий", 40000, 777, True, "active"),
+                    ("Устройство Bоsch белый", 80000, 777, True, "active"),
+                    ("Устройство серый", 85000, 777, True, "active"),
+                    ("Устройство архив", 90000, 777, True, "removed"),
+                    ("Устройство частник", 95000, 888, False, "active"),
+                    ("Устройство без типа", 100000, 999, None, "active"),
+                    ("Устройство независимое", 105000, 1000, False, "active"),
+                ],
+                start=1,
+            ):
+                raw = {
+                    "id": idx,
+                    "title": title,
+                    "description": "",
+                    "status": status,
+                    "url": f"https://olx.kz/{idx}",
+                    "category": {"id": 1},
+                    "location": {"city": {"id": 1, "name": "Алматы"}},
+                    "user": {"id": seller},
+                    "business": business,
+                    "params": [
+                        {
+                            "key": "price",
+                            "value": {
+                                "value": price,
+                                "currency": "KZT",
+                                "label": f"{price} тг",
+                            },
+                        }
+                    ],
+                }
+                ingest.save(
+                    conn,
+                    pid,
+                    OLX_KZ.normalize_listing(raw),
+                    1,
+                    "q=устройство",
+                    now + idx,
+                )
+            conn.execute(
+                "insert or ignore into items(plan,id,scope,first_seen,last_seen,missing) "
+                "select ?, id, ?, ?, ?, null from offers",
+                (pid, plan["revision"], now, now),
+            )
+            conn.commit()
+
+        # Broad compare_keys: [] populates group="match" even without model.
+        matched = api.results(pid, group="match")
+        self.assertGreaterEqual(matched["total"], 3)
+
+        # FTS normalizes yo -> e and mixed Cyrillic/Latin lookalikes.
+        by_yo = api.results(pid, text="чёрный", max_price=45000)
+        self.assertEqual(by_yo["total"], 1)
+        only = by_yo["items"][0]
+        self.assertEqual(only["id"], 1)
+        # Plan-level active seller count ignores removed listing #4.
+        self.assertEqual(only["same_seller_count"], 3)
+        self.assertNotIn("same_seller_as", only)
+        self.assertEqual(only["seller_type"], "business")
+
+        by_mixed = api.results(pid, text="Bosch")
+        self.assertEqual([x["id"] for x in by_mixed["items"]], [2])
+
+        # offers() includes seller_id, seller_type, and same_seller_count (>1).
+        batch = api.offers(pid, [1, 5, 6])
+        by_id = {x["id"]: x for x in batch["offers"]}
+        self.assertEqual(by_id[1]["seller_id"], 777)
+        self.assertEqual(by_id[1]["seller_type"], "business")
+        self.assertEqual(by_id[1]["same_seller_count"], 3)
+        self.assertEqual(by_id[5]["seller_type"], "private")
+        self.assertNotIn("same_seller_count", by_id[5])
+        self.assertIsNone(by_id[6]["seller_type"])
+
+        # brief() includes seller_type only when non-empty.
+        b_full = brief(
+            {
+                "id": 1,
+                "version": 1,
+                "title": "T",
+                "city": "Almaty",
+                "price": 100,
+                "currency": "KZT",
+                "group": "check",
+                "priority": "relevance",
+                "reason": "r",
+                "seller_type": "private",
+                "same_seller_count": 3,
+                "comparison": {"discount_pct": None, "warnings": []},
+                "pending_detail": False,
+                "review_state": "unreviewed",
+            }
+        )
+        self.assertEqual(b_full["seller_type"], "private")
+        b_none = brief(
+            {
+                "id": 2,
+                "version": 1,
+                "title": "T",
+                "city": "Almaty",
+                "price": 100,
+                "currency": "KZT",
+                "group": "check",
+                "priority": "relevance",
+                "reason": "r",
+                "seller_type": None,
+                "comparison": {"discount_pct": None, "warnings": []},
+                "pending_detail": False,
+                "review_state": "unreviewed",
+            }
+        )
+        self.assertNotIn("seller_type", b_none)
+
+        # Cursor filter mismatch names the diverging field(s).
+        page1 = api.results(
+            pid, group="match", min_price=1000, sort="price_desc", limit=1
+        )
+        self.assertIsNotNone(page1["cursor"])
+        with self.assertRaises(ValueError) as ctx:
+            api.results(pid, group="match", min_price=1000, cursor=page1["cursor"])
+        self.assertIn("Cursor filters", str(ctx.exception))
+        self.assertIn("(sort)", str(ctx.exception))
