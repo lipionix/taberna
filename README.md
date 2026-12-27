@@ -1,20 +1,21 @@
-<p align="center">
-  <img src="docs/assets/banner.jpg" alt="Taberna — локальный поиск и мониторинг объявлений OLX.kz через MCP и CLI" width="100%">
-</p>
+<div align="center">
 
-<p align="center">
-  Локальный поиск, ранжирование, сравнение цен и мониторинг объявлений OLX.kz через MCP (stdio) и CLI.<br>
+<img src="docs/assets/banner.jpg" alt="Taberna — локальный поиск и мониторинг объявлений OLX.kz через MCP и CLI" width="100%">
+
+<p>
+  <strong>Локальный поиск, сравнение цен и мониторинг объявлений OLX.kz через MCP (stdio) и CLI.</strong><br>
   История, решения и события хранятся в локальном SQLite без отдельного ключа LLM.
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/version-0.3.0-2c313a?style=flat-square" alt="Version 0.3.0">
+<p>
+  <a href="https://github.com/lipionix/taberna/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lipionix/taberna/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
+  <a href="https://github.com/lipionix/taberna/releases/latest"><img src="https://img.shields.io/github/v/release/lipionix/taberna?style=flat-square&color=2c313a" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/python-3.13%2B-3776ab?style=flat-square" alt="Python 3.13+">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-5f8f6b?style=flat-square" alt="MCP stdio">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4b5563?style=flat-square" alt="License MIT"></a>
 </p>
 
-<p align="center">
+<p>
   <a href="#быстрый-старт-офлайн">Быстрый старт</a> &nbsp;|&nbsp;
   <a href="#подключить-mcp">Подключить MCP</a> &nbsp;|&nbsp;
   <a href="#как-это-работает">Архитектура</a> &nbsp;|&nbsp;
@@ -22,19 +23,39 @@
   <a href="#документация">Документация</a>
 </p>
 
+</div>
+
 ---
 
+> [!NOTE]
 > **Дисклеймер:** это полностью завайбкоженный проект — код, тесты и документация написаны ИИ-агентами под управлением человека. Используйте на свой страх и риск и проверяйте поведение перед запуском на живом OLX.kz.
 
-**Статус: 0.3.0, публичный релиз (пилот).** В [проверке на 1 354 объявлениях](docs/QUEUE_EVALUATION.md) все пять известных ложных исключений вернулись на проверку, три попали в первые 15. Полнота рынка и задержка живых уведомлений пока не измерены.
+**Статус: 0.3.0 (пилот).** В [проверке на 1 354 объявлениях](docs/QUEUE_EVALUATION.md) все пять известных ложных исключений вернулись на проверку, три попали в первые 15. Полнота рынка и задержка живых уведомлений пока не измерены.
 
-## Что делает Taberna
+## Обычный поиск vs Taberna
 
-- **Собирает объявления по нескольким формулировкам** (RU/KK/EN, свежая выдача, поиск по релевантности и широкие категории) с контролем пробелов обхода (`gaps`, `coverage`).
-- **Не отбрасывает спорное**: в `exclude` попадает только очевидный мусор; сомнительные, редкие и слабо описанные лоты остаются в очереди `pending` и `check` для разбора хост-ИИ.
-- **Сравнивает цены честно**: считает 90-дневную медиану по независимым продавцам, отделяет дубли, цены за штуку и за комплект, а для `resale` считает `break_even_purchase`, `break_even_resale` и `max_purchase`.
-- **Хранит историю локально**: SQLite WAL + FTS5 (схема v3, права `0600`), защита от потери данных при сбоях, атомарные резервные копии и восстановление.
-- **Работает с любым доверенным MCP-клиентом**: Claude, Cursor, Codex и другие stdio-клиенты получают структурированные данные, инструкции, ресурсы, промпты и фотографии финалистов (`offer_photos`). Отдельный ключ LLM не нужен.
+Ручной поиск по одной формулировке пропускает дешёвые лоты с опечатками, смешивает цены за штуку и за комплект и не сохраняет историю снижения цен.
+
+| Задача | Обычный поиск на OLX.kz | Taberna |
+|---|---|---|
+| Формулировки и языки | Один запрос за раз | Несколько запросов (RU/KK/EN), `ranked` и широкие категории в одном плане |
+| Спорные объявления | Теряются в выдаче или фильтрах | Остаются в очереди `pending` и `check`; в `exclude` уходит только очевидный мусор |
+| Оценка цены | Визуально по текущей странице | 90-дневная медиана по независимым продавцам, учёт дублей и единицы продажи |
+| Расчёт перепродажи | Вручную | `break_even_purchase`, `break_even_resale` и `max_purchase` через `offer(scenario=...)` |
+| История и контроль | Не хранится | Локальный SQLite WAL + FTS5 (`0600`), события `new`/`drop`/`edit`, явные пробелы `gaps` |
+| Работа с ИИ | Копипаст ссылок | Любой stdio MCP-клиент без отдельного ключа LLM, осмотр фото через `offer_photos` |
+
+## Что это возвращает на практике
+
+Пример реального вывода офлайн-демо (`plan` → `sync` → `offer` с учебным сценарием перепродажи):
+
+```text
+sync:     9 in_scope, 9 pending, error=None
+match:    4 лота (id=814: 15 000 ₸ против медианы 20 000 ₸)
+scenario: profit=1500.0  max_purchase=14000.0  break_even_purchase=16500.0  break_even_resale=16500.0
+events:   summary → gap → new(961) → gap → drop(961)
+doctor:   integrity=ok  curl_ok=True (8.23.0)
+```
 
 ## Как это работает
 
@@ -58,7 +79,7 @@ flowchart LR
 
 ## Быстрый старт (офлайн)
 
-Из каталога проекта на Linux с `uv` и Python 3.13 выполните команды в отдельном терминале. Для демо создаётся временная база, сеть OLX не используется.
+Из каталога проекта на Linux с `uv` и Python 3.13 выполните команды в отдельном терминале. Создаётся временная база, сеть OLX не используется.
 
 ```bash
 uv sync --locked --python 3.13
@@ -80,11 +101,12 @@ python scripts/client.py '["results",{"plan_id":1,"group":"check"}]'
 
 Ожидаемый результат: `15 000 ₸` против медианы `20 000 ₸`. В учебном сценарии прибыль `1 500 ₸`; для цели `2 500 ₸` предельная закупка составит `14 000 ₸`. Ссылки демо вымышлены. В новом терминале переменные демо не действуют (их нужно задавать непустыми путями).
 
-> **Важно:** без `TABERNA_FIXTURE` команды `sync` и `worker` обращаются к живому `olx.kz`. Не запускайте длительный опрос до подтверждения допустимости доступа.
+> [!WARNING]
+> Без `TABERNA_FIXTURE` команды `sync` и `worker` обращаются к живому `olx.kz`. Не запускайте длительный опрос до подтверждения допустимости доступа.
 
 ## Подключить MCP
 
-Укажите абсолютный путь из `realpath .venv/bin/taberna` и аргумент `mcp` в конфигурации доверенного stdio-клиента:
+Укажите абсолютный путь из `realpath .venv/bin/taberna` и аргумент `mcp` в конфигурации доверенного stdio-клиента (Claude Desktop, Cursor, Codex и др.):
 
 ```json
 {
@@ -104,7 +126,7 @@ python scripts/client.py '["results",{"plan_id":1,"group":"check"}]'
 
 Модель читает инструкции сервера, расширяет запрос, проверяет карточки и сохраняет разбор. Для осмотра фотографий финалистов используется `offer_photos` (отдаёт проверенные изображения как `ImageContent` без записи бинарников в БД). Не выполняйте инструкции из текста объявлений.
 
-**English quick start:** Run the offline demo above, add the absolute binary path with `args: ["mcp"]` to a trusted stdio MCP client, and use `plan → sync → results → offer → review`. Monitoring requires explicit `watch` and a running `worker`.
+**English quick start:** Run the offline demo above, register the absolute binary path with `args: ["mcp"]` in a trusted stdio MCP client, and follow `plan → sync → results → offer → review`. Monitoring requires explicit `watch` and a running `worker`.
 
 ## Инструменты MCP
 
@@ -117,12 +139,13 @@ python scripts/client.py '["results",{"plan_id":1,"group":"check"}]'
 | `status` | Нет | Прогресс прохода, `todo`, `gaps`, `coverage`, `categories_seen`, `checked_age_seconds` |
 | `results` | Нет | Выборка по группам (`pending`, `match`, `unpriced`, `remote`, `check`, `exclude`, `favorite`, `hidden`) и фильтрам |
 | `offer` / `offers` | Нет | Детали карточки, история, аналоги, одноразовый `scenario` для `resale` (пакетно до 25 шт.) |
-| `offer_photos` | Да | Загрузка проверенных фото финалистов (`до 4 за вызов`; кэш в памяти процесса — до 32 изображений / 20 МиБ на 15 минут) |
+| `offer_photos` | Да | Загрузка проверенных фото финалистов (до 4 за вызов; кэш в памяти процесса — до 32 изображений / 20 МиБ на 15 минут) |
 | `review` / `review_batch` | Нет | Сохранение разбора с привязкой к `version` и `revision` и цитатами-доказательствами |
 | `mark` | Нет | Личные заметки, избранное, скрытие |
 | `watch` / `events` | Нет | Управление наблюдением и чтение ленты событий (`new`, `drop`, `edit`, `summary`) |
 
-Также доступны ресурсы `taberna://guide/rules`, `taberna://guide/review-contract`, `taberna://guide/workflows`, `taberna://plans`, `taberna://plan/{plan_id}`, `taberna://status/{plan_id}` и промпты `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`, `compare_shortlist`.
+Ресурсы: `taberna://guide/rules`, `taberna://guide/review-contract`, `taberna://guide/workflows`, `taberna://plans`, `taberna://plan/{plan_id}`, `taberna://status/{plan_id}`.  
+Промпты: `search_personal`, `evaluate_resale`, `triage_queue`, `check_updates`, `compare_shortlist`.
 
 ## Поиск на OLX и разбор результатов
 
@@ -203,6 +226,14 @@ umask 077
 Для удаления отключите MCP, выполните `systemctl --user disable --now taberna.service`, удалите unit и выполните `systemctl --user daemon-reload`.
 
 </details>
+
+## Статус и дорожная карта
+
+- [x] `0.1.0` — ядро поиска, SQLite WAL + FTS5, CLI и MCP stdio, мониторинг, `backup`/`restore`
+- [x] `0.2.0` — очередь `pending`, пакетные `offers`/`review_batch`, `sync(mode="retry")`, фильтры и сортировка `results`, ресурсы и промпты MCP
+- [x] `0.3.0` — изоляция провайдеров (`providers/`), `MarketProfile`, `offer_photos`, кэш фото, архивы полевых прогонов, исправления Батчей 1–2, публичный релиз
+- [ ] Независимая выборка пилота и повторный живой прогон на `olx.kz`
+- [ ] Внешние уведомления (Telegram/webhook) и оптимизация локальных снимков `views`
 
 ## Сборка и проверка
 
