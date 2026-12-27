@@ -3,10 +3,11 @@
 Все заметные изменения в Taberna фиксируются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
 
 ### Добавлено
 
+- Оформлен публичный релиз `0.3.0`: обновлён `README.md` (баннер `docs/assets/banner.jpg`, Mermaid-схема архитектуры, дисклеймер, таблицы инструментов и групп `results`), добавлены `[project.urls]` в `pyproject.toml`, `docs/assets/*` включены в `sdist`, удалены неиспользуемые `TypedDict` (`RunState`, `Analysis`) в `src/taberna/types.py`, заменены локальные `file://`-ссылки в `docs/archive/LIVE_AUDIT.md`.
 - Локальные инструменты трассировки и архивирования полевых симуляций MCP (`scripts/mcp_tap.py`, `scripts/eval_archive.py` с подкомандами `pack`, `list`, `show`, `compare`, `unpack`): санитизация base64-изображений, раздельные корзины ошибок (`protocol`/`tool`/`upstream`), безопасный WAL-снимок `data.sqlite` в `db.sqlite.gz`, хранение строго в `.private/evals/`; опциональная связка `--trace` / `MCP_TAP_TRACE` и поддержка многоблочных ответов с изображениями в `scripts/client.py`; обновлены плейбук `field-eval` и `AGENTS.md` (без изменений `src/taberna/` и MCP-контракта).
 - Сводка `plans` по текущей редакции, возраст проверки в `plans`, `status` и `results`, промпт `compare_shortlist` для сравнения 2–5 объявлений.
 - Фильтр `results(include_unpriced=true)` сохраняет лоты без цены при заданном бюджете. По умолчанию число пропущенных видно в `unpriced_excluded`. Карточки показывают критерии сравнения и причины отсутствия оценки. Курсоры прежнего формата требуют обновить выдачу.

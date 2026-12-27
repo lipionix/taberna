@@ -133,11 +133,11 @@ In scripts/service.sh line 6:
 [[ "$binary" != *['%"$\\']* && "$binary" != *$'\n'* ]] || exit 2
                        ^-- SC1003 (info): Want to escape a single quote?
 ```
-**Что сделать:** переписать проверку запрещённых символов в [service.sh](file:///home/alexander/Work/taberna/scripts/service.sh#L6) так, чтобы `shellcheck` проходил с кодом 0 (например, через `case` или переменную с паттерном).
+**Что сделать:** переписать проверку запрещённых символов в [service.sh](../../scripts/service.sh#L6) так, чтобы `shellcheck` проходил с кодом 0 (например, через `case` или переменную с паттерном).
 
 #### 8. Неочевидные сообщения об ошибках в `api.watch` и `ops._restore`
 - `api.watch(pid, "start")` после `"pause"` падает с `ValueError("Invalid transition")` (ожидается `"resume"`). Полезно включить допустимые переходы в текст ошибки.
-- `ops._restore(path)` в [ops.py](file:///home/alexander/Work/taberna/src/taberna/ops.py#L183) при физически повреждённом `data.sqlite` намеренно не перезаписывает файл (инвариант безопасности), но возвращает сырое `sqlite3.DatabaseError: file is not a database`. Полезно обернуть в понятное сообщение: «Текущая база повреждена и не перезаписана автоматически; сохраните/переместите её перед `restore`.»
+- `ops._restore(path)` в [ops.py](../../src/taberna/ops.py#L183) при физически повреждённом `data.sqlite` намеренно не перезаписывает файл (инвариант безопасности), но возвращает сырое `sqlite3.DatabaseError: file is not a database`. Полезно обернуть в понятное сообщение: «Текущая база повреждена и не перезаписана автоматически; сохраните/переместите её перед `restore`.»
 
 ---
 

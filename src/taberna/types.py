@@ -28,34 +28,7 @@ class SegmentState(TypedDict, total=False):
     offset: int | None
 
 
-class RunState(TypedDict, total=False):
-    id: int
-    plan: int
-    revision: int
-    started: float
-    ended: float | None
-    mode: str
-    requests: int
-    todo: list[dict[str, Any]]
-    segments: dict[str, SegmentState]
-    error: str | None
-    unfinished_full: int | None
-    unique: int
-    gaps: list[str]
-    coverage: dict[str, Any]
-
-
 class AccessState(TypedDict, total=False):
     last: float
     retry: float
     blocked: float
-
-
-class Analysis(TypedDict, total=False):
-    decision: Literal["match", "exclude", "check"]
-    reason: str
-    facts: dict[str, Any]
-    evidence: dict[str, Any]
-    question: str
-    unit: str
-    conflict: bool

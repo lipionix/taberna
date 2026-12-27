@@ -1,6 +1,6 @@
 [project]
 name = "taberna"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local OLX.kz search, ranked review queues, price comparisons and monitoring via MCP and CLI"
 readme = "README.md"
 license = "MIT"
@@ -26,6 +26,12 @@ dependencies = [
 [project.scripts]
 taberna = "taberna.app:main"
 
+[project.urls]
+Homepage = "https://github.com/lipionix/taberna"
+Repository = "https://github.com/lipionix/taberna"
+Issues = "https://github.com/lipionix/taberna/issues"
+Changelog = "https://github.com/lipionix/taberna/blob/main/CHANGELOG.md"
+
 [dependency-groups]
 dev = [
     "coverage>=7.18.0",
@@ -48,6 +54,7 @@ source-include = [
     "Makefile",
     "PROJECT_STATE.md",
     "docs/*.md",
+    "docs/assets/*",
     "scripts/*.py",
     "scripts/*.sh",
     "tests/*.py",
