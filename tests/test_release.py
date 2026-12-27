@@ -420,7 +420,12 @@ class Release(Case):
         api.sync(1)
         cfg.interval = 360
         api.plan(cfg, 1)
-        self.assertIsNone(api.status(1)["run"])
+        preserved = api.status(1)
+        self.assertIsNotNone(preserved["run"])
+        assert preserved["run"] is not None
+        self.assertEqual(preserved["run"]["revision"], 2)
+        self.assertIsNotNone(preserved["plan"]["checked"])
+        self.assertEqual(preserved["plan"]["baseline"], 0)
 
         def split_page(_db, params, detail, **_kwargs):
             if detail:

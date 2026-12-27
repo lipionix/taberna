@@ -97,7 +97,7 @@ def pool(
             "current" if row["result"] else "stale" if row["reviewed"] else "unreviewed"
         )
         a.setdefault("photo_checked", False)
-        if x["review_state"] == "stale":
+        if x["review_state"] == "stale" and a["decision"] != "exclude":
             a.update(
                 decision="check",
                 reason="Разбор устарел после изменения карточки или условий поиска",
@@ -171,6 +171,20 @@ def _comparable_key(
     )
 
 
+def _location_names(item: Mapping[str, Any]) -> dict[str, str]:
+    loc = item.get("location")
+    if not isinstance(loc, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in ("region", "district"):
+        entry = loc.get(key)
+        if isinstance(entry, dict):
+            name = entry.get("name")
+            if isinstance(name, str) and name.strip():
+                out[key] = name.strip()
+    return out
+
+
 def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
     fields = (
         "id",
@@ -193,6 +207,7 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
     }
     return {
         **{k: item[k] for k in fields},
+        **_location_names(item),
         "category_id": offer_category_id(item),
         "group": label,
         "decision": analysis["decision"],
@@ -306,6 +321,23 @@ def _annotate_sellers(
                 card["same_seller_count"] = plan_seller_counts[sid]
 
 
+def _unpriced_visible(
+    item: dict, group: str, *, profile: MarketProfile = OLX_KZ_PROFILE
+) -> bool:
+    if not _visible(item, group):
+        return False
+    decision = item["analysis"]["decision"]
+    if group in ("match", "remote"):
+        return False
+    if group == "unpriced":
+        return decision == "match" and market.is_home_city_offer(item, profile)
+    if group == "check":
+        return decision == "check" or (
+            decision == "match" and not market.is_home_city_offer(item, profile)
+        )
+    return True
+
+
 def _cards(
     rows: list[dict],
     config: dict,
@@ -344,20 +376,20 @@ def _cards(
     for item in rows:
         if allowed is not None and item["id"] not in allowed:
             continue
-        price = item["price"]
+        eff_price = market.sortable_price(item, profile=profile)
         cat_id = offer_category_id(item)
         if category_id is not None and cat_id != category_id:
             continue
         if exclude_arranged and profile.is_negotiable(item.get("price_type")):
             continue
-        if price is None:
+        if eff_price is None:
             if not include_unpriced and (
                 min_price is not None or max_price is not None
             ):
-                unpriced_excluded += _visible(item, group)
+                unpriced_excluded += _unpriced_visible(item, group, profile=profile)
                 continue
-        elif (min_price is not None and price < min_price) or (
-            max_price is not None and price > max_price
+        elif (min_price is not None and eff_price < min_price) or (
+            max_price is not None and eff_price > max_price
         ):
             continue
         analysis = item["analysis"]
@@ -560,7 +592,8 @@ def offer_detail(
     *,
     profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> OfferOut:
-    db.execute("begin")
+    if not db.in_transaction:
+        db.execute("begin")
     plan = plan_row(db, plan_id)
     config = plan["config"]
     if scenario is not None:
@@ -692,7 +725,8 @@ def offers_batch(
     unique_ids = list(dict.fromkeys(offer_ids))
     found: list[dict[str, Any]] = []
     missing: list[int] = []
-    db.execute("begin")
+    if not db.in_transaction:
+        db.execute("begin")
     plan = plan_row(db, plan_id)
     config = plan["config"]
     scope_items = list(pool(db, plan, profile=profile))
@@ -724,6 +758,7 @@ def offers_batch(
             "currency": x["currency"],
             "price_type": x.get("price_type"),
             "city": x["city"],
+            **_location_names(x),
             "url": x["url"],
             "category_id": offer_category_id(x),
             "seller_id": x.get("seller_id"),
@@ -823,6 +858,7 @@ def results_page(
         token = secrets.token_hex(12)
         start = 0
         page_size = limit or (BATCH if group == "pending" else 10)
+        started_tx = not db.in_transaction
         data = snapshot(
             db,
             plan_id,
@@ -840,12 +876,17 @@ def results_page(
         )
         data["page_size"] = page_size
         data["filters"] = request_filters
+        if started_tx:
+            db.commit()
+            db.execute("begin immediate")
         db.execute("delete from views where expires<?", (now,))
         if data["total"] > page_size:
             db.execute(
                 "insert into views values(?,?,?,?)",
                 (token, plan_id, now + VIEW_TTL_SECONDS, dump(data)),
             )
+        if started_tx:
+            db.commit()
         data.pop("filters", None)
     data["checked_age_seconds"] = crawl.checked_age_seconds(data["checked"], now)
     items = data["items"][start : start + page_size]

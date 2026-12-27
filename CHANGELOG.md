@@ -28,6 +28,15 @@
 
 ### Исправлено
 
+- Батч 2 и исправления по итогам полевых симуляций (без смены входного контракта `TOOLS` и схемы БД v3):
+  - **`catalog.py`, `ingest.py`**: `stale`-ревью и `reviewed`-уведомления больше не перебивают жёсткий `exclude`; в `ingest._notify()` проверка `reviewed` учитывает `reviews.revision = plans.revision`.
+  - **`crawl.py`**: `_queue_missing_details` пропускает все статусы из `market.UNAVAILABLE` (`removed`, `inactive`, `unavailable`, `deleted`, `disabled`, `expired`), не тратя бюджет на повторные `detail`-запросы.
+  - **`catalog.py`**: фильтры `min_price`/`max_price` используют `market.sortable_price()` (защита от чужих валют, заглушек `1 ₸ arranged` и `exchange` с `price=0`); уточнён подсчёт `unpriced_excluded` для `check`/`match`/`remote`/`unpriced`.
+  - **`api.py`**: `plan(replace=...)` при неизменных `SCOPE_FIELDS` сохраняет `checked`, `full`, `baseline` и переносит `runs.revision`, сохраняя `coverage`/`gaps`/`unfinished_full` при переводе старых `reviews` в `stale`; `mark()` при отсутствии лота в плане возвращает понятную ошибку с `plan_id` и подсказкой других планов.
+  - **`catalog.py`**: устранён SQLite WAL `database is locked` при параллельных вызовах `results()` (разделение read-снапшота и `BEGIN IMMEDIATE` для записи `views`); в `offer_detail()` и `offers_batch()` добавлена защита `if not db.in_transaction: db.execute("begin")`; в `_card()`, `brief()` и `offers_batch()` добавлены гео-поля `region` и `district` (когда непустые) для различения тёзок населённых пунктов.
+  - **`ops.py`, `schemas.py`**: `doctor` возвращает `curl_version` и `curl_ok` (`>= 7.83`); `_compile_safe_regex` усилен сканером скобок/квантификаторов против произвольно вложенных квантификаторов и дублирующихся альтернаций.
+  - **`instructions.md`, `guides.py`, `docs/MCP_REFERENCE.md`**: добавлены ориентир быстрого первого `sync` (`~20–40` запросов), использование `categories_seen`, уточнения семантики `unpriced`/`match`/`evidence` и гео-полей `region`/`district`.
+
 - Цитаты о дефектах очищаются от HTML-тегов и не обрывают слова. Формулировки «продам [товар] на запчасти» в описании получают прямой сигнал для проверки; общие слова о повреждении дают только мягкий сигнал, с учётом отрицаний.
 
 - Перевод `condition="faulty"` только из `description` в `check` вместо жёсткого `exclude`:

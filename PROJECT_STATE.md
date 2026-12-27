@@ -11,7 +11,7 @@
 
 ## Эстафета
 
-- **Активный план**: [docs/plans/audit-0.3-roadmap.md](docs/plans/audit-0.3-roadmap.md) (фокус на интерактивный поиск и историю; Батч 1 выполнен, далее Батчи 2–3 без смены контракта MCP, Батчи 4–6 — контракт MCP и 0.3.0).
-- **Последний этап**: Батч 1 — разгрузка `market/` до чистого каскада (удалены `has_other_price`, авто-`model`, description-only NLP, мёртвые `signal`/`ambiguous`/`clip_quote`); `make check` прошёл (206 тестов, 322 подтеста, покрытие 97,4%, wheel smoke).
-- **Следующий шаг**: Батч 2 (`stale`/`reviewed` vs `exclude`, `_queue_missing_details`, ценовые фильтры `sortable_price`, сохранение `coverage` при `plan(replace)`, `mark`/`doctor`/`_compile_safe_regex`) и Батч 3, либо согласование пунктов Батча 4.
-- **Не проверены**: живой OLX после Батча 1, независимая выборка пилота, `make smoke-systemd`.
+- **Активный план**: [docs/plans/audit-0.3-roadmap.md](docs/plans/audit-0.3-roadmap.md) (фокус на интерактивный поиск и историю; Батчи 1–2 выполнены, далее Батч 3 без смены контракта MCP, Батчи 4–6 — контракт MCP и 0.3.0).
+- **Последний этап**: Батч 2 + исправления по итогам полевых симуляций (3D-принтер + металлоискатель на живом `olx.kz`): `stale`/`reviewed` vs `exclude`, `_queue_missing_details` по всем `UNAVAILABLE`, `sortable_price` в ценовых фильтрах и точный `unpriced_excluded`, сохранение `coverage`/`checked`/`full`/`baseline` при `plan(replace)` без смены `SCOPE_FIELDS`, фикс WAL `database is locked` в `results()`, гео-поля `region`/`district` в `results`/`offers`, `mark`/`doctor`/`_compile_safe_regex`, обновлённые `instructions.md`/`guides.py`.
+- **Следующий шаг**: Батч 3 (`scripts/eval_diff.py`, оптимизация `catalog.py`/`views`), либо согласование контрактных пунктов Батча 4.
+- **Не проверены**: повторный живой OLX после Батча 2, независимая выборка пилота, `make smoke-systemd`.

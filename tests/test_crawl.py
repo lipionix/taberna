@@ -438,3 +438,51 @@ class Collection(Case):
                 (run["requests"], run["unique"], run["todo"]), (expected, expected, [])
             )
             self.assertEqual(run["coverage"]["segment_states"], {"fresh only": 1})
+
+    def test_queue_missing_details_skips_all_unavailable_statuses(self):
+        p = api.plan(api.Config(goal="test", queries=["one"]))["id"]
+        removed = lot(10, 10000, "Удалённый")
+        removed["status"] = "removed"
+        inactive = lot(11, 10000, "Неактивный")
+        inactive["status"] = "inactive"
+        expired = lot(12, 10000, "Истёкший")
+        expired["status"] = "expired"
+        active = lot(13, 10000, "Активный")
+        self.feed({"one": {"0": {"data": [removed, inactive, expired, active]}}})
+        api.sync(p)
+        # On next full crawl none of 10..13 appear; only active (13) should be queued for detail
+        self.feed({"one": {"0": {"data": []}}, "detail": {"13": {"data": None}}})
+        run = api.sync(p, mode="full")["run"]
+        assert run is not None
+        self.assertIn("detail/13", run["segments"])
+        for oid in (10, 11, 12):
+            self.assertNotIn(f"detail/{oid}", run["segments"])
+
+    def test_notify_checks_revision_and_does_not_override_exclude(self):
+        cfg = api.Config(
+            goal="Товар",
+            queries=["one"],
+            rules=api.Rules(exclude_title=[r"мусор"]),
+        )
+        p = api.plan(cfg)["id"]
+        api.watch(p, "start")
+        self.feed({"one": {"0": {"data": [lot(20, 15000, "Товар 20")]}}})
+        api.sync(p)
+        api.review(
+            p,
+            20,
+            version=1,
+            revision=1,
+            decision="match",
+            reason="ok",
+            facts={},
+            evidence={"title": "Товар 20"},
+            unit="piece",
+        )
+        # Item title changes to match hard exclude; must stay excluded (no check/match event)
+        changed = lot(20, 15000, "Описание")
+        changed["title"] = "Товар 20 мусор"
+        self.feed({"one": {"0": {"data": [changed]}}})
+        api.sync(p, mode="fresh")
+        offer_events = [e for e in api.events(p)["events"] if e["id"] == 20]
+        self.assertEqual(offer_events, [])

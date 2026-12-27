@@ -67,24 +67,24 @@
 
 ## Батч 2 — Исправления сбора, выдачи, `plan(replace)` и администрирования (без смены контракта MCP)
 
-- [ ] **2.1. `stale` и `reviewed` не перетирают жёсткий `exclude`**
+- [x] **2.1. `stale` и `reviewed` не перетирают жёсткий `exclude`**
   - Файлы: `src/taberna/catalog.py` (строки 96–101), `src/taberna/ingest.py` (строки 122–141).
   - Правка: переводить в `check` только при `a["decision"] != "exclude"`. В `ingest.py` в SQL-подзапросе `reviewed` учитывать `reviews.revision = plans.revision`.
 
-- [ ] **2.2. `_queue_missing_details` пропускает все статусы из `UNAVAILABLE`**
+- [x] **2.2. `_queue_missing_details` пропускает все статусы из `UNAVAILABLE`**
   - Файл: `src/taberna/crawl.py` (`_queue_missing_details`, строки 464–485).
   - Правка: заменить `status is not 'unavailable'` на `coalesce(json_extract(body,'$.status'), '') not in ({placeholders})` со всеми статусами из `UNAVAILABLE`, чтобы `inactive`/`removed`/`expired` не тратили HTTP-бюджет на каждом `full`-проходе.
 
-- [ ] **2.3. Фильтры `min_price`/`max_price` через `sortable_price` и точный `unpriced_excluded`**
+- [x] **2.3. Фильтры `min_price`/`max_price` через `sortable_price` и точный `unpriced_excluded`**
   - Файл: `src/taberna/catalog.py` (`_visible` строки 244–257, `_cards` строки 370–386).
   - Правка: использовать `market.sortable_price(item, profile=profile)` для ценовых фильтров (защита от чужих валют вроде `500 USD` и заглушек `1 ₸ arranged`); уточнить `unpriced_excluded` для `group="check"`, не засчитывая `exclude` и домашние `match`.
 
-- [ ] **2.4. Сохранять `checked`, `full`, `baseline` и `coverage` при `plan(replace=...)` без смены `SCOPE_FIELDS`**
+- [x] **2.4. Сохранять `checked`, `full`, `baseline` и `coverage` при `plan(replace=...)` без смены `SCOPE_FIELDS`**
   - Файлы: `src/taberna/api.py` (строки 107–115), `src/taberna/crawl.py` (`_latest_run` строки 122–128), `src/taberna/catalog.py` (`pool` строки 108–112, `snapshot` строка 515).
   - Проблема: правка только `rules` или финансовых полей сохраняет `items`, но обнуляет `checked`/`full` и скрывает `coverage`/`gaps` последнего прохода.
   - Правка: при неизменных `SCOPE_FIELDS` сохранять `checked`, `full`, `baseline` и согласованно сохранять видимость последнего `full` + последующих `retry` (`unfinished_full` и `unresolved_details` в `pool()`). Инкремент `revision` оставить при смене `rules`/`criteria`, чтобы старые `reviews` становились `stale`.
 
-- [ ] **2.5. Безопасные транзакции, понятные ошибки `mark()`, `doctor` и `_compile_safe_regex`**
+- [x] **2.5. Безопасные транзакции, понятные ошибки `mark()`, `doctor` и `_compile_safe_regex`**
   - `src/taberna/catalog.py` (`offer_detail` строка 586, `offers_batch` строка 717): заменить безусловный `db.execute("begin")` на `if not db.in_transaction: db.execute("begin")`.
   - `src/taberna/api.py` (`mark`, строки 277–296): при отсутствии оффера в плане возвращать понятную ошибку с подсказкой `plan_id` (как в `offer_detail`).
   - `src/taberna/ops.py` (`doctor`, строки 214–228): добавить `curl_version` и проверку совместимости (`>= 7.83` для `%header{retry-after}`).

@@ -474,13 +474,16 @@ def _queue_missing_details(
         and r["mode"] == "full"
         and all(s["state"] in ("observed", "split") for s in r["segments"].values())
     ):
+        unavailable = sorted(UNAVAILABLE)
+        placeholders = ",".join("?" for _ in unavailable)
         r["todo"] = [
             dict(detail=x[0])
             for x in db.execute(
-                """select items.id from items join offers using(id)
-            where plan=? and scope=? and items.last_seen <= ? and json_extract(body,'$.status') is not 'unavailable'
-            and not exists(select 1 from hits where run=? and hits.id=items.id)""",
-                (p, plan["revision"], r["started"], rid),
+                f"""select items.id from items join offers using(id)
+            where plan=? and scope=? and items.last_seen <= ?
+            and coalesce(json_extract(body,'$.status'), '') not in ({placeholders})
+            and not exists(select 1 from hits where run=? and hits.id=items.id)""",  # noqa: S608
+                (p, plan["revision"], r["started"], *unavailable, rid),
             )
         ]
         db.executemany(

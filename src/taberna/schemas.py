@@ -21,7 +21,7 @@ Pattern = Annotated[str, Field(min_length=1, max_length=200)]
 Unit = Literal["unknown", "piece", "kit", "pair", "body"]
 FactValue = str | int | float | bool | None
 
-_NESTED_QUANTIFIER = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]")
+_BRACE_QUANT = re.compile(r"\{(\d+)(?:,(\d*))?\}")
 
 OFFER_LIST_LIMIT = 20
 OFFER_REVIEWS_LIMIT = 10
@@ -586,8 +586,143 @@ class ResultsOut(TypedDict):
     coverage_summary: NotRequired[CoverageSummary | None]
 
 
+def _read_repeating_quantifier(pattern: str, pos: int) -> tuple[bool, int]:
+    """Return (is_repeating, next_pos) for a quantifier starting at pos."""
+    n = len(pattern)
+    if pos >= n:
+        return False, pos
+    ch = pattern[pos]
+    if ch in ("+", "*"):
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return True, nxt
+    if ch == "?":
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return False, nxt
+    if ch == "{":
+        m = _BRACE_QUANT.match(pattern, pos)
+        if m:
+            lo = int(m.group(1))
+            hi_raw = m.group(2)
+            hi = lo if hi_raw is None else (None if hi_raw == "" else int(hi_raw))
+            repeating = hi is None or hi > 1
+            nxt = m.end()
+            if nxt < n and pattern[nxt] in ("?", "+"):
+                nxt += 1
+            return repeating, nxt
+    return False, pos
+
+
+def _has_duplicate_alternation(body: str) -> bool:
+    """Detect duplicate top-level alternatives inside a group (e.g. a|a)."""
+    if body.startswith("?:"):
+        body = body[2:]
+    elif re.match(r"\?[aiLmsux-]+:", body):
+        body = body.split(":", 1)[1]
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_class = False
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            buf.append(body[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            buf.append(ch)
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            buf.append(ch)
+        elif ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "|" and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+    if len(parts) < 2:
+        return False
+    seen: set[str] = set()
+    for part in parts:
+        if part in seen:
+            return True
+        seen.add(part)
+    return False
+
+
+def _skip_char_class(pattern: str, pos: int) -> int:
+    """Advance past a regex character class starting at '[' at pos."""
+    n = len(pattern)
+    i = pos + 1
+    if i < n and pattern[i] == "^":
+        i += 1
+    if i < n and pattern[i] == "]":
+        i += 1
+    while i < n:
+        if pattern[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if pattern[i] == "]":
+            return i + 1
+        i += 1
+    return i
+
+
+def _has_unsafe_quantifier(pattern: str) -> bool:
+    """Scan regex for nested repeating quantifiers or duplicate alternations under repetition."""
+    stack: list[list[Any]] = []  # [start_idx, has_inner_repeat]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+        elif ch == "[":
+            i = _skip_char_class(pattern, i)
+        elif ch == "(":
+            stack.append([i, False])
+            i += 1
+        elif ch == ")":
+            if not stack:
+                i += 1
+                continue
+            start_idx, has_inner = stack.pop()
+            repeating, nxt = _read_repeating_quantifier(pattern, i + 1)
+            if repeating:
+                if has_inner or _has_duplicate_alternation(pattern[start_idx + 1 : i]):
+                    return True
+                if stack:
+                    stack[-1][1] = True
+            elif has_inner and stack:
+                stack[-1][1] = True
+            i = nxt
+        elif ch in ("+", "*", "{"):
+            repeating, nxt = _read_repeating_quantifier(pattern, i)
+            if repeating and stack:
+                stack[-1][1] = True
+            i = nxt if nxt > i else i + 1
+        else:
+            i += 1
+    return False
+
+
 def _compile_safe_regex(pattern: str) -> None:
-    if _NESTED_QUANTIFIER.search(pattern):
+    if _has_unsafe_quantifier(pattern):
         raise ValueError(f"Unsafe regex (nested quantifier): '{pattern}'")
     try:
         re.compile(pattern, re.I)

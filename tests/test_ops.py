@@ -445,3 +445,19 @@ class Admin(Case):
         api.sync(p2, mode="fresh")
         kinds = [e["kind"] for e in api.events(p2)["events"]]
         self.assertIn("drop", kinds)
+
+    def test_doctor_reports_curl_version_and_compatibility(self):
+        doc = ops.command("doctor", None)
+        self.assertIn("curl_version", doc)
+        self.assertIn("curl_ok", doc)
+        if doc["curl"]:
+            self.assertIsInstance(doc["curl_version"], str)
+            self.assertIsInstance(doc["curl_ok"], bool)
+
+        # Old curl (<7.83) should report curl_ok=False
+        fake_old = type("P", (), {"stdout": "curl 7.81.0 (x86_64-pc-linux-gnu)\n"})()
+        with patch("taberna.ops.subprocess.run", return_value=fake_old):
+            ver, ok = ops._curl_info("/usr/bin/curl")
+            self.assertEqual(ver, "7.81.0")
+            self.assertFalse(ok)
+        self.assertEqual(ops._curl_info(None), (None, False))

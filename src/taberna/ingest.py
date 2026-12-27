@@ -118,7 +118,7 @@ def _alerts(
     i = obj["id"]
     changed = before != obj
     for row in db.execute(
-        """select plans.id,config,exists(select 1 from reviews where reviews.plan=plans.id and reviews.id=items.id) reviewed
+        """select plans.id,config,exists(select 1 from reviews where reviews.plan=plans.id and reviews.id=items.id and reviews.revision=plans.revision) reviewed
             from plans join items on plans.id=items.plan
             where items.id=? and scope=plans.revision and state='active' and not baseline and not hidden""",
         (i,),
@@ -133,7 +133,7 @@ def _alerts(
             config,
             profile=profile,
         )
-        if row["reviewed"] and changed:
+        if row["reviewed"] and changed and a["decision"] != "exclude":
             a.update(
                 decision="check",
                 reason="Карточка изменилась",

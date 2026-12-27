@@ -242,6 +242,10 @@ def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     result = {k: card[k] for k in fields if k in card}
     result["title"] = result["title"][:100]
     result["reason"] = result["reason"][:100]
+    if card.get("region"):
+        result["region"] = card["region"]
+    if card.get("district"):
+        result["district"] = card["district"]
     if card.get("same_seller_count", 0) > 1:
         result["same_seller_count"] = card["same_seller_count"]
     if card.get("seller_type"):

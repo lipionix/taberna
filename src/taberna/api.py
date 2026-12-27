@@ -104,16 +104,28 @@ def plan(
             old = plan_row(db, replace)
             if old["state"] == "deleted":
                 raise ValueError("Unknown plan")
-            if all(old["config"].get(k, []) == values[k] for k in SCOPE_FIELDS):
+            same_scope = all(
+                old["config"].get(k, []) == values[k] for k in SCOPE_FIELDS
+            )
+            if same_scope:
                 db.execute(
                     "update items set scope=scope+1 where plan=? and scope=?",
                     (replace, old["revision"]),
                 )
-            db.execute(
-                """update plans set config=?,revision=revision+1,baseline=1,full=null,checked=null
-                 where id=?""",
-                (cfg, replace),
-            )
+                db.execute(
+                    "update runs set revision=revision+1 where plan=? and revision=?",
+                    (replace, old["revision"]),
+                )
+                db.execute(
+                    "update plans set config=?,revision=revision+1 where id=?",
+                    (cfg, replace),
+                )
+            else:
+                db.execute(
+                    """update plans set config=?,revision=revision+1,baseline=1,full=null,checked=null
+                     where id=?""",
+                    (cfg, replace),
+                )
             p = replace
         else:
             p = db.execute("insert into plans(config) values(?)", (cfg,)).lastrowid
@@ -289,10 +301,25 @@ def mark(
 ) -> MarkOut:
     """Local write. Personal flags; req: plan_id, offer_id (opt note, favorite, hidden). Returns updated item row. Changes only specified personal fields for this search."""
     with connect() as db:
-        db.execute(
+        cur = db.execute(
             "update items set note=coalesce(?,note),favorite=coalesce(?,favorite),hidden=coalesce(?,hidden) where plan=? and id=?",
             (note, favorite, hidden, plan_id, offer_id),
         )
+        if cur.rowcount == 0:
+            other_plans = [
+                row[0]
+                for row in db.execute(
+                    "select distinct plan from items where id=? order by plan",
+                    (offer_id,),
+                ).fetchall()
+            ]
+            if other_plans:
+                plans_list = ", ".join(str(p) for p in other_plans)
+                raise ValueError(
+                    f"Not found: offer {offer_id} in plan {plan_id} "
+                    f"(exists in plan(s): {plans_list})"
+                )
+            raise ValueError(f"Not found: offer {offer_id} in plan {plan_id}")
         return cast(
             "MarkOut",
             one(db, "select * from items where plan=? and id=?", plan_id, offer_id),

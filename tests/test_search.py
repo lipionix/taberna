@@ -147,3 +147,228 @@ class Delivery(Case):
         self.assertLessEqual(
             len(detail["possible_reposts"]), detail["possible_reposts_total"]
         )
+
+    def test_stale_review_does_not_override_hard_exclude(self):
+        cfg = api.Config(goal="Товар", queries=["one"])
+        p = api.plan(cfg)["id"]
+        item = lot(10, 50000, "Описание")
+        item["title"] = "Товар хороший"
+        self.feed({"one": {"0": {"data": [item]}}})
+        api.sync(p)
+        api.review(
+            p,
+            10,
+            version=1,
+            revision=1,
+            decision="match",
+            reason="ok",
+            facts={},
+            evidence={"title": "Товар хороший"},
+            unit="piece",
+        )
+        # Replace plan with a hard exclude rule; old review becomes stale,
+        # but hard exclude must remain exclude (not downgraded to check).
+        cfg.rules = api.Rules(exclude_title=[r"хороший"])
+        api.plan(cfg, p)
+        offer = api.offer(p, 10)["offer"]
+        self.assertEqual(offer["review_state"], "stale")
+        self.assertEqual(offer["analysis"]["decision"], "exclude")
+
+    def test_price_filters_use_sortable_price_and_accurate_unpriced_excluded(self):
+        cfg = api.Config(goal="Товар", queries=["one"], other_cities=True)
+        p = api.plan(cfg)["id"]
+        usd = lot(1, 500, "Товар USD")
+        usd["params"] = [
+            {
+                "key": "price",
+                "value": {"value": 500, "currency": "USD", "type": "price"},
+            }
+        ]
+        placeholder = lot(2, 1, "Товар 1 тг")
+        placeholder["params"] = [
+            {
+                "key": "price",
+                "value": {
+                    "value": 1,
+                    "currency": "KZT",
+                    "type": "arranged",
+                    "arranged": True,
+                },
+            }
+        ]
+        exchange = lot(3, 0, "Обмен на авто")
+        exchange["title"] = "Обмен на авто"
+        exchange["params"] = [
+            {
+                "key": "price",
+                "value": {"value": 0, "currency": "KZT", "type": "exchange"},
+            }
+        ]
+        normal = lot(4, 25000, "Товар обычный")
+        remote_no_price = lot(5, None, "Товар из Астаны", city=2)
+        home_no_price = lot(6, None, "Товар Алматы без цены")
+        self.feed(
+            {
+                "one": {
+                    "0": {
+                        "data": [
+                            usd,
+                            placeholder,
+                            exchange,
+                            normal,
+                            remote_no_price,
+                            home_no_price,
+                        ]
+                    }
+                }
+            }
+        )
+        api.sync(p)
+        res_all = api.results(p, "all", max_price=100000)
+        self.assertEqual([x["id"] for x in res_all["items"]], [4])
+        # All 5 non-sortable items (USD, 1 KZT arranged, exchange 0, 2 unpriced) excluded
+        self.assertEqual(res_all["unpriced_excluded"], 5)
+        # In group="check", only items that would route to check count (not exclude/home match)
+        res_check = api.results(p, "check", max_price=100000)
+        self.assertEqual(res_check["unpriced_excluded"], 1)  # remote_no_price only
+        # In group="match", non-sortable items can never have discount_pct -> 0
+        self.assertEqual(
+            api.results(p, "match", max_price=100000)["unpriced_excluded"], 0
+        )
+        # In group="unpriced", only home match items without sortable price count (usd, placeholder, home_no_price)
+        self.assertEqual(
+            api.results(p, "unpriced", max_price=100000)["unpriced_excluded"], 3
+        )
+
+    def test_plan_replace_same_scope_preserves_coverage_and_unfinished_full(self):
+        cfg = api.Config(goal="Товар", queries=["one", "two"])
+        p = api.plan(cfg)["id"]
+        self.feed(
+            {
+                "one": {"0": {"data": [lot(1, 20000, "Товар 1")]}},
+                "two": {"0": {"data": []}},
+            }
+        )
+        api.sync(p, budget=1)
+        before = api.status(p)
+        self.assertIsNotNone(before["run"])
+        assert before["run"] is not None
+        self.assertIsNotNone(before["run"]["unfinished_full"])
+        api.review(
+            p,
+            1,
+            version=1,
+            revision=1,
+            decision="match",
+            reason="ok",
+            facts={},
+            evidence={"title": "Товар 1"},
+            unit="piece",
+        )
+        # Change only criteria/rules (SCOPE_FIELDS unchanged)
+        cfg.criteria = "обновлённые критерии"
+        replaced = api.plan(cfg, p)
+        self.assertEqual(replaced["revision"], 2)
+        after = api.status(p)
+        self.assertEqual(after["plan"]["checked"], before["plan"]["checked"])
+        self.assertEqual(after["plan"]["full"], before["plan"]["full"])
+        self.assertEqual(after["plan"]["baseline"], before["plan"]["baseline"])
+        self.assertIsNotNone(after["run"])
+        assert after["run"] is not None
+        self.assertEqual(after["run"]["revision"], 2)
+        self.assertEqual(
+            after["run"]["unfinished_full"], before["run"]["unfinished_full"]
+        )
+        self.assertEqual(api.offer(p, 1)["offer"]["review_state"], "stale")
+        # Changing SCOPE_FIELDS resets run/baseline/checked
+        cfg.queries = ["one", "two", "three"]
+        api.plan(cfg, p)
+        reset = api.status(p)
+        self.assertIsNone(reset["run"])
+        self.assertIsNone(reset["plan"]["checked"])
+        self.assertEqual(reset["plan"]["baseline"], 1)
+
+    def test_mark_missing_offer_reports_plan_id_and_other_plans(self):
+        p1 = api.plan(api.Config(goal="A", queries=["one"]))["id"]
+        p2 = api.plan(api.Config(goal="B", queries=["two"]))["id"]
+        self.feed(
+            {
+                "one": {"0": {"data": [lot(101, 10000, "Лот 101")]}},
+                "two": {"0": {"data": []}},
+            }
+        )
+        api.sync(p1)
+        api.sync(p2)
+        with self.assertRaisesRegex(
+            ValueError, rf"offer 101 in plan {p2}.*exists in plan\(s\): {p1}"
+        ):
+            api.mark(p2, 101, favorite=True)
+        with self.assertRaisesRegex(ValueError, rf"offer 999999 in plan {p2}$"):
+            api.mark(p2, 999999, favorite=True)
+
+    def test_region_and_district_exposed_in_results_brief_and_offers(self):
+        p = api.plan(api.Config(goal="Прибор", queries=["one"], other_cities=True))[
+            "id"
+        ]
+        item = lot(201, 50000, "Прибор Аксай", city=2)
+        item["location"] = {
+            "city": {"id": 999, "name": "Аксай"},
+            "region": {"id": 5, "name": "Западно-Казахстанская область"},
+            "district": {"id": 12, "name": "Бурлинский район"},
+        }
+        malformed = lot(202, 40000, "Прибор без локации")
+        malformed["location"] = {
+            "city": {"id": 1, "name": "Алматы"},
+            "region": "not-a-dict",
+            "district": {"name": 123},
+        }
+        self.feed({"one": {"0": {"data": [item, malformed]}}})
+        api.sync(p)
+        # Compact pending brief
+        pending = {c["id"]: c for c in api.results(p, "pending", compact=True)["items"]}
+        self.assertEqual(pending[201]["region"], "Западно-Казахстанская область")
+        self.assertEqual(pending[201]["district"], "Бурлинский район")
+        self.assertNotIn("region", pending[202])
+        self.assertNotIn("district", pending[202])
+        # Full results card
+        full = {c["id"]: c for c in api.results(p, "all", compact=False)["items"]}
+        self.assertEqual(full[201]["region"], "Западно-Казахстанская область")
+        # offers() batch
+        batch = {o["id"]: o for o in api.offers(p, [201, 202])["offers"]}
+        self.assertEqual(batch[201]["region"], "Западно-Казахстанская область")
+        self.assertEqual(batch[201]["district"], "Бурлинский район")
+        self.assertNotIn("region", batch[202])
+
+    def test_concurrent_results_and_nested_read_transactions(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from taberna import catalog
+        from taberna.db import connect
+
+        p = api.plan(api.Config(goal="Товар", queries=["one"]))["id"]
+        items = [lot(300 + i, 10000 + i * 100, f"Товар {i}") for i in range(25)]
+        self.feed({"one": {"0": {"data": items}}})
+        api.sync(p)
+
+        # Concurrent results() writing to views must not raise database is locked
+        from typing import Literal
+
+        Group = Literal["all", "pending", "check"]
+
+        def run_results(g: Group) -> int:
+            return api.results(p, g, limit=5)["total"]
+
+        groups: list[Group] = ["all", "pending", "check", "all", "pending", "all"]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(run_results, g) for g in groups]
+            totals = [f.result() for f in futs]
+        self.assertTrue(all(t >= 0 for t in totals))
+
+        # offer_detail and offers_batch work cleanly when caller already opened a tx
+        with connect() as db:
+            db.execute("begin")
+            self.assertEqual(catalog.offer_detail(db, p, 300)["offer"]["id"], 300)
+            self.assertEqual(
+                catalog.offers_batch(db, p, [300, 301])["offers"][0]["id"], 300
+            )
+            self.assertEqual(catalog.results_page(db, p, "all", limit=5)["total"], 25)

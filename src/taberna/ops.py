@@ -3,9 +3,11 @@
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import closing
@@ -193,6 +195,37 @@ def _restore(path: Path) -> None:
                 checked(db)
 
 
+_CURL_VERSION_RE = re.compile(r"\bcurl\s+(\d+)\.(\d+)(?:\.(\d+))?")
+_MIN_CURL_VERSION = (7, 83)
+
+
+def _curl_info(curl_path: str | None) -> tuple[str | None, bool]:
+    if not curl_path:
+        return None, False
+    try:
+        proc = subprocess.run(  # noqa: S603
+            [curl_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, False
+    first_line = (proc.stdout or "").splitlines()[:1]
+    if not first_line:
+        return None, False
+    match = _CURL_VERSION_RE.search(first_line[0])
+    if not match:
+        return None, False
+    major, minor = int(match.group(1)), int(match.group(2))
+    patch = int(match.group(3)) if match.group(3) is not None else None
+    version_str = (
+        f"{major}.{minor}.{patch}" if patch is not None else f"{major}.{minor}"
+    )
+    return version_str, (major, minor) >= _MIN_CURL_VERSION
+
+
 def command(action: str, arg: str | Path | None) -> dict[str, Any]:
     if action == "worker":
         if arg not in (None, "once"):
@@ -212,13 +245,17 @@ def command(action: str, arg: str | Path | None) -> dict[str, Any]:
     with connect() as db:
         checked(db)
         if action == "doctor":
+            curl_path = shutil.which("curl")
+            curl_version, curl_ok = _curl_info(curl_path)
             return dict(
                 path=str(home()),
                 bytes=sum(p.stat().st_size for p in home().glob("data.sqlite*")),
                 journal=db.execute("pragma journal_mode").fetchone()[0],
                 integrity="ok",
                 fixture=fixture_path() is not None,
-                curl=shutil.which("curl"),
+                curl=curl_path,
+                curl_version=curl_version,
+                curl_ok=curl_ok,
                 access=dict(db.execute("select * from settings")),
                 counts={
                     t: db.execute(f"select count(*) from {t}").fetchone()[0]  # noqa: S608

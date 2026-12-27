@@ -783,3 +783,32 @@ class ContractTest(unittest.TestCase):
                         prefix,
                         f"Limit {limits[name]!r} missing from first 120 chars of {name}: {prefix!r}",
                     )
+
+    def test_compile_safe_regex_blocks_nested_quantifiers_and_duplicate_alternations(
+        self,
+    ) -> None:
+        from taberna.schemas import _compile_safe_regex
+
+        for bad in (
+            r"((a|b)+)+",
+            r"(a+){2,}",
+            r"(?:a*b+)+",
+            r"(a|a)+",
+            r"(?:foo|bar|foo){2,5}",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "Unsafe regex"),
+            ):
+                _compile_safe_regex(bad)
+
+        for good in (
+            r"(?:\d+\s*)?",
+            r"\(a+\)+",
+            r"[(a+)]+",
+            r"\b(ddr4|ddr5)\b",
+            r"(?:2x16|2х16)\s*gb",
+            r"(\d{1,2})\s*гб",
+        ):
+            with self.subTest(good=good):
+                _compile_safe_regex(good)
