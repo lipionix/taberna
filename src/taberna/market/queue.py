@@ -86,6 +86,8 @@ def _priority(card, row, goal, queries, target, learned, profile=OLX_KZ_PROFILE)
         normalize(card["title"]),
     ):
         score -= 5
+    if facts.get("condition") == "faulty":
+        score -= 3
     score += min(matched, 3) + is_home_city_offer(row, profile)
     score += market_price(row, profile=profile) not in (None, 1)
     score += facts.get("condition") == "working"
@@ -197,7 +199,8 @@ def order_pending(
         "ambiguous": deque(
             i
             for i in ranked
-            if remaining[i].get("signal")
+            if (sig := remaining[i].get("signal"))
+            and sig.get("certainty") == "weak"
             and (not goal or _words(remaining[i]["title"]) & query_words)
         ),
         "uncertain": deque(i for i in ranked if remaining[i]["group"] == "check"),

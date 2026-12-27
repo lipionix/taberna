@@ -163,7 +163,7 @@ def _fault_signals(text: str, headline: bool):
             and not _INDIRECT.search(before)
             and not re.match(r"[^.!\n]{0,22}\?", after)
         ):
-            yield "condition", "faulty", match.group()
+            yield "condition", "faulty", match.group() if headline else quote
         else:
             yield "condition", "possible_fault", quote
 
