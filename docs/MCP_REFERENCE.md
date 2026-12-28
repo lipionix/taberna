@@ -16,7 +16,7 @@ Taberna `0.3.0` · инструменты, ресурсы и промпты MCP.
 | `offers` | read-only | Local batch read (0 HTTP); req: plan_id, offer_ids (1..25, include_details=true). Returns {revision, offers, missing}. Each offer includes analysis, comparison, and photos_total (no photo URLs; use offer_photos for finalists). |
 | `plan` | state change | Local write. Create/replace plan; req: config (opt replace). Returns {id, revision, state} (pass id as plan_id). Supply queries, ranked or categories. Almaty default. Intervals in seconds, expenses KZT, bargain percent. |
 | `plans` | read-only | Local read (0 HTTP), no args. List all saved plans (once, active, paused, deleted). Returns {plans} with scope, pending, favorites, latest gaps, unfinished full run and checked_age_seconds. |
-| `results` | read-only | Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text. |
+| `results` | read-only | Local read (0 HTTP); req: plan_id, limit 1..50. Scan with view=brief; use offers for details. Continue with cursor. Check remaining_items, coverage_summary and unpriced_excluded. Filters do not shrink the peer pool. Price mentions are unverified. |
 | `review` | idempotent write | Local write; req: plan_id, offer_id, version, revision, decision, reason, facts, evidence, unit. Returns saved review. Optional: question (req if check), conflict, photo_checked (true ONLY after offer_photos), duplicate_of. Prefer review_batch for multiple items. |
 | `review_batch` | idempotent write | Local batch write; req: plan_id, items (1..25 reviews). Returns {saved, errors, saved_count, error_count}. Invalid items report errors without rolling back valid ones. Set photo_checked=true only after inspecting images via offer_photos. |
 | `status` | read-only | Local read (0 HTTP). Plan/run state; req: plan_id (opt run_id). Returns {plan, run, items_in_scope, pending_reviews}. Also returns categories_seen and access (gaps/todo live inside run). |
@@ -95,13 +95,13 @@ Local read (0 HTTP), no args. List all saved plans (once, active, paused, delete
 
 ### `results`
 
-Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text.
+Local read (0 HTTP); req: plan_id, limit 1..50. Scan with view=brief; use offers for details. Continue with cursor. Check remaining_items, coverage_summary and unpriced_excluded. Filters do not shrink the peer pool. Price mentions are unverified.
 
 | Параметр | Тип | Обязательный | По умолчанию | Описание |
 |---|---|---|---|---|
 | `plan_id` | `integer` | да | — | Target plan ID. |
 | `group` | `all` \| `match` \| `unpriced` \| `check` \| `exclude` \| `pending` \| `favorite` \| `hidden` \| `remote` | нет | `"all"` | Start with pending for a diverse queue of active listings without a current review (15 by default, automatic exclusions last). match requires a price comparison. |
-| `text` | `string` | нет | `""` | Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries). |
+| `text` | `string` | нет | `""` | Local FTS5 prefix filter. Search title variants separately; avoid boolean OR. |
 | `limit` | `integer` \| `null` | нет | `null` | Items per page (15 for pending, otherwise 10, or the saved cursor page size). |
 | `cursor` | `string` \| `null` | нет | `null` | Pagination cursor from previous response. Omit filters or repeat the exact same filters. |
 | `new_to_plan` | `integer` \| `null` | нет | `null` | On a control plan, return only IDs absent from this main plan ID. |
@@ -110,8 +110,10 @@ Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_pl
 | `category_id` | `integer` \| `null` | нет | `null` | Filter by OLX category ID (applied after peer pricing). |
 | `exclude_arranged` | `boolean` | нет | `false` | Exclude listings with arranged/negotiable price_type. |
 | `sort` | `default` \| `price_asc` \| `price_desc` \| `newest` \| `discount` | нет | `"default"` | Sort order applied after peer pricing. |
-| `compact` | `boolean` | нет | `true` | True (default) returns coverage_summary and uses brief cards only for group=pending. Other groups return full cards; keep limit moderate. False returns full cards, coverage and gaps. |
+| `compact` | `boolean` | нет | `true` | True (default) returns coverage_summary and legacy compact pending cards. False returns full cards, coverage and gaps; incompatible with view=brief. |
 | `include_unpriced` | `boolean` | нет | `false` | Include listings with price=null when min_price/max_price is set. |
+| `view` | `string` \| `null` | нет | `null` | Use brief for low-context scanning across all groups. Omit to inherit the cursor view or use legacy output. Load selected IDs with offers. |
+| `seen_ids` | array[`integer`] \| `null` | нет | `null` | Optional IDs already read, skipped after peer pricing. At most 1000; report seen_excluded. Prefer cursor for ordinary pagination. |
 
 ### `review`
 

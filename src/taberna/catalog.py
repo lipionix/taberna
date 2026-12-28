@@ -14,10 +14,12 @@ from . import crawl, market
 from .db import dump, plan_row
 from .market import OLX_KZ_PROFILE, MarketProfile
 from .market import category_id as offer_category_id
-from .market.queue import BATCH, brief, order_pending
+from .market.queue import BATCH, brief, card_hints, order_pending
+from .market.selection import NUMERIC_UNCONFIRMED
 from .schemas import (
     OFFER_LIST_LIMIT,
     OFFER_REVIEWS_LIMIT,
+    SEEN_IDS_LIMIT,
     VIEW_TTL_SECONDS,
     OfferOut,
     OffersOut,
@@ -225,6 +227,34 @@ def _card(item: dict, label: str, analysis: dict, comparison: dict) -> dict:
         "question": analysis["question"],
         "comparison": {k: v for k, v in comparison.items() if k != "examples"},
     }
+
+
+def _scan_card(card: dict, *, profile: MarketProfile) -> dict:
+    """Return bounded first-pass signals without changing the ranked snapshot."""
+    result = {k: card[k] for k in ("id", "price", "group")}
+    result["title"] = card["title"][:100]
+    if card.get("city"):
+        result["city"] = card["city"]
+    if card.get("currency") and not profile.is_currency(card["currency"]):
+        result["currency"] = card["currency"]
+    if market.sortable_price(card, profile=profile) is None:
+        result["unpriced"] = True
+    if card.get("photos_total"):
+        result["photos_total"] = card["photos_total"]
+    result.update(card_hints(card, profile=profile))
+    if card.get("priority") and card["priority"] != "relevance":
+        result["priority"] = card["priority"]
+    if card["group"] in ("check", "exclude") or card.get("pending_detail"):
+        if card.get("reason") == NUMERIC_UNCONFIRMED:
+            result["numeric_specs_unconfirmed"] = True
+        elif card.get("reason"):
+            result["reason"] = card["reason"][:80]
+    comparison = card["comparison"]
+    if comparison.get("discount_pct") is not None:
+        result["discount_pct"] = comparison["discount_pct"]
+    if comparison.get("warnings"):
+        result["warnings"] = [w[:100] for w in comparison["warnings"]]
+    return result
 
 
 def _pending(item: dict) -> bool:
@@ -452,6 +482,7 @@ def snapshot(
     exclude_arranged: bool = False,
     sort: str = "default",
     include_unpriced: bool = False,
+    seen_ids: list[int] | None = None,
     *,
     profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> dict:
@@ -498,7 +529,13 @@ def snapshot(
         sort=sort,
         profile=profile,
     )
-    return dict(
+    seen_excluded = 0
+    if seen_ids is not None:
+        seen = set(seen_ids)
+        filtered = [card for card in cards if card["id"] not in seen]
+        seen_excluded = len(cards) - len(filtered)
+        cards = filtered
+    data = dict(
         source="local",
         snapshot=now,
         checked=plan["checked"],
@@ -520,6 +557,9 @@ def snapshot(
         total=len(cards),
         items=cards,
     )
+    if seen_ids is not None:
+        data["seen_excluded"] = seen_excluded
+    return data
 
 
 def _find_reposts(
@@ -781,6 +821,23 @@ def offers_batch(
     return {"revision": plan["revision"], "offers": found, "missing": missing}
 
 
+def _canonical_seen_ids(seen_ids: list[int] | None) -> list[int] | None:
+    if seen_ids is None:
+        return None
+    if len(seen_ids) > SEEN_IDS_LIMIT:
+        raise ValueError(f"seen_ids must contain at most {SEEN_IDS_LIMIT} IDs")
+    if any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in seen_ids):
+        raise ValueError("seen_ids must contain positive integer IDs")
+    return sorted(set(seen_ids))
+
+
+def _validate_view(view: str | None, compact: bool) -> None:
+    if view not in (None, "brief"):
+        raise ValueError("view must be brief or null")
+    if view == "brief" and not compact:
+        raise ValueError("view=brief cannot be combined with compact=false")
+
+
 def results_page(
     db: Connection,
     plan_id: int,
@@ -796,9 +853,13 @@ def results_page(
     sort: str = "default",
     compact: bool = True,
     include_unpriced: bool = False,
+    view: str | None = None,
+    seen_ids: list[int] | None = None,
     *,
     profile: MarketProfile = OLX_KZ_PROFILE,
 ) -> ResultsOut:
+    _validate_view(view, compact)
+    seen_ids = _canonical_seen_ids(seen_ids)
     request_filters = dict(
         group=group,
         text=text,
@@ -809,6 +870,7 @@ def results_page(
         category_id=category_id,
         exclude_arranged=exclude_arranged,
         sort=sort,
+        seen_ids=seen_ids,
     )
     has_filters = (
         group != "all"
@@ -820,6 +882,7 @@ def results_page(
         or category_id is not None
         or exclude_arranged
         or sort != "default"
+        or seen_ids is not None
     )
     now = time.time()
     if cursor:
@@ -839,6 +902,15 @@ def results_page(
             )
         data = json.loads(row[0])
         saved_filters = data.pop("filters", None)
+        if isinstance(saved_filters, dict):
+            saved_filters.setdefault("seen_ids", None)
+        saved_view = data.get("_view")
+        if view is not None and view != saved_view:
+            raise ValueError(
+                "Cursor view does not match the saved view. Refresh results without cursor."
+            )
+        view = saved_view
+        _validate_view(view, compact)
         if has_filters and request_filters != saved_filters:
             saved = saved_filters if isinstance(saved_filters, dict) else {}
             diff = sorted(
@@ -872,8 +944,10 @@ def results_page(
             category_id=category_id,
             exclude_arranged=exclude_arranged,
             sort=sort,
+            seen_ids=seen_ids,
             profile=profile,
         )
+        data["_view"] = view
         data["page_size"] = page_size
         data["filters"] = request_filters
         if started_tx:
@@ -888,6 +962,7 @@ def results_page(
         if started_tx:
             db.commit()
         data.pop("filters", None)
+    data.pop("_view", None)
     data["checked_age_seconds"] = crawl.checked_age_seconds(data["checked"], now)
     items = data["items"][start : start + page_size]
     end = start + len(items)
@@ -899,7 +974,9 @@ def results_page(
     data["truncated"] = remaining_items > 0
     data["cursor"] = f"{token}:{end}" if remaining_items > 0 else None
     if compact:
-        if data["group"] == "pending":
+        if view == "brief":
+            data["items"] = [_scan_card(card, profile=profile) for card in items]
+        elif data["group"] == "pending":
             data["items"] = [brief(card, profile=profile) for card in items]
         else:
             data["items"] = [

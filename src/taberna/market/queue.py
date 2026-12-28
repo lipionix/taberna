@@ -224,6 +224,30 @@ def order_pending(
     return result + excluded
 
 
+def card_hints(card: dict, *, profile: MarketProfile) -> dict:
+    """Shared bounded signals for compact result cards."""
+    result = {}
+    if card.get("same_seller_count", 0) > 1:
+        result["same_seller_count"] = card["same_seller_count"]
+    if card.get("seller_type"):
+        result["seller_type"] = card["seller_type"]
+    price_type = card.get("price_type")
+    if profile.is_negotiable(price_type) or profile.is_exchange(price_type):
+        result["price_type"] = price_type
+    mentions = list(
+        dict.fromkeys(
+            m["quote"][:40] for m in card.get("price_mentions", ()) if m.get("quote")
+        )
+    )[:3]
+    if mentions:
+        result["price_mentions"] = mentions
+    if card.get("pending_detail"):
+        result["pending_detail"] = True
+    if card.get("review_state") == "stale":
+        result["review_state"] = "stale"
+    return result
+
+
 def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
     """Bound the text sent for first-pass triage. Full evidence stays in offer()."""
     fields = (
@@ -246,27 +270,10 @@ def brief(card: dict, *, profile: MarketProfile = OLX_KZ_PROFILE) -> dict:
         result["region"] = card["region"]
     if card.get("district"):
         result["district"] = card["district"]
-    if card.get("same_seller_count", 0) > 1:
-        result["same_seller_count"] = card["same_seller_count"]
-    if card.get("seller_type"):
-        result["seller_type"] = card["seller_type"]
-    price_type = card.get("price_type")
-    if profile.is_negotiable(price_type) or profile.is_exchange(price_type):
-        result["price_type"] = price_type
-    mentions = list(
-        dict.fromkeys(
-            m["quote"][:40] for m in card.get("price_mentions", ()) if m.get("quote")
-        )
-    )[:3]
-    if mentions:
-        result["price_mentions"] = mentions
+    result.update(card_hints(card, profile=profile))
     if criteria := card["comparison"].get("criteria"):
         result["criteria"] = criteria
     if card["comparison"]["discount_pct"] is not None:
         result["discount_pct"] = card["comparison"]["discount_pct"]
         result["warnings"] = card["comparison"]["warnings"]
-    if card["pending_detail"]:
-        result["pending_detail"] = True
-    if card["review_state"] == "stale":
-        result["review_state"] = "stale"
     return result

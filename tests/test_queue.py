@@ -1,9 +1,17 @@
+import asyncio
+import json
+from typing import Any, cast
 from unittest.mock import patch
 
+from mcp import Client
+
+from scripts.client import response_text, server_parameters
 from scripts.measure_queue import measure
 from taberna import api, market
+from taberna.catalog import _scan_card
 from taberna.db import connect
 from taberna.market.queue import _feedback
+from taberna.market.selection import NUMERIC_UNCONFIRMED
 
 from .sample import Case, lot
 
@@ -16,6 +24,196 @@ class ReviewQueue(Case):
         )
         api.sync(p)
         return p
+
+    def test_brief_views_preserve_order_prices_and_cursor(self):
+        items = [
+            dict(
+                lot(i, price=10000 + i * 1000, desc="Товар рабочий"),
+                title="Товар ABC100",
+            )
+            for i in range(1, 5)
+        ]
+        items += [
+            dict(lot(5), title="Товар ABC100 не работает"),
+            dict(lot(6), title="Другой товар"),
+            dict(lot(7, price=0), title="Товар ABC100"),
+        ]
+        p = self.prepare(
+            items,
+            rules=api.Rules(
+                unit_default="piece",
+                compare_keys=["model"],
+                extract=[api.ExtractRule(key="model", pattern="ABC100", required=True)],
+            ),
+        )
+        for group in ("all", "pending", "match", "unpriced", "check", "exclude"):
+            with self.subTest(group=group):
+                full = api.results(p, group=group, limit=50, compact=False)
+                brief = api.results(p, group=group, limit=50, view="brief")
+                self.assertEqual(
+                    [c["id"] for c in brief["items"]],
+                    [c["id"] for c in full["items"]],
+                )
+                self.assertEqual(brief["visible_decisions"], full["visible_decisions"])
+                for small, large in zip(brief["items"], full["items"], strict=True):
+                    self.assertEqual(small["group"], large["group"])
+                    self.assertEqual(
+                        small.get("discount_pct"), large["comparison"]["discount_pct"]
+                    )
+                    self.assertNotIn("comparison", small)
+                    self.assertNotIn("facts", small)
+        full_all = api.results(p, group="all", limit=50, compact=False)
+        brief_all = api.results(p, group="all", limit=50, view="brief")
+        self.assertLess(
+            len(json.dumps(brief_all["items"], ensure_ascii=False)),
+            len(json.dumps(full_all["items"], ensure_ascii=False)) // 2,
+        )
+        full = api.results(p, group="pending", limit=50, compact=False)
+        first = api.results(p, group="pending", limit=2, view="brief")
+        second = api.results(p, cursor=first["cursor"])
+        rest = api.results(p, cursor=second["cursor"], limit=50, view="brief")
+        self.assertEqual(
+            [c["id"] for c in first["items"] + second["items"] + rest["items"]],
+            [c["id"] for c in full["items"]],
+        )
+        self.assertTrue(all("comparison" not in c for c in second["items"]))
+        with self.assertRaisesRegex(ValueError, "compact=false"):
+            api.results(p, cursor=first["cursor"], compact=False)
+        with self.assertRaisesRegex(ValueError, "compact=false"):
+            api.results(p, view="brief", compact=False)
+        legacy = api.results(p, group="pending", limit=2)
+        with self.assertRaisesRegex(ValueError, "view does not match"):
+            api.results(p, cursor=legacy["cursor"], view="brief")
+        with self.assertRaisesRegex(ValueError, "view must be"):
+            api.results(p, view=cast("Any", "unknown"))
+
+    def test_seen_ids_skip_only_after_pricing_and_overlap(self):
+        items = [
+            dict(
+                lot(i, price=10000 + i * 1000, desc="Товар рабочий"),
+                title="Товар ABC100",
+            )
+            for i in range(1, 7)
+        ]
+        rules = api.Rules(
+            unit_default="piece",
+            compare_keys=["model"],
+            extract=[api.ExtractRule(key="model", pattern="ABC100")],
+        )
+        p = self.prepare(items, rules=rules)
+        control = self.prepare(items[:2], rules=rules)
+        base = api.results(p, new_to_plan=control, view="brief", limit=50)
+        filtered = api.results(
+            p, new_to_plan=control, view="brief", limit=1, seen_ids=[3, 1, 3, 999]
+        )
+        self.assertEqual(filtered["overlap"], base["overlap"])
+        self.assertEqual(filtered["visible_decisions"], base["visible_decisions"])
+        self.assertEqual(filtered["pending_reviews"], base["pending_reviews"])
+        self.assertEqual(filtered["seen_excluded"], 1)
+        self.assertEqual(filtered["total"], base["total"] - 1)
+        all_seen = api.results(
+            p,
+            new_to_plan=control,
+            view="brief",
+            seen_ids=[c["id"] for c in base["items"]],
+        )
+        self.assertEqual(all_seen["seen_excluded"], base["total"])
+        self.assertEqual(all_seen["items"], [])
+        self.assertIsNone(all_seen["cursor"])
+        remainder = api.results(p, cursor=filtered["cursor"], limit=50)
+        expected = [c for c in base["items"] if c["id"] != 3]
+        self.assertEqual(filtered["items"] + remainder["items"], expected)
+        repeated = api.results(
+            p,
+            cursor=filtered["cursor"],
+            new_to_plan=control,
+            seen_ids=[999, 1, 3],
+            limit=50,
+        )
+        self.assertEqual(repeated["items"], remainder["items"])
+        with self.assertRaisesRegex(ValueError, "filters do not match"):
+            api.results(p, cursor=filtered["cursor"], new_to_plan=control, seen_ids=[4])
+        bad_ids: tuple[list[int], ...] = ([True], [0], [-1], [1] * 1001)
+        for bad in bad_ids:
+            with (
+                self.subTest(seen_ids=str(bad[:2])),
+                self.assertRaisesRegex(ValueError, "seen_ids"),
+            ):
+                api.results(p, seen_ids=bad)
+
+    def test_brief_card_keeps_risks_and_bounds_text(self):
+        card = {
+            "id": 1,
+            "title": "x" * 120,
+            "price": 1,
+            "currency": "USD",
+            "group": "check",
+            "reason": NUMERIC_UNCONFIRMED,
+            "price_type": "arranged",
+            "price_mentions": [{"quote": "z" * 60}],
+            "pending_detail": True,
+            "review_state": "stale",
+            "same_seller_count": 2,
+            "seller_type": "private",
+            "comparison": {
+                "discount_pct": -10,
+                "warnings": ["risk" * 40, "Доставка", "Разброс цен"],
+            },
+        }
+        small = _scan_card(card, profile=market.OLX_KZ_PROFILE)
+        self.assertEqual(len(small["title"]), 100)
+        self.assertEqual(small["currency"], "USD")
+        self.assertTrue(small["unpriced"])
+        self.assertTrue(small["numeric_specs_unconfirmed"])
+        self.assertTrue(small["pending_detail"])
+        self.assertEqual(small["review_state"], "stale")
+        self.assertEqual(small["price_type"], "arranged")
+        self.assertEqual(len(small["price_mentions"][0]), 40)
+        self.assertEqual(len(small["warnings"][0]), 100)
+        self.assertEqual(small["warnings"][1:], ["Доставка", "Разброс цен"])
+        self.assertEqual(small["discount_pct"], -10)
+        card.update(currency="KZT", price=100, reason="Проверить состояние")
+        small = _scan_card(card, profile=market.OLX_KZ_PROFILE)
+        self.assertNotIn("unpriced", small)
+        self.assertEqual(small["reason"], "Проверить состояние")
+
+    def test_brief_results_stdio_validation(self):
+        p = self.prepare([dict(lot(i), title="Товар") for i in range(1, 5)])
+
+        async def run():
+            async with Client(server_parameters(), raise_exceptions=False) as client:
+                first = await client.call_tool(
+                    "results",
+                    {"plan_id": p, "view": "brief", "limit": 2, "seen_ids": [1]},
+                )
+                self.assertFalse(first.is_error, response_text(first))
+                page = json.loads(response_text(first))
+                self.assertEqual(page["seen_excluded"], 1)
+                self.assertTrue(all("comparison" not in c for c in page["items"]))
+                more = await client.call_tool(
+                    "results", {"plan_id": p, "cursor": page["cursor"]}
+                )
+                self.assertFalse(more.is_error, response_text(more))
+                self.assertTrue(
+                    all(
+                        "comparison" not in c
+                        for c in json.loads(response_text(more))["items"]
+                    )
+                )
+                for args in (
+                    {"view": "invalid"},
+                    {"seen_ids": [True]},
+                    {"seen_ids": [0]},
+                    {"seen_ids": [1] * 1001},
+                    {"view": "brief", "compact": False},
+                ):
+                    with self.subTest(args=str(args)[:80]):
+                        invalid = await client.call_tool(
+                            "results", {"plan_id": p, **args}
+                        )
+                        self.assertTrue(invalid.is_error)
+
+        asyncio.run(run())
 
     def test_description_fault_stays_for_host_review(self):
         p = self.prepare([], rules=api.Rules(unit_default="piece"))

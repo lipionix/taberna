@@ -104,29 +104,29 @@ Use `review_batch(plan_id=..., items=[...])` for up to 25 reviews per call. Inva
 WORKFLOWS_GUIDE = """# Taberna: End-to-End Workflows
 
 ## 1. Initial discovery
-1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad `categories`, and `ranked` queries. Put short or ambiguous slang queries in `ranked: [{"query": "...", "category_id": ...}]` (using `categories_seen`) instead of broad `queries`. Pass declarative `rules` for the target category.
+1. Call `plan(config=...)` with RU/KK queries, transliterations, typos, broad categories and ranked queries. Use rules.extract with title_first for canonical models and params for new/used state when reported. List relevant keys in compare_keys and set unit_default when clear. Built-in condition distinguishes working/faulty/unknown; price_unit is always compared.
 2. Call `sync(plan_id=..., budget=8)` and inspect `status` (`run.todo`, `run.gaps`, `run.coverage.segment_states`, `categories_seen`). Note that `run.error == "request budget"` is a normal pause when `budget` HTTP requests are reached (not a failure); continue with `sync(plan_id=..., mode="resume", budget=...)`. For interactive searches, keep the first pass fast (~20–40 HTTP requests total), check `categories_seen` to drop obvious noise (`category_id` or `exclude_categories`/`require_categories` on `plan(replace=...)`), and report initial findings before running deep resumes or control plans.
    The sync budget does not count HTTP requests made separately by `offer_photos`.
 3. If any segments are `unresolved` after partial failures, call `sync(plan_id=..., mode="retry")`.
-4. Start with `results(plan_id=..., group="pending")`. Inspect `match`, `unpriced` and `check` as needed. Keep `remaining` / `coverage_summary.remaining` (pending `sync` segment tasks) distinct from `remaining_items` (unread local cards in the current snapshot). `results(text=...)` uses normalized prefix search (e.g. `"узк"` matches `"узкая"`/`"узкую"`). To paginate with `cursor`, pass only `plan_id` and `cursor` without repeating filters. Note that `match` listings with fewer than 3 comparable peers (or narrow `compare_keys`) land in `group="unpriced"`, even though `visible_decisions.match` counts them. When the user gives a budget, filter with `max_price`. Check `unpriced_excluded` and repeat with `include_unpriced=true` for missing prices across groups. Review `group="unpriced"` separately for matches without a discount estimate. Non-Almaty `match` listings without confirmed savings after shipping are routed to `group="check"`, so `group="check"` may exceed `visible_decisions.check`. For personal searches with other cities enabled, disclose warnings when a Kazakhstan-wide median replaces a sparse Almaty sample. On OLX.kz, `price_type="arranged"` means a price with bargaining enabled (often still a real numeric price) — do not pass `exclude_arranged=true` if you want negotiable listings. Use `min_price`/`max_price`, `category_id`, `sort`, and single-token/phrase `text` (avoid boolean `OR` syntax) to slice large snapshots when `truncated: true`. For tail checks on large snapshots, slice `results(group="check", sort="price_asc", min_price=...)` (with a sensible `min_price` to skip trinkets) and `group="unpriced"` with `sort="price_asc"`. Never report a shortlist as complete without disclosing `remaining_items`, `unfinished_full`, `run.error`, and `run.gaps`.
-5. Pass `compact=false` to `results` for top-level `coverage` and `gaps` (in `status`, they live inside `run`). Note that `plan` returns `{"id": ...}` (pass it as `plan_id` to other tools).
+4. Scan `results(plan_id=..., group="pending", view="brief")`. Also inspect unpriced and check even when match is empty. Search individual title variants with `results(text=..., view="brief")`. Text uses normalized FTS prefixes; avoid boolean OR. Deduplicate overlapping IDs. For a second plan use new_to_plan and inspect overlap. For a small set of already-read IDs, seen_ids skips those cards after pricing and reports seen_excluded.
+5. Continue a snapshot with `results(plan_id=..., cursor=...)`. Check remaining_items for unread cards and remaining for crawl tasks. Disclose unfinished_full, run.error and run.gaps. Pass compact=false without view=brief for full cards and coverage/gaps. Plan returns id, used as plan_id.
 
-`compact=true` only uses brief cards for `group="pending"`. Brief cards put `discount_pct` and `criteria` at the top level when available; other groups return full cards with these fields under `comparison`. Keep `limit` moderate for full cards. `visible_decisions` reflects the applied filters and counts decisions before group routing.
+The brief view works across groups and preserves its view with the cursor. numeric_specs_unconfirmed means requested numerical specifications were not confirmed. Without view, compact=true keeps the legacy pending-only compact format. visible_decisions counts decisions before group routing. Match requires three independent peers; matching listings without a discount estimate appear in unpriced.
 
 ## 2. Control plan cross-check
 1. Create a second plan with alternative wording, bare brand/feature queries, and target `categories_seen`.
 2. Sync the control plan.
-3. Call `results(plan_id=<control>, new_to_plan=<main>)` (and `group="check"`). Inspect `overlap` (`common`, `only_here`, `only_other`).
+3. Call `results(plan_id=<control>, new_to_plan=<main>, view="brief")` and check unpriced and check. Inspect `overlap` (`common`, `only_here`, `only_other`).
 
 ## 3. Queue triage
-1. Fetch `results(plan_id=..., group="pending", limit=15)`.
-2. Use the compact priority, reason, and `price_mentions` clues to select promising or uncertain IDs. Inspect their details in batch via `offers(plan_id=..., offer_ids=[...])` (returns `{"revision", "offers", "missing"}` with `analysis`, `comparison`, `region`/`district` when reported, `seller_id`, `seller_type`, plan-level `same_seller_count` when >1, and `photos_total`, no photo URLs).
-   `seller_type="private"` does not rule out an undeclared reseller. Check listing text and `same_seller_count` when available.
-3. Call `offer(plan_id=..., offer_id=...)` (returns `{"offer": {...}, "comparison": ..., "revision": ..., "photos_total": ...}` — `revision` and `photos_total` are top-level in `offer()`, per-item in `offers()`) only when you need `comparison`, `same_seller`, `possible_reposts`, or `include_history=true` (`offer.seller_type` indicates `"private"` or `"business"` when reported).
+1. Fetch `results(plan_id=..., group="pending", view="brief", limit=15)`.
+2. Use priority, risk and price_mentions to select promising or uncertain IDs. Fetch details together with `offers(plan_id=..., offer_ids=[...])` for up to 25 IDs. Inspect descriptions, params, analysis and comparison.
+   A private seller label does not rule out resale; check same_seller_count.
+3. Recheck the cheapest unopened hits for each shortlisted model anywhere in the title, including joined suffixes. Avoid category-word or title-prefix gates. Verify discount_pct against comparison.count, criteria, median and warnings in offers. Call `offer` for full comparison examples, same-seller listings, possible reposts or history. A discount compares asking prices and remains unverified.
 4. Selectively inspect photos of finalists or uncertain listings with `offer_photos(plan_id=..., offer_id=..., indices=..., limit=..., max_dim=...)` — do not call it on the whole `pending` queue. Use `photos_total` from `offers()` and `photos[]` metadata (`{width}x{height}` `link` template, `width`, `height`) from `offer()` to choose frames and resolution (up to `max_dim=1600` for small labels).
 5. Save decisions in batch via `review_batch(plan_id=..., items=[...])`. Refresh pending for the updated queue. Use a cursor only for continuing a frozen snapshot.
-6. The default order mixes relevance, comparable discounts, uncertain signals, sparse photo-backed listings, new arrivals and older candidates. Exclusions remain auditable at the end. Explicit sorting overrides the mix. Pass compact=false for full pending cards.
-7. **Raw/sparse listings tactic**: compact cards expose `priority`, `reason`, `photos_total`, `description_len`, `seller_type` (`"private"` / `"business"` when reported), `region`/`district` (when reported), plan-level `same_seller_count` (when >1 across active listings in the current revision), `price_mentions`, and `price_type`. Entries with `priority="sparse"` (field is `priority`, not `lane`) point to poorly described photo-backed private offers worth checking. Open the card and call `offer_photos` to read labels, stickers, or spec screens — keep `photo_checked: true` strictly for photos actually viewed.
+6. The default order mixes relevance, discounts, uncertain, sparse, new and older listings. Exclusions remain auditable at the end. Sorting overrides this order.
+7. Listings marked priority="sparse" have limited text and photos. Inspect selected photos to verify model and condition. Set photo_checked=true only for photos actually viewed.
 
 ## 4. Resale evaluation (Almaty only)
 1. Create a plan with `mode: "resale"` (cannot set `other_cities: true`).
@@ -165,10 +165,10 @@ def prompt_search_personal(goal: str, budget_kzt: str = "") -> str:
         f"Find personal-use OLX.kz listings for: {goal}.{budget_note}\n"
         "1. Clarify only decisive attributes.\n"
         "2. Read taberna://guide/rules if needed, then create a plan with RU/KK queries, "
-        "ranked queries, broad categories, and declarative rules with unit_default when clear.\n"
+        "ranked queries, broad categories, and rules.extract/compare_keys for model and state, with unit_default when clear.\n"
         "3. Sync within budget; retry unresolved segments with sync(mode='retry').\n"
         "4. Check categories_seen and run a control plan with results(new_to_plan=...).\n"
-        "5. Start with results(group='pending') and triage selected listings (including priority='sparse' photo-backed offers with small description_len and photos_total > 0) with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract). When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
+        "5. Scan results(group='pending', view='brief'), unpriced and check; triage selected listings (including priority='sparse' photo-backed offers) with offers + offer_photos on finalists + review_batch (read taberna://guide/review-contract). When remaining_items > 0, check results(group='check', view='brief', sort='price_asc', min_price=...).\n"
         "6. Report matches, unpriced/remote options, gaps, remaining_items, and concrete seller questions. "
         "Do not call watch unless asked."
     )
@@ -185,7 +185,7 @@ def prompt_evaluate_resale(goal: str, target_profit_kzt: str = "") -> str:
         "1. Create a plan with mode='resale', other_cities=false, RU/KK queries, ranked queries, "
         "categories, and declarative rules with unit_default when clear (see taberna://guide/rules).\n"
         "2. Sync and verify coverage/gaps; run a control plan with new_to_plan.\n"
-        "3. Start with results(group='pending'). Triage selected listings (including priority='sparse' photo-backed offers with small description_len and photos_total > 0) with offers + review_batch. When remaining_items > 0, check results(group='check', sort='price_asc', min_price=...).\n"
+        "3. Scan results(group='pending', view='brief'), unpriced and check. Triage selected listings (including priority='sparse' photo-backed offers) with offers + review_batch. When remaining_items > 0, check results(group='check', view='brief', sort='price_asc', min_price=...).\n"
         "4. For top candidates, inspect photos with offer_photos(...) if needed, then call offer(scenario=...) with grounded resale_price, resale_basis, "
         "costs, shipping, and minimum_profit without editing the plan.\n"
         "5. Report break-even, walk-away price, downside, seller questions, and unverified ask warnings."
@@ -196,7 +196,7 @@ def prompt_triage_queue(plan_id: str) -> str:
     return (
         f"Triage the pending review queue for Taberna plan {plan_id}.\n"
         "1. Read taberna://guide/review-contract.\n"
-        f"2. Call results(plan_id={plan_id}, group='pending', limit=15) — pay attention to priority='sparse' listings (small description_len, photos_total > 0, priority/reason/price_mentions/same_seller_count), and check results(group='check', sort='price_asc', min_price=...) if remaining_items > 0.\n"
+        f"2. Call results(plan_id={plan_id}, group='pending', view='brief', limit=15) — pay attention to priority='sparse' listings (photos_total > 0, priority/price_mentions/same_seller_count), and check results(group='check', view='brief', sort='price_asc', min_price=...) if remaining_items > 0.\n"
         "3. For selected candidates load full text and params via offers(plan_id=..., offer_ids=[...]).\n"
         "4. Use offer(...) for any item needing comparison, same_seller, possible_reposts, or history; use offer_photos(...) selectively on finalists/uncertain items before setting photo_checked=true.\n"
         "5. Save decisions in batch via review_batch(plan_id=..., items=[...]) with exact quotes in evidence.\n"

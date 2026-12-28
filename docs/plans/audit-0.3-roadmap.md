@@ -107,9 +107,8 @@
 
 ## Батч 4 — Токеномика и UX интерактивного поиска в MCP *(требует согласования контракта MCP)*
 
-- [ ] **4.1. Компактные карточки (`brief()`) для всех групп при `results(..., compact=True)`**
-  - Файлы: `src/taberna/catalog.py`, `src/taberna/market/queue.py`, `src/taberna/api.py`, `src/taberna/schemas.py`.
-  - Распространить `brief()` на `match`, `check`, `exclude`, `all`, `unpriced` при `compact=True` (с `url` и `duplicate_of` где нужно), оставив `compact=False` для полных карточек. Ожидаемая экономия: **50–60% токенов ответов** (вместо 48–52 KB на вызов).
+- [x] **4.1. Краткий просмотр всех групп и пропуск просмотренных ID**
+  - В `results` согласован отдельный `view="brief"`. Это сохраняет полные карточки существующим клиентам вне очереди `pending`. Для первичного отбора использовать `brief`, затем `offers` для проверки. `seen_ids` применяется после расчёта цен, подходит для пересекающихся запросов. Результаты проверки на снимке и ограничения — в [оценке очереди](../QUEUE_EVALUATION.md).
 
 - [ ] **4.2. Фильтр `seller_type` в `results()`**
   - Файлы: `src/taberna/api.py`, `src/taberna/catalog.py`, `src/taberna/schemas.py`.

@@ -19,6 +19,8 @@ from .evidence import (
 )
 from .profile import OLX_KZ_PROFILE, MarketProfile, category_id
 
+NUMERIC_UNCONFIRMED = "Числовые характеристики запроса не подтверждены"
+
 GENERIC_STOP = {
     "для",
     "себя",
@@ -390,7 +392,7 @@ def _match_target(
         ):
             return (
                 "check",
-                "Числовые характеристики запроса не подтверждены",
+                NUMERIC_UNCONFIRMED,
                 "Уточните модель и характеристики товара.",
             )
         # A common capacity alone cannot confirm a named item.

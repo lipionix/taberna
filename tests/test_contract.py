@@ -36,6 +36,8 @@ EXPECTED_TOOLS = {
             "exclude_arranged",
             "sort",
             "compact",
+            "view",
+            "seen_ids",
         },
     ),
     "offer": ({"plan_id", "offer_id"}, {"scenario", "include_history"}),

@@ -26,6 +26,7 @@ _BRACE_QUANT = re.compile(r"\{(\d+)(?:,(\d*))?\}")
 OFFER_LIST_LIMIT = 20
 OFFER_REVIEWS_LIMIT = 10
 VIEW_TTL_SECONDS = 900
+SEEN_IDS_LIMIT = 1000
 
 PHOTO_DEFAULT_LIMIT = 3
 PHOTO_MAX_COUNT = 4
@@ -58,6 +59,7 @@ EvidenceValue = str | EvidenceItem | list[str | EvidenceItem]
 PlanId = Annotated[PositiveInt, Field(description="Plan ID.")]
 TargetPlanId = Annotated[PositiveInt, Field(description="Target plan ID.")]
 OfferId = Annotated[PositiveInt, Field(description="Listing ID.")]
+SeenId = Annotated[int, Field(gt=0, strict=True)]
 TargetOfferId = Annotated[PositiveInt, Field(description="Target listing ID.")]
 SyncBudget = Annotated[
     int,
@@ -545,6 +547,14 @@ class ResultsOut(TypedDict):
         Field(
             description="Count of price=null listings excluded by min_price/max_price before final group routing."
         ),
+    ]
+    seen_excluded: NotRequired[
+        Annotated[
+            int,
+            Field(
+                description="Cards skipped by seen_ids after pricing and group routing."
+            ),
+        ]
     ]
     source: str
     snapshot: float

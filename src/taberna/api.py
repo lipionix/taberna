@@ -13,6 +13,7 @@ from .market import OLX_KZ_PROFILE
 from .reviews import save_review, save_review_batch
 from .schemas import (
     PHOTO_DEFAULT_MAX_DIM,
+    SEEN_IDS_LIMIT,
     Config,
     EventsOut,
     ExtractRule,
@@ -43,6 +44,7 @@ from .schemas import (
     ReviewUnit,
     ReviewVersion,
     Rules,
+    SeenId,
     StatusOut,
     SyncBudget,
     SyncMode,
@@ -458,7 +460,7 @@ def results(
     text: Annotated[
         str,
         Field(
-            description="Optional local FTS5 full-text filter (use tokens/phrases; avoid boolean OR queries)."
+            description="Local FTS5 prefix filter. Search title variants separately; avoid boolean OR."
         ),
     ] = "",
     limit: Annotated[
@@ -504,7 +506,7 @@ def results(
     compact: Annotated[
         bool,
         Field(
-            description="True (default) returns coverage_summary and uses brief cards only for group=pending. Other groups return full cards; keep limit moderate. False returns full cards, coverage and gaps."
+            description="True (default) returns coverage_summary and legacy compact pending cards. False returns full cards, coverage and gaps; incompatible with view=brief."
         ),
     ] = True,
     include_unpriced: Annotated[
@@ -513,8 +515,21 @@ def results(
             description="Include listings with price=null when min_price/max_price is set."
         ),
     ] = False,
+    view: Annotated[
+        Literal["brief"] | None,
+        Field(
+            description="Use brief for low-context scanning across all groups. Omit to inherit the cursor view or use legacy output. Load selected IDs with offers."
+        ),
+    ] = None,
+    seen_ids: Annotated[
+        list[SeenId] | None,
+        Field(
+            max_length=SEEN_IDS_LIMIT,
+            description="Optional IDs already read, skipped after peer pricing. At most 1000; report seen_excluded. Prefer cursor for ordinary pagination.",
+        ),
+    ] = None,
 ) -> ResultsOut:
-    """Local read (0 HTTP); req: plan_id (limit 1..50, def 15; max_price/text/new_to_plan; cursor). Returns {items, total}. Also returns remaining_items, truncated, cursor, overlap. No offset param. Check unpriced_excluded and use include_unpriced=true to keep missing prices. Filters/sort apply after peer pricing; price_mentions are unverified text."""
+    """Local read (0 HTTP); req: plan_id, limit 1..50. Scan with view=brief; use offers for details. Continue with cursor. Check remaining_items, coverage_summary and unpriced_excluded. Filters do not shrink the peer pool. Price mentions are unverified."""
     with connect() as db:
         return catalog.results_page(
             db,
@@ -531,6 +546,8 @@ def results(
             exclude_arranged=exclude_arranged,
             sort=sort,
             compact=compact,
+            view=view,
+            seen_ids=seen_ids,
         )
 
 
