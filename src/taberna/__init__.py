@@ -1,10 +1,3 @@
-"""Taberna package metadata."""
+"""Taberna: local OLX.kz search, price comparison, and triage via MCP and CLI."""
 
-from importlib.metadata import PackageNotFoundError, version
-
-try:
-    __version__ = version("taberna")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
-
-__all__ = ["__version__"]
+__version__ = "0.4.0"

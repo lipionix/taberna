@@ -1,165 +1,153 @@
+"""MCP stdio server and minimal CLI entrypoint."""
+
 import argparse
 import base64
 import functools
-import inspect
 import json
 import os
 import sqlite3
 import sys
+import time
 from importlib.resources import files
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Any
 
-from pydantic import validate_call
+from pydantic import PositiveInt, validate_call
 
-from . import __version__, guides
-from .api import (
+from . import __version__, olx
+from .db import backup_db, clear_access, connect, dump, home, plan_row, read_access
+from .tools import (
     TOOLS,
-    StatusOut,
-    load_offer_photos,
-    plans,
-    run_sync,
-    status,
-)
-from .api import read_plan as get_plan
-from .db import dump
-from .schemas import (
-    PHOTO_DEFAULT_MAX_DIM,
-    OfferPhotosOut,
+    Budget,
     PhotoIndices,
     PhotoLimit,
     PhotoMaxDim,
-    PlanId,
-    SyncBudget,
-    SyncMode,
-    TargetOfferId,
-    TargetPlanId,
+    VerifyIds,
+    run_sync,
 )
 
 INSTRUCTIONS = (
     files("taberna").joinpath("instructions.md").read_text(encoding="utf-8").strip()
 )
 
-
-def _tool_annotations():
-    from mcp.types import ToolAnnotations
-
-    read_only = ToolAnnotations(
-        read_only_hint=True,
-        destructive_hint=False,
-        idempotent_hint=True,
-        open_world_hint=False,
-    )
-    idempotent_write = ToolAnnotations(
-        read_only_hint=False,
-        destructive_hint=False,
-        idempotent_hint=True,
-        open_world_hint=False,
-    )
-    destructive_write = ToolAnnotations(
-        read_only_hint=False,
-        destructive_hint=True,
-        idempotent_hint=False,
-        open_world_hint=False,
-    )
-    external_read = ToolAnnotations(
-        read_only_hint=True,
-        destructive_hint=False,
-        idempotent_hint=True,
-        open_world_hint=True,
-    )
-    external_sync = ToolAnnotations(
-        read_only_hint=False,
-        destructive_hint=False,
-        idempotent_hint=False,
-        open_world_hint=True,
-    )
-    return {
-        "plans": read_only,
-        "status": read_only,
-        "results": read_only,
-        "offer": read_only,
-        "offer_photos": external_read,
-        "offers": read_only,
-        "events": read_only,
-        "mark": idempotent_write,
-        "review": idempotent_write,
-        "review_batch": idempotent_write,
-        "plan": destructive_write,
-        "watch": destructive_write,
-        "sync": external_sync,
-    }
+_MIME_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 
 
-def _wrap_tool(fn):
+def _wrap(fn):
     from mcp.server.mcpserver.exceptions import ToolError
 
     @functools.wraps(fn)
-    def wrapped(*args, **kwargs):
+    def wrapped(*args: Any, **kwargs: Any) -> str:
         try:
-            return fn(*args, **kwargs)
+            return dump(fn(*args, **kwargs))
         except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
             raise ToolError(str(exc)) from exc
 
     return wrapped
 
 
-def _register_sync(server, annotation, doc: str) -> None:
+def _build_server():
     import anyio
-    from mcp.server.mcpserver import Context
+    from mcp.server.mcpserver import Context, MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import (
+        CallToolResult,
+        ContentBlock,
+        ImageContent,
+        TextContent,
+        ToolAnnotations,
+    )
+
+    server = MCPServer(
+        "Taberna",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        log_level="WARNING",
+    )
+
+    ro = ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+    rw = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+    destructive = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+    ext_ro = ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+    ext_rw = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+    ann = {
+        "plans": ro,
+        "search": ro,
+        "offers": ro,
+        "plan": rw,
+        "delete_plan": destructive,
+        "review": rw,
+        "photos": ext_ro,
+        "sync": ext_rw,
+    }
 
     async def sync_tool(
-        plan_id: PlanId,
+        plan_id: PositiveInt,
         ctx: Context,
-        budget: SyncBudget = 8,
-        mode: SyncMode = "resume",
-    ) -> StatusOut:
+        budget: Budget = 15,
+        reset: bool = False,
+        verify_ids: VerifyIds = None,
+    ) -> str:
         def report(done: int, total: int, message: str) -> None:
             anyio.from_thread.run(ctx.report_progress, done, total, message)
 
-        def run() -> StatusOut:
+        def run() -> dict[str, Any]:
             try:
-                return run_sync(plan_id, budget, mode, progress=report)
+                return run_sync(
+                    plan_id,
+                    budget=budget,
+                    reset=reset,
+                    verify_ids=verify_ids,
+                    progress=report,
+                )
             except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
                 raise ToolError(str(exc)) from exc
 
-        return await anyio.to_thread.run_sync(run)
+        return dump(await anyio.to_thread.run_sync(run))
 
-    sync_tool.__doc__ = doc
-    server.tool(
-        name="sync",
-        annotations=annotation,
-        structured_output=True,
-    )(sync_tool)
-
-
-def _register_offer_photos(server, annotation, doc: str) -> None:
-    import anyio
-    from mcp.server.mcpserver.exceptions import ToolError
-    from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent
-
-    async def offer_photos_tool(
-        plan_id: TargetPlanId,
-        offer_id: TargetOfferId,
+    async def photos_tool(
+        plan_id: PositiveInt,
+        offer_id: PositiveInt,
         indices: PhotoIndices = None,
         limit: PhotoLimit = None,
-        max_dim: PhotoMaxDim = PHOTO_DEFAULT_MAX_DIM,
-    ) -> Annotated[CallToolResult, OfferPhotosOut]:
+        max_dim: PhotoMaxDim = olx.PHOTO_DEFAULT_MAX_DIM,
+    ) -> CallToolResult:
         def run():
             try:
-                return load_offer_photos(
-                    plan_id,
-                    offer_id,
-                    indices=indices,
-                    limit=limit,
-                    max_dim=max_dim,
+                return olx.load_offer_photos(
+                    plan_id, offer_id, indices=indices, limit=limit, max_dim=max_dim
                 )
             except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
                 raise ToolError(str(exc)) from exc
 
         meta, images = await anyio.to_thread.run_sync(run)
-        content: list[ContentBlock] = [TextContent(type="text", text=dump(meta))]
-        content.extend(
+        blocks: list[ContentBlock] = [TextContent(type="text", text=dump(meta))]
+        blocks.extend(
             ImageContent(
                 type="image",
                 data=base64.b64encode(img.data).decode("ascii"),
@@ -167,197 +155,187 @@ def _register_offer_photos(server, annotation, doc: str) -> None:
             )
             for img in images
         )
-        return CallToolResult(content=content, structured_content=dict(meta))
+        return CallToolResult(content=blocks)
 
-    offer_photos_tool.__doc__ = doc
-    server.tool(
-        name="offer_photos",
-        annotations=annotation,
-        structured_output=True,
-    )(offer_photos_tool)
-
-
-def _register_resources(server) -> None:
-    for uri, (name, description, content) in guides.RESOURCE_GUIDES.items():
-
-        def make_reader(text: str):
-            def read_guide() -> str:
-                return text
-
-            return read_guide
-
-        server.resource(
-            uri,
-            name=name,
-            description=description,
-            mime_type="text/markdown",
-        )(make_reader(content))
-
-    @server.resource(
-        "taberna://plans",
-        name="plans-list",
-        description="Current saved plans including paused and archived searches (JSON).",
-        mime_type="application/json",
-    )
-    def read_plans() -> str:
-        return dump(plans())
-
-    @server.resource(
-        "taberna://plan/{plan_id}",
-        name="plan-detail",
-        description="Saved configuration and state for a single plan ID (JSON).",
-        mime_type="application/json",
-    )
-    def read_plan(plan_id: str) -> str:
-        from mcp.server.mcpserver.exceptions import ResourceNotFoundError
-
-        try:
-            return dump(get_plan(int(plan_id)))
-        except ValueError as exc:
-            raise ResourceNotFoundError(str(exc)) from exc
-
-    @server.resource(
-        "taberna://status/{plan_id}",
-        name="plan-status",
-        description="Current run status, coverage, gaps, categories_seen, items_in_scope, and pending_reviews for a plan ID (JSON).",
-        mime_type="application/json",
-    )
-    def read_status(plan_id: str) -> str:
-        from mcp.server.mcpserver.exceptions import ResourceNotFoundError
-
-        try:
-            return dump(status(int(plan_id)))
-        except ValueError as exc:
-            raise ResourceNotFoundError(str(exc)) from exc
-
-
-def _register_prompts(server) -> None:
-    server.prompt(
-        name="search_personal",
-        description="End-to-end personal search workflow on OLX.kz with control plan and triage.",
-    )(guides.prompt_search_personal)
-    server.prompt(
-        name="evaluate_resale",
-        description="End-to-end Almaty resale evaluation workflow with break-even scenarios.",
-    )(guides.prompt_evaluate_resale)
-    server.prompt(
-        name="triage_queue",
-        description="Batch-triage pending listings using offers and review_batch.",
-    )(guides.prompt_triage_queue)
-    server.prompt(
-        name="check_updates",
-        description="Check active monitoring status and new events for a plan.",
-    )(guides.prompt_check_updates)
-    server.prompt(
-        name="compare_shortlist",
-        description="Compare 2–5 listings in one plan. Pass comma-separated offer_ids.",
-    )(guides.prompt_compare_shortlist)
-
-
-def _build_server():
-    from mcp.server.mcpserver import MCPServer
-    from mcp.server.mcpserver.exceptions import ToolError
-
-    class _StrictMCPServer(MCPServer):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
-            self._allowed_args: dict[str, frozenset[str]] = {}
-
-        async def list_tools(self):
-            tools = await super().list_tools()
-            return [
-                t.model_copy(
-                    update={
-                        "input_schema": {
-                            **(t.input_schema or {}),
-                            "additionalProperties": False,
-                        }
-                    }
-                )
-                for t in tools
-            ]
-
-        async def call_tool(
-            self,
-            name: str,
-            arguments: dict[str, Any],
-            context: Any = None,
-        ):
-            allowed = self._allowed_args.get(name)
-            if allowed is not None and isinstance(arguments, dict):
-                unknown = sorted(set(arguments) - allowed)
-                if unknown:
-                    allowed_label = ", ".join(sorted(allowed)) or "(none)"
-                    raise ToolError(
-                        f"Error executing tool {name}: Unexpected argument(s): "
-                        f"{', '.join(unknown)}. Allowed: {allowed_label}"
-                    )
-            return await super().call_tool(name, arguments, context)
-
-    annotations = _tool_annotations()
-    server = _StrictMCPServer(
-        "Taberna",
-        version=__version__,
-        instructions=INSTRUCTIONS,
-        log_level="WARNING",
-    )
     for fn in TOOLS:
-        server._allowed_args[fn.__name__] = frozenset(inspect.signature(fn).parameters)
         if fn.__name__ == "sync":
-            _register_sync(server, annotations["sync"], fn.__doc__ or "")
-            continue
-        if fn.__name__ == "offer_photos":
-            _register_offer_photos(
-                server, annotations["offer_photos"], fn.__doc__ or ""
+            sync_tool.__doc__ = fn.__doc__
+            server.tool(name="sync", annotations=ann["sync"], structured_output=False)(
+                sync_tool
             )
-            continue
-        server.tool(
-            name=fn.__name__,
-            annotations=annotations[fn.__name__],
-            structured_output=True,
-        )(_wrap_tool(fn))
-    _register_resources(server)
-    _register_prompts(server)
+        elif fn.__name__ == "photos":
+            photos_tool.__doc__ = fn.__doc__
+            server.tool(
+                name="photos", annotations=ann["photos"], structured_output=False
+            )(photos_tool)
+        else:
+            server.tool(
+                name=fn.__name__, annotations=ann[fn.__name__], structured_output=False
+            )(_wrap(fn))
     return server
 
 
-def main():
+def _doctor() -> dict[str, Any]:
+    with connect() as db:
+        counts = {
+            t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("plans", "offers", "history", "plan_items")
+        }
+        return {
+            "version": __version__,
+            "home": str(home()),
+            "curl": olx.curl_info(),
+            "fixture": olx.fixture_path() is not None,
+            "access": read_access(db),
+            "counts": counts,
+        }
+
+
+def _unblock() -> dict[str, Any]:
+    with connect() as db:
+        access = clear_access(db)
+        return {"ok": True, "access": access}
+
+
+def _watch(data: dict[str, Any]) -> None:
+    plan_id = int(data["plan_id"])
+    budget = int(data.get("budget", 5))
+    interval = max(10, int(data.get("interval", 300)))
+    max_runs = int(data.get("max_runs", 0))
+    if plan_id <= 0 or not 1 <= budget <= 100 or max_runs < 0:
+        raise ValueError("Invalid watch parameters")
+    with connect() as db:
+        plan_row(db, plan_id)
+
+    runs = 0
+    next_reset = True
+    try:
+        while True:
+            runs += 1
+            sleep_for = interval
+            try:
+                res = run_sync(plan_id, budget=budget, reset=next_reset)
+                next_reset = bool(res.get("done"))
+                access = res.get("access") or {}
+                event: dict[str, Any] = {
+                    "run": runs,
+                    "ts": round(time.time(), 1),
+                    "plan_id": plan_id,
+                    "done": res["done"],
+                    "remaining_tasks": res["remaining_tasks"],
+                    "added": res["added"],
+                    "updated": res["updated"],
+                    "new_offer_ids": res["new_offer_ids"],
+                    "price_drops": res["price_drops"],
+                    "error": res["error"],
+                }
+                if access.get("blocked"):
+                    event["stopped"] = "blocked"
+                    print(dump(event), flush=True)
+                    break
+                retry_until = float(access.get("retry", 0.0))
+                wait_retry = int(retry_until - time.time()) + 1
+                if wait_retry > sleep_for:
+                    sleep_for = wait_retry
+                print(dump(event), flush=True)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                msg = str(exc)
+                print(
+                    dump(
+                        {
+                            "run": runs,
+                            "ts": round(time.time(), 1),
+                            "plan_id": plan_id,
+                            "error": msg,
+                        }
+                    ),
+                    flush=True,
+                )
+                if f"Plan {plan_id} not found" in msg:
+                    break
+            if max_runs and runs >= max_runs:
+                break
+            time.sleep(sleep_for)
+    except KeyboardInterrupt:
+        pass
+
+
+def _cli_photos(data: dict[str, Any], save_dir: str | None) -> dict[str, Any]:
+    def _validate(
+        plan_id: PositiveInt,
+        offer_id: PositiveInt,
+        indices: PhotoIndices = None,
+        limit: PhotoLimit = None,
+        max_dim: PhotoMaxDim = olx.PHOTO_DEFAULT_MAX_DIM,
+    ) -> tuple[dict[str, Any], list[olx.LoadedPhoto]]:
+        return olx.load_offer_photos(
+            plan_id, offer_id, indices=indices, limit=limit, max_dim=max_dim
+        )
+
+    meta, images = validate_call(_validate)(**data)
+    if save_dir:
+        out_dir = Path(save_dir).expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        saved_files: list[str] = []
+        oid = meta["offer_id"]
+        for img in images:
+            ext = _MIME_EXT.get(img.mime_type, "bin")
+            dest = out_dir / f"{oid}_{img.index}.{ext}"
+            dest.write_bytes(img.data)
+            saved_files.append(str(dest))
+        meta["saved_files"] = saved_files
+    return meta
+
+
+def main() -> None:
     os.umask(0o077)
     actions = {f.__name__: f for f in TOOLS}
     parser = argparse.ArgumentParser(
-        description="Taberna · OLX.kz",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="\n".join(f"{k}: {f.__doc__}" for k, f in actions.items()),
+        description="Taberna — local OLX.kz search via MCP and CLI"
     )
     parser.add_argument("--version", action="version", version=f"taberna {__version__}")
     parser.add_argument(
-        "action",
-        choices=[*actions, "mcp", "worker", "doctor", "export", "backup", "restore"],
+        "action", choices=[*actions, "mcp", "doctor", "unblock", "watch", "backup"]
     )
     parser.add_argument(
-        "args",
-        nargs="?",
-        help="JSON object (or - for stdin); file path for backup/restore",
+        "args", nargs="?", help="JSON object (or - for stdin); output path for backup"
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--save-dir",
+        dest="save_dir",
+        help="Directory to save downloaded images (for `photos` CLI action)",
+    )
+    parsed = parser.parse_args()
     try:
-        if args.action == "mcp":
+        if parsed.action == "mcp":
             _build_server().run()
             return
-        if args.action in actions:
-            data = json.loads(
-                sys.stdin.read() if args.args == "-" else args.args or "{}"
-            )
-            if not isinstance(data, dict):
-                raise ValueError("Expected JSON object")
-            result = validate_call(actions[args.action])(**data)
-        else:
-            from .ops import command
-
-            result = command(args.action, args.args)
+        if parsed.action == "doctor":
+            print(dump(_doctor()))
+            return
+        if parsed.action == "unblock":
+            print(dump(_unblock()))
+            return
+        if parsed.action == "backup":
+            if not parsed.args:
+                raise ValueError("Specify backup destination path")
+            dest = backup_db(Path(parsed.args))
+            print(dump({"ok": True, "path": str(dest)}))
+            return
+        raw = sys.stdin.read() if parsed.args == "-" else (parsed.args or "{}")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        if parsed.action == "watch":
+            _watch(data)
+            return
+        if parsed.action == "photos":
+            print(dump(_cli_photos(data, parsed.save_dir)))
+            return
+        result = validate_call(actions[parsed.action])(**data)
         print(dump(result))
-    except (ValueError, OSError, sqlite3.Error, OverflowError) as e:
-        print(dump({"error": str(e)}), file=sys.stderr)
+    except (ValueError, KeyError, OSError, sqlite3.Error, OverflowError) as exc:
+        print(dump({"error": str(exc)}), file=sys.stderr)
         sys.exit(1)
 
 

@@ -1,101 +1,187 @@
-"""One private SQLite store. Times are UTC Unix seconds."""
+"""Minimal SQLite WAL + FTS5 storage for Taberna."""
+
+from __future__ import annotations
 
 import fcntl
 import json
 import os
+import re
 import sqlite3
-import time
-from collections.abc import Callable, Generator
+import unicodedata
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, cast
+from tempfile import TemporaryDirectory
+from typing import Any
 
-from .types import AccessState, PlanRow
-
-SCHEMA_VERSION = 3
-SUPPORTED_VERSIONS = (1, 2, 3)
-V3_INDEXES = (
-    "offers_seller",
-    "items_plan_scope",
-    "runs_plan_rev_mode",
-    "events_plan_seq",
-)
-
-TABLES = [
-    "plans",
-    "offers",
-    "history",
-    "updates",
-    "items",
-    "reviews",
-    "runs",
-    "hits",
-    "events",
-]
-
-JSON_COLUMNS: dict[str, tuple[str, ...]] = {
-    "plans": ("config",),
-    "offers": ("body",),
-    "history": ("body",),
-    "reviews": ("result",),
-    "runs": ("todo", "segments"),
-    "events": ("payload",),
-}
+SCHEMA_VERSION = 5
 
 SCHEMA = f"""
-CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, config TEXT, revision INTEGER DEFAULT 1,
- state TEXT DEFAULT 'once', baseline INTEGER DEFAULT 1, checked REAL, full REAL, paused REAL);
-CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, version INTEGER, first_seen REAL, last_seen REAL, body TEXT);
-CREATE INDEX IF NOT EXISTS offers_seller ON offers(json_extract(body,'$.seller_id'));
-CREATE TABLE IF NOT EXISTS history(id INTEGER,version INTEGER,seen REAL,body TEXT,PRIMARY KEY(id,version));
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY,
+    goal TEXT NOT NULL,
+    queries TEXT NOT NULL DEFAULT '[]',
+    categories TEXT NOT NULL DEFAULT '[]',
+    other_cities INTEGER NOT NULL DEFAULT 0,
+    city_id INTEGER,
+    region_id INTEGER,
+    district_id INTEGER,
+    distance INTEGER,
+    crawl_state TEXT,
+    created_at REAL NOT NULL,
+    synced_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS offers (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price REAL,
+    previous_price REAL,
+    currency TEXT,
+    price_type TEXT,
+    city TEXT NOT NULL DEFAULT '',
+    city_norm TEXT NOT NULL DEFAULT '',
+    city_id INTEGER,
+    region TEXT NOT NULL DEFAULT '',
+    district TEXT NOT NULL DEFAULT '',
+    category_id INTEGER,
+    seller_id TEXT,
+    seller_type TEXT,
+    status TEXT NOT NULL,
+    promoted INTEGER NOT NULL DEFAULT 0,
+    created_time TEXT,
+    created_ts REAL,
+    last_refresh_time TEXT,
+    refreshed_ts REAL,
+    url TEXT,
+    photos TEXT NOT NULL DEFAULT '[]',
+    params TEXT NOT NULL DEFAULT '[]',
+    version INTEGER NOT NULL DEFAULT 1,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_offers_seller ON offers(seller_id);
+CREATE INDEX IF NOT EXISTS idx_offers_price ON offers(price);
+CREATE INDEX IF NOT EXISTS idx_offers_city ON offers(city_id);
+CREATE INDEX IF NOT EXISTS idx_offers_city_norm ON offers(city_norm);
+CREATE INDEX IF NOT EXISTS idx_offers_created ON offers(created_ts);
+
+CREATE TABLE IF NOT EXISTS history (
+    offer_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    seen_at REAL NOT NULL,
+    price REAL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (offer_id, version)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(content);
-CREATE TABLE IF NOT EXISTS updates(id INTEGER,seen REAL,refresh TEXT,push TEXT);
-CREATE INDEX IF NOT EXISTS update_id ON updates(id);
-CREATE TABLE IF NOT EXISTS items(plan INTEGER,id INTEGER,first_seen REAL,last_seen REAL,note TEXT DEFAULT '',
- favorite INTEGER DEFAULT 0,hidden INTEGER DEFAULT 0,missing REAL,scope INTEGER,PRIMARY KEY(plan,id));
-CREATE INDEX IF NOT EXISTS items_plan_scope ON items(plan,scope);
-CREATE TABLE IF NOT EXISTS reviews(plan INTEGER,id INTEGER,revision INTEGER,version INTEGER,at REAL,result TEXT,
- PRIMARY KEY(plan,id,revision,version));
-CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,plan INTEGER,revision INTEGER,started REAL,ended REAL,
- mode TEXT, requests INTEGER DEFAULT 0, todo TEXT, segments TEXT, error TEXT);
-CREATE INDEX IF NOT EXISTS runs_plan_rev_mode ON runs(plan,revision,mode,id);
-CREATE TABLE IF NOT EXISTS hits(run INTEGER,id INTEGER,segment TEXT,seen REAL,PRIMARY KEY(run,id,segment));
-CREATE INDEX IF NOT EXISTS hits_id ON hits(id);
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, plan INTEGER,at REAL,kind TEXT,id INTEGER,version INTEGER,payload TEXT);
-CREATE UNIQUE INDEX IF NOT EXISTS once_event ON events(plan,id,version,kind);
-CREATE INDEX IF NOT EXISTS events_plan_seq ON events(plan,seq);
-CREATE TABLE IF NOT EXISTS views(token TEXT PRIMARY KEY,plan INTEGER,expires REAL,body TEXT);
-CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value REAL);
-PRAGMA user_version={SCHEMA_VERSION};
+
+CREATE TABLE IF NOT EXISTS plan_items (
+    plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    offer_id INTEGER NOT NULL REFERENCES offers(id) ON DELETE CASCADE,
+    decision TEXT NOT NULL DEFAULT 'pending',
+    note TEXT NOT NULL DEFAULT '',
+    favorite INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    unit TEXT NOT NULL DEFAULT 'unknown',
+    duplicate_of INTEGER,
+    reviewed_version INTEGER,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    PRIMARY KEY (plan_id, offer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_items_plan ON plan_items(plan_id, decision, hidden);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value REAL NOT NULL
+);
+
+PRAGMA user_version = {SCHEMA_VERSION};
 """
 
+# Fold mixed Cyrillic/Latin lookalikes for RU/KK/EN FTS5 matching.
+_TO_CYRILLIC = str.maketrans("abekmhopctyxi", "авекмнорстухі")
+_TO_LATIN = str.maketrans("авекмнорстухі", "abekmhopctyxi")
+_QUOTES = str.maketrans({"\u2033": '"', "\u201c": '"', "\u201d": '"'})
+_MIXED = re.compile(r"\b(?=\w*[a-z])(?=\w*[а-яәғқңөұүһі])\w+")
 
-def normalize_sql(sql: str) -> str:
-    return " ".join(sql.split()).casefold()
+# Common Russian inflectional endings for lightweight FTS5 stem prefixing.
+_RU_ENDINGS = (
+    "ами",
+    "ями",
+    "ого",
+    "его",
+    "ому",
+    "ему",
+    "ая",
+    "яя",
+    "ое",
+    "ее",
+    "ые",
+    "ие",
+    "ой",
+    "ей",
+    "ом",
+    "ем",
+    "ах",
+    "ях",
+    "ую",
+    "юю",
+    "ых",
+    "их",
+    "ым",
+    "им",
+    "ый",
+    "ий",
+    "ов",
+    "ев",
+    "а",
+    "я",
+    "у",
+    "ю",
+    "ы",
+    "и",
+    "е",
+    "о",
+    "ь",
+)
+_CYRILLIC_WORD = re.compile(r"^[а-яәғқңөұүһі]+$")
 
 
-def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
-    db.execute("alter table items add column scope integer")
-    db.execute("""update items set scope=(
-        select max(r.revision) from hits h join runs r on r.id=h.run
-        where h.id=items.id and r.plan=items.plan and h.segment!='detail')""")
+def _fold_mixed(match: re.Match[str]) -> str:
+    token = match.group()
+    latin = re.findall("[a-z]", token)
+    if (
+        len(latin) < len(re.findall("[а-яәғқңөұүһі]", token))
+        and not any(c.isdigit() for c in token)
+        and all(ord(c) in _TO_CYRILLIC for c in latin)
+    ):
+        return token.translate(_TO_CYRILLIC)
+    return token.translate(_TO_LATIN)
 
 
-def _migrate_v2_to_v3(db: sqlite3.Connection) -> None:
-    db.execute(
-        "create index if not exists offers_seller on offers(json_extract(body,'$.seller_id'))"
+def normalize(value: str) -> str:
+    text = (
+        unicodedata.normalize("NFKC", str(value).translate(_QUOTES))
+        .casefold()
+        .replace("\u0307", "")
+        .replace("ё", "е")
     )
-    db.execute("create index if not exists items_plan_scope on items(plan,scope)")
-    db.execute(
-        "create index if not exists runs_plan_rev_mode on runs(plan,revision,mode,id)"
-    )
-    db.execute("create index if not exists events_plan_seq on events(plan,seq)")
+    return _MIXED.sub(_fold_mixed, text)
 
 
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
-    1: _migrate_v1_to_v2,
-    2: _migrate_v2_to_v3,
-}
+def ru_stem(token: str) -> str | None:
+    """Return a lighter Russian stem for FTS5 prefix matching if applicable."""
+    if len(token) < 5 or not _CYRILLIC_WORD.match(token):
+        return None
+    for suffix in _RU_ENDINGS:
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            return token[: -len(suffix)]
+    return None
 
 
 def dump(value: Any) -> str:
@@ -112,122 +198,174 @@ def home() -> Path:
 
 
 @contextmanager
-def lock(name: str, exclusive: bool = True) -> Generator[None]:
+def lock(
+    name: str, exclusive: bool = True, *, blocking: bool = False
+) -> Generator[None]:
     root = home()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    if not blocking:
+        mode |= fcntl.LOCK_NB
     with (root / name).open("a") as f:
         try:
-            fcntl.flock(
-                f, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
-            )
+            fcntl.flock(f, mode)
         except BlockingIOError:
             raise ValueError(f"Busy: {name}") from None
         yield
 
 
+def _migrate_v4_to_v5(db: sqlite3.Connection) -> None:
+    plan_cols = {r[1] for r in db.execute("PRAGMA table_info(plans)").fetchall()}
+    for col, ddl in (
+        ("city_id", "INTEGER"),
+        ("region_id", "INTEGER"),
+        ("district_id", "INTEGER"),
+        ("distance", "INTEGER"),
+    ):
+        if col not in plan_cols:
+            db.execute(f"ALTER TABLE plans ADD COLUMN {col} {ddl}")
+
+    offer_cols = {r[1] for r in db.execute("PRAGMA table_info(offers)").fetchall()}
+    for col, ddl in (
+        ("previous_price", "REAL"),
+        ("city_norm", "TEXT NOT NULL DEFAULT ''"),
+        ("region", "TEXT NOT NULL DEFAULT ''"),
+        ("district", "TEXT NOT NULL DEFAULT ''"),
+        ("promoted", "INTEGER NOT NULL DEFAULT 0"),
+        ("created_time", "TEXT"),
+        ("created_ts", "REAL"),
+        ("last_refresh_time", "TEXT"),
+        ("refreshed_ts", "REAL"),
+    ):
+        if col not in offer_cols:
+            db.execute(f"ALTER TABLE offers ADD COLUMN {col} {ddl}")
+
+    rows = db.execute("SELECT id, city, price_type FROM offers").fetchall()
+    for r in rows:
+        pt = normalize(r["price_type"]) if r["price_type"] else r["price_type"]
+        db.execute(
+            "UPDATE offers SET city_norm = ?, price_type = ? WHERE id = ?",
+            (normalize(r["city"] or ""), pt, r["id"]),
+        )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_offers_city_norm ON offers(city_norm)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_offers_created ON offers(created_ts)")
+    db.execute("PRAGMA user_version = 5")
+
+
+def _ensure_schema(db_path: Path) -> None:
+    with (
+        lock("database.lock", exclusive=True, blocking=True),
+        closing(sqlite3.connect(db_path, timeout=10)) as db,
+    ):
+        db.row_factory = sqlite3.Row
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == SCHEMA_VERSION:
+            return
+        if version == 0:
+            if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise ValueError(
+                    f"Incompatible database (user_version=0); expected {SCHEMA_VERSION}"
+                )
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+        elif version == 4:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                _migrate_v4_to_v5(db)
+        else:
+            raise ValueError(
+                f"Incompatible database (user_version={version}); expected {SCHEMA_VERSION}"
+            )
+
+
 @contextmanager
 def connect() -> Generator[sqlite3.Connection]:
     db_path = home() / "data.sqlite"
+    home().mkdir(mode=0o700, parents=True, exist_ok=True)
     with (
-        lock("database.lock", False),
+        lock("database.lock", exclusive=False, blocking=True),
         closing(sqlite3.connect(db_path, timeout=10)) as db,
     ):
-        if db_path.exists():
-            os.chmod(db_path, 0o600)
         db.row_factory = sqlite3.Row
-        version = db.execute("pragma user_version").fetchone()[0]
-        if version not in (0, *SUPPORTED_VERSIONS):
-            raise ValueError("Unsupported database version")
-        if not version and db.execute("select 1 from sqlite_master limit 1").fetchone():
-            # Another process may have just finished initialization.
-            version = db.execute("pragma user_version").fetchone()[0]
-            if version != SCHEMA_VERSION:
-                raise ValueError("Unrecognized database")
-        db.execute("pragma journal_mode=wal")
-        if not version:
-            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
-        elif version < SCHEMA_VERSION:
-            with db:
-                db.execute("begin immediate")
-                cur = db.execute("pragma user_version").fetchone()[0]
-                while cur < SCHEMA_VERSION:
-                    MIGRATIONS[cur](db)
-                    cur += 1
-                db.execute(f"pragma user_version={SCHEMA_VERSION}")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version != SCHEMA_VERSION:
+        _ensure_schema(db_path)
+
+    with (
+        lock("database.lock", exclusive=False, blocking=True),
+        closing(sqlite3.connect(db_path, timeout=10)) as db,
+    ):
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA foreign_keys=ON")
         if db_path.exists():
             os.chmod(db_path, 0o600)
         with db:
             yield db
 
 
-def validate_schema(db: sqlite3.Connection) -> None:
-    version = db.execute("pragma user_version").fetchone()[0]
-    if (
-        db.execute("pragma quick_check").fetchone()[0] != "ok"
-        or version not in SUPPORTED_VERSIONS
-    ):
-        raise ValueError("Invalid backup")
-    with closing(sqlite3.connect(":memory:")) as expected:
-        expected.executescript(SCHEMA)
-        for name in [*TABLES, "search", "views", "settings"]:
-            columns = list(expected.execute(f"pragma table_info({name})"))
-            if version == 1 and name == "items":
-                columns = [col for col in columns if col[1] != "scope"]
-            if [
-                tuple(row) for row in db.execute(f"pragma table_info({name})")
-            ] != columns:
-                raise ValueError(f"Invalid backup schema: {name}")
-        for name, sql in expected.execute(
-            "select name,sql from sqlite_master where type='index' and sql is not null"
-        ):
-            if version < 3 and name in V3_INDEXES:
-                continue
-            row = db.execute(
-                "select sql from sqlite_master where type='index' and name=?", (name,)
-            ).fetchone()
-            if not row or normalize_sql(row[0]) != normalize_sql(sql):
-                raise ValueError(f"Invalid index: {name}")
-    for table, fields in JSON_COLUMNS.items():
-        for field in fields:
-            shape = "array" if field == "todo" else "object"
-            if db.execute(
-                f"""select 1 from {table} where
-                case when json_valid({field}) then json_type({field}) end is not ? limit 1""",  # noqa: S608
-                (shape,),
-            ).fetchone():
-                raise ValueError(f"Invalid JSON: {table}.{field}")
-
-
-def one(db: sqlite3.Connection, sql: str, *args: Any) -> dict[str, Any]:
-    row = db.execute(sql, args).fetchone()
+def plan_row(db: sqlite3.Connection, plan_id: int) -> dict[str, Any]:
+    row = db.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
     if row is None:
-        raise ValueError("Not found")
-    return dict(row)
-
-
-def plan_row(db: sqlite3.Connection, p: int) -> PlanRow:
-    row = one(db, "select * from plans where id=?", p)
-    row["config"] = json.loads(row["config"])
-    return cast("PlanRow", row)
-
-
-def emit(
-    db: sqlite3.Connection,
-    p: int,
-    kind: str,
-    data: Any,
-    i: int | None = None,
-    v: int | None = None,
-) -> None:
-    db.execute(
-        "insert or ignore into events(plan,at,kind,id,version,payload) values(?,?,?,?,?,?)",
-        (p, time.time(), kind, i, v, dump(data)),
+        raise ValueError(f"Plan {plan_id} not found")
+    data = dict(row)
+    data["queries"] = json.loads(data["queries"])
+    data["categories"] = json.loads(data["categories"])
+    data["other_cities"] = bool(data["other_cities"])
+    data["crawl_state"] = (
+        json.loads(data["crawl_state"]) if data["crawl_state"] else None
     )
+    return data
 
 
-def read_access(db: sqlite3.Connection) -> AccessState:
-    return cast("AccessState", dict(db.execute("select key, value from settings")))
+def cleanup_orphan_offers(db: sqlite3.Connection) -> int:
+    """Remove offers, history, and FTS5 entries not referenced by any plan."""
+    orphan_ids = [
+        int(r[0])
+        for r in db.execute(
+            "SELECT o.id FROM offers o "
+            "WHERE NOT EXISTS (SELECT 1 FROM plan_items pi WHERE pi.offer_id = o.id)"
+        ).fetchall()
+    ]
+    if not orphan_ids:
+        return 0
+    for i in range(0, len(orphan_ids), 500):
+        chunk = orphan_ids[i : i + 500]
+        ph = ",".join("?" for _ in chunk)
+        db.execute(f"DELETE FROM search WHERE rowid IN ({ph})", chunk)
+        db.execute(f"DELETE FROM history WHERE offer_id IN ({ph})", chunk)
+        db.execute(f"DELETE FROM offers WHERE id IN ({ph})", chunk)
+    return len(orphan_ids)
+
+
+def read_access(db: sqlite3.Connection) -> dict[str, float]:
+    return {
+        str(k): float(v)
+        for k, v in db.execute("SELECT key, value FROM settings").fetchall()
+    }
 
 
 def set_access(db: sqlite3.Connection, key: str, value: float) -> None:
-    db.execute("insert or replace into settings(key, value) values(?, ?)", (key, value))
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (key, value)
+    )
+
+
+def clear_access(db: sqlite3.Connection) -> dict[str, float]:
+    """Reset blocked and retry access flags."""
+    db.execute("DELETE FROM settings WHERE key IN ('blocked', 'retry')")
+    return read_access(db)
+
+
+def backup_db(dest: Path) -> Path:
+    dest = dest.expanduser().resolve()
+    if not dest.parent.exists():
+        raise ValueError(f"Directory does not exist: {dest.parent}")
+    with connect() as db, TemporaryDirectory(dir=dest.parent) as tmp:
+        snap = Path(tmp) / "snapshot.sqlite"
+        with closing(sqlite3.connect(snap)) as out:
+            db.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")
+        snap.chmod(0o600)
+        os.link(snap, dest)
+    return dest

@@ -1,5 +1,7 @@
-# Local runtime data, backups and field samples
+# Local runtime data, backups, vendor cache and field samples
 .private/
+.vendor/
+data/
 .env
 .env.*
 !.env.example
@@ -8,6 +10,10 @@
 *.db-*
 /sample.jsonl
 /taberna-export*.json
+
+# Local machine-specific agent MCP configs
+.agents/mcp_config.json
+.codex/
 
 # Python, uv and code quality tools
 .venv/
@@ -27,4 +33,3 @@ coverage.xml
 .idea/
 .vscode/
 .DS_Store
-.serena/

@@ -18,7 +18,7 @@ jobs:
   check:
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -39,34 +39,8 @@ jobs:
           cache-dependency-glob: uv.lock
           python-version: ${{ matrix.python-version }}
 
-      - name: Verify lockfile
-        run: uv lock --check
-
       - name: Install dependencies
         run: uv sync --locked --python "${{ matrix.python-version }}"
 
-      - name: Check MCP docs and contract snapshot
-        run: uv run --locked --no-sync python -m scripts.gen_mcp_docs --check
-
-      - name: Lint
-        run: uv run --locked --no-sync ruff check src scripts tests
-
-      - name: Check formatting
-        run: uv run --locked --no-sync ruff format --check src scripts tests
-
-      - name: Type check
-        run: uv run --locked --no-sync ty check
-
-      - name: Lint shell scripts
-        if: matrix.python-version == '3.13'
-        run: shellcheck scripts/*.sh .githooks/pre-commit
-
-      - name: Run tests with coverage
-        run: |
-          rm -f .coverage .coverage.*
-          uv run --locked --no-sync coverage run -m pytest
-          uv run --locked --no-sync coverage combine
-          uv run --locked --no-sync coverage report
-
-      - name: Smoke test sdist and wheel
-        run: scripts/smoke.sh --python "${{ matrix.python-version }}"
+      - name: Lint, typecheck, and test
+        run: make check

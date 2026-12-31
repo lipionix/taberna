@@ -1,646 +1,464 @@
-import json
+"""Budget-limited resumable OLX.kz crawler and live status verifier."""
+
+from __future__ import annotations
+
 import sqlite3
 import time
-from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
-from .db import dump, emit, lock, plan_row
-from .ingest import MalformedListing, mark_unavailable, save
-from .market import UNAVAILABLE
-from .providers import OLX_KZ, MalformedResponse, MarketplaceProvider
-from .schemas import PlanSummary
-from .source import Limited, fetch
-from .types import PlanRow
+from . import olx
+from .db import dump, lock, plan_row, read_access
 
-FRESH_PAGE_LIMIT = 5
-MAX_SEGMENT_FAILURES = 3
+MAX_TASK_RETRIES = 3
 
 
-def task(filters: Mapping[str, Any]) -> dict[str, Any]:
-    return dict(filters=dict(filters), offset=0, pages=0, stalled=0)
+def _save_offer(
+    db: sqlite3.Connection, plan_id: int, offer: dict[str, Any], now: float
+) -> tuple[str, float | None]:
+    """Upsert normalized offer, track version history + FTS5, link to plan.
 
-
-def new_run(
-    db: sqlite3.Connection,
-    plan: Mapping[str, Any],
-    mode: str,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> int:
-    todo = [task(f) for f in provider.scopes(plan["config"])]
-    # Repeated short polls must not spend every budget on the same prefix.
-    # Rotate only new fresh runs. Resume keeps the saved FIFO exactly.
-    if mode == "fresh" and len(todo) > 1:
-        last = db.execute(
-            """select todo from runs where plan=? and revision=? and mode='fresh'
-               order by id desc limit 1""",
-            (plan["id"], plan["revision"]),
-        ).fetchone()
-        if last:
-            untried = next((t for t in json.loads(last[0]) if not t["pages"]), None)
-            if untried:
-                start = next(
-                    (
-                        j
-                        for j, t in enumerate(todo)
-                        if t["filters"] == untried["filters"]
-                    ),
-                    0,
-                )
-                todo = todo[start:] + todo[:start]
-    rid = db.execute(
-        "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
-        (plan["id"], plan["revision"], time.time(), mode, dump(todo)),
-    ).lastrowid
-    if rid is None:
-        raise RuntimeError("Failed to create run")
-    return rid
-
-
-def unfinished_full(db, plan):
-    row = db.execute(
-        """select id,todo from runs where plan=? and revision=? and mode='full'
-        order by id desc limit 1""",
-        (plan["id"], plan["revision"]),
-    ).fetchone()
-    return row["id"] if row and row["todo"] != "[]" else None
-
-
-def categories_seen(db, plan_id: int, revision: int, limit: int = 5) -> list[dict]:
-    rows = db.execute(
-        """select json_extract(offers.body,'$.category.id') as cat, count(*) as n
-        from items join offers using(id)
-        where items.plan=? and items.scope=? and cat is not null
-        group by cat
-        order by n desc, cat asc
-        limit ?""",
-        (plan_id, revision, limit),
-    ).fetchall()
-    return [{"category_id": r[0], "count": r[1]} for r in rows]
-
-
-def _scope_counts(
-    db: sqlite3.Connection, plan_id: int, revision: int
-) -> tuple[int, int, int]:
-    placeholders = ",".join("?" for _ in UNAVAILABLE)
-    row = db.execute(
-        f"""select
-            count(*) items_in_scope,
-            coalesce(sum(case
-                when i.hidden = 0
-                 and r.id is null
-                 and coalesce(json_extract(o.body, '$.status'), '') not in ({placeholders})
-                then 1 else 0 end), 0) pending_reviews, count(*) filter(where i.favorite=1)
-        from items i
-        join offers o on o.id = i.id
-        left join reviews r
-          on r.plan = i.plan and r.id = i.id and r.revision = ? and r.version = o.version
-        where i.plan = ? and i.scope = ?""",  # noqa: S608
-        (*sorted(UNAVAILABLE), revision, plan_id, revision),
-    ).fetchone()
-    return int(row[0]), int(row[1]), int(row[2])
-
-
-def checked_age_seconds(checked: float | None, now: float | None = None) -> int | None:
-    if checked is None:
-        return None
-    return max(0, int((time.time() if now is None else now) - checked))
-
-
-def _gaps(
-    segments: dict, todo: list, *, provider: MarketplaceProvider = OLX_KZ
-) -> list[str]:
-    gaps = [k for k, s in segments.items() if s["state"] not in ("observed", "split")]
-    for item in todo:
-        key = task_key(item, provider=provider)
-        if key not in segments:
-            gaps.append(key)
-    return gaps
-
-
-def _latest_run(db: sqlite3.Connection, plan: PlanRow, run: int | None = None):
-    return db.execute(
-        """select * from runs where plan=? and ((? is null and revision=?) or id=?)
-        order by coalesce(ended,started) desc, id desc limit 1""",
-        (plan["id"], run, plan["revision"], run),
+    Returns ``(outcome, old_price)`` where outcome is ``added``/``updated``/``unchanged``.
+    """
+    oid = offer["id"]
+    photos_json = dump(offer["photos"])
+    params_json = dump(offer["params"])
+    old = db.execute(
+        """SELECT title, description, price, previous_price, currency, price_type,
+                  city, district, seller_type, status, url, photos, params, version
+           FROM offers WHERE id = ?""",
+        (oid,),
     ).fetchone()
 
-
-def plan_summary(
-    db: sqlite3.Connection,
-    plan: PlanRow,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> PlanSummary:
-    summary = PlanSummary(
-        **plan,
-        items_in_scope=0,
-        pending_reviews=0,
-        favorites_count=0,
-        unfinished_full=None,
-        gaps_count=0,
-        checked_age_seconds=None,
-    )
-    if plan["state"] == "deleted":
-        return summary
-    (
-        summary["items_in_scope"],
-        summary["pending_reviews"],
-        summary["favorites_count"],
-    ) = _scope_counts(db, plan["id"], plan["revision"])
-    summary["checked_age_seconds"] = checked_age_seconds(plan["checked"])
-    summary["unfinished_full"] = unfinished_full(db, plan)
-    if row := _latest_run(db, plan):
-        summary["gaps_count"] = len(
-            _gaps(
-                json.loads(row["segments"]), json.loads(row["todo"]), provider=provider
-            )
-        )
-    return summary
-
-
-def status(
-    db: sqlite3.Connection,
-    p: int,
-    run: int | None = None,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> dict[str, Any]:
-    plan = plan_row(db, p)
-    cats = categories_seen(db, p, plan["revision"])
-    items_in_scope, pending_reviews, _ = _scope_counts(db, p, plan["revision"])
-    row = _latest_run(db, plan, run)
-    if not row:
-        if run is not None:
-            raise ValueError("Run not found for this plan")
-        return dict(
-            plan=plan,
-            run=None,
-            categories_seen=cats,
-            checked_age_seconds=checked_age_seconds(plan["checked"]),
-            items_in_scope=items_in_scope,
-            pending_reviews=pending_reviews,
-            access=dict(db.execute("select * from settings")),
-        )
-    r = dict(row)
-    r["unfinished_full"] = unfinished_full(db, plan)
-    for key in ("segments", "todo"):
-        r[key] = json.loads(r[key])
-    r["gaps"] = _gaps(r["segments"], r["todo"], provider=provider)
-    # Detail refreshes are history, not independent search discoveries.
-    states = {
-        key: seg["state"]
-        for key, seg in r["segments"].items()
-        if not key.startswith("detail/")
-    }
-    for item in r["todo"]:
-        if "detail" not in item:
-            states.setdefault(task_key(item, provider=provider), "untried")
-    counts = db.execute(
-        """with found as (
-            select id, count(*) filter(where segment!='detail') n,
-                   min(segment) filter(where segment!='detail') segment
-            from hits where run=? group by id
-        )
-        select n, case when n=1 then segment end, count(*) from found group by 1,2""",
-        (r["id"],),
-    ).fetchall()
-    r["unique"] = sum(count for _, _, count in counts)
-    exclusive = {key: count for n, key, count in counts if n == 1}
-    r["coverage"] = dict(
-        run_id=r["id"],
-        mode=r["mode"],
-        requests=r["requests"],
-        search_ids=sum(count for n, _, count in counts if n),
-        single_segment_ids=sum(exclusive.values()),
-        exclusive_by_segment=exclusive,
-        segment_states=dict(Counter(states.values())),
-    )
-    return dict(
-        plan=plan,
-        run=r,
-        categories_seen=cats,
-        checked_age_seconds=checked_age_seconds(plan["checked"]),
-        items_in_scope=items_in_scope,
-        pending_reviews=pending_reviews,
-        access=dict(db.execute("select * from settings")),
-    )
-
-
-def task_key(t: Mapping[str, Any], *, provider: MarketplaceProvider = OLX_KZ) -> str:
-    return (
-        "detail/" + str(t["detail"])
-        if "detail" in t
-        else provider.segment_key(t["filters"])
-    )
-
-
-def task_from_segment(
-    key: str, seg: Mapping[str, Any], *, provider: MarketplaceProvider = OLX_KZ
-) -> dict[str, Any] | None:
-    if key.startswith("detail/"):
-        raw_id = key.partition("/")[2]
-        return {"detail": int(raw_id)} if raw_id.isdecimal() else None
-    filters = provider.parse_segment_key(key)
-    if not filters:
-        return None
-    return {
-        "filters": filters,
-        "offset": int(seg.get("offset") or 0),
-        "pages": 0,
-        "stalled": 0,
-    }
-
-
-def _save_rows(
-    db: sqlite3.Connection,
-    p: int,
-    run_id: int,
-    key: str,
-    rows: list[Any],
-    now: float,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> tuple[int, int]:
-    skipped = new = 0
-    for index, raw in enumerate(rows):
-        try:
-            listing = provider.normalize_listing(raw)
-            new += save(db, p, listing, run_id, key, now)
-        except MalformedListing:
-            # normalize_listing() failed before any writes. Conflicting copies of an ID
-            # on one page must roll back together to preserve its known version.
-            bad_id = provider.raw_listing_id(raw)
-            if any(
-                j != index and provider.raw_listing_id(row) == bad_id
-                for j, row in enumerate(rows)
-            ):
-                raise
-            skipped += 1
-    if rows and skipped == len(rows):
-        raise MalformedResponse("No valid listings")
-    return skipped, new
-
-
-def advance(
-    db: sqlite3.Connection,
-    p: int,
-    r: dict[str, Any],
-    t: dict[str, Any],
-    page: dict[str, Any],
-    seg: dict[str, Any],
-    now: float,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> None:
-    f = t["filters"]
-    key = provider.segment_key(f)
-    offset = t["offset"]
-    pr = provider.parse_page(page, offset)
-    rows = pr.raw_rows
-    skipped, new = _save_rows(db, p, r["id"], key, rows, now, provider=provider)
-    count = db.execute(
-        "select count(*) from hits where run=? and segment=?", (r["id"], key)
-    ).fetchone()[0]
-    if skipped:
-        seg["skipped_malformed"] = seg.get("skipped_malformed", 0) + skipped
-        seg.setdefault("malformed_offset", offset)
-    t["stalled"] = t["stalled"] + 1 if count == seg["unique"] else 0
-    t["pages"] += 1
-    seg.update(unique=count, last=now, reported=max(seg.get("reported", 0), pr.total))
-    if (
-        not pr.has_next
-        and seg.get("skipped_malformed")
-        and (not rows or (seg["reported"] and offset + pr.step >= seg["reported"]))
-    ):
-        seg.update(
-            state="unresolved",
-            reason="malformed listings",
-            offset=seg["malformed_offset"],
-        )
-    elif not pr.has_next and (
-        (not rows and (offset < provider.max_offset or count >= seg["reported"]))
-        or (seg["reported"] > 0 and count >= seg["reported"])
-    ):
-        seg["state"] = "observed"
-    elif r["mode"] == "fresh" and (
-        t["pages"] >= FRESH_PAGE_LIMIT
-        or (rows and not new and not skipped)
-        or pr.next_offset <= offset
-        or pr.next_offset > provider.max_offset
-    ):
-        seg.update(state="fresh only", offset=pr.next_offset)
-    elif (
-        pr.next_offset <= offset
-        or t["stalled"] >= 2
-        or pr.next_offset > provider.max_offset
-    ):
-        children, gap_reason = provider.split_segment(
-            f, allow_bisect=pr.next_offset > provider.max_offset
-        )
-        seg.update(
-            state="split" if children else "unresolved",
-            offset=offset,
-            reason="offset limit"
-            if pr.next_offset > provider.max_offset
-            else "no progress",
-        )
-        if children and gap_reason is not None:
-            seg.update(state="unresolved", reason=gap_reason)
-        r["todo"].extend(map(task, children))
-    else:
-        t["offset"] = pr.next_offset
-        r["todo"].append(t)
-
-
-def check_detail(
-    db: sqlite3.Connection,
-    p: int,
-    r: dict[str, Any],
-    i: int,
-    page: dict[str, Any],
-    now: float,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> None:
-    raw = provider.extract_detail(page, i)
-    if raw is None:
-        mark_unavailable(db, p, i, r["id"], now)
-    else:
-        save(db, p, provider.normalize_listing(raw), r["id"], "detail", now)
-    db.execute("update items set missing=? where plan=? and id=?", (now, p, i))
-
-
-def _is_retryable_segment(seg: Mapping[str, Any], gap_reason: str | None) -> bool:
-    return seg.get("state") == "unresolved" and (
-        gap_reason is None or seg.get("reason") != gap_reason
-    )
-
-
-def _select_run(
-    db: sqlite3.Connection,
-    p: int,
-    plan: Mapping[str, Any],
-    mode: str,
-    worker: bool,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> dict[str, Any]:
-    previous = status(db, p, provider=provider)["run"]
-    if mode == "retry":
-        if not previous or previous["revision"] != plan["revision"]:
-            raise ValueError("No run found for current revision")
-        # A completed retry supersedes earlier gaps. Fresh polls do not.
-        if previous["mode"] == "fresh":
-            base = db.execute(
-                """select id from runs where plan=? and revision=? and mode in ('full','retry')
-                   order by id desc limit 1""",
-                (p, plan["revision"]),
-            ).fetchone()
-            if base:
-                candidate = status(db, p, base[0], provider=provider)["run"]
-                if candidate["mode"] == "retry" and candidate["todo"]:
-                    return candidate
-                if any(
-                    _is_retryable_segment(s, provider.price_range_gap_reason)
-                    for s in candidate["segments"].values()
-                ):
-                    previous = candidate
-        elif previous["mode"] == "retry" and previous["todo"]:
-            return previous
-        retry_tasks = [
-            job
-            for key, seg in previous["segments"].items()
-            if _is_retryable_segment(seg, provider.price_range_gap_reason)
-            and (job := task_from_segment(key, seg, provider=provider)) is not None
-        ]
-        if not retry_tasks:
-            return previous
-        rid = db.execute(
-            "insert into runs(plan,revision,started,mode,todo,segments) values(?,?,?,?,?,'{}')",
+    old_price: float | None = None
+    if old is None:
+        version = 1
+        db.execute(
+            """INSERT INTO offers(
+                id, title, description, price, previous_price, currency, price_type,
+                city, city_norm, city_id, region, district, category_id,
+                seller_id, seller_type, status, promoted,
+                created_time, created_ts, last_refresh_time, refreshed_ts,
+                url, photos, params, version, first_seen, last_seen
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                p,
-                plan["revision"],
-                time.time(),
-                "retry",
-                dump(sorted(retry_tasks, key=lambda job: "detail" not in job)),
+                oid,
+                offer["title"],
+                offer["description"],
+                offer["price"],
+                offer["previous_price"],
+                offer["currency"],
+                offer["price_type"],
+                offer["city"],
+                offer["city_norm"],
+                offer["city_id"],
+                offer["region"],
+                offer["district"],
+                offer["category_id"],
+                offer["seller_id"],
+                offer["seller_type"],
+                offer["status"],
+                int(offer["promoted"]),
+                offer["created_time"],
+                offer["created_ts"],
+                offer["last_refresh_time"],
+                offer["refreshed_ts"],
+                offer["url"],
+                photos_json,
+                params_json,
+                version,
+                now,
+                now,
             ),
-        ).lastrowid
-        db.commit()
-        return status(db, p, rid, provider=provider)["run"]
-    if (
-        mode == "resume"
-        and previous
-        and previous["unfinished_full"]
-        and (
-            not previous["todo"]
-            or (
-                worker
-                and previous["mode"] == "fresh"
-                and previous["error"] not in (None, "request budget")
-                and all(
-                    task_key(t, provider=provider) in previous["segments"]
-                    for t in previous["todo"]
-                )
-            )
         )
-    ):
-        previous = status(db, p, previous["unfinished_full"], provider=provider)["run"]
-    if (
-        mode == "resume"
-        and previous
-        and previous["todo"]
-        and previous["revision"] == plan["revision"]
-        and (not plan["baseline"] or previous["mode"] == "full")
-    ):
-        return previous
-    mode = "full" if mode == "resume" or plan["baseline"] else mode
-    rid = new_run(db, plan, mode, provider=provider)
-    db.commit()
-    return status(db, p, rid, provider=provider)["run"]
-
-
-def _queue_missing_details(
-    db: sqlite3.Connection,
-    p: int,
-    plan: Mapping[str, Any],
-    r: dict[str, Any],
-    rid: int,
-    now: float,
-) -> None:
-    if (
-        not r["todo"]
-        and r["mode"] == "full"
-        and all(s["state"] in ("observed", "split") for s in r["segments"].values())
-    ):
-        unavailable = sorted(UNAVAILABLE)
-        placeholders = ",".join("?" for _ in unavailable)
-        r["todo"] = [
-            dict(detail=x[0])
-            for x in db.execute(
-                f"""select items.id from items join offers using(id)
-            where plan=? and scope=? and items.last_seen <= ?
-            and coalesce(json_extract(body,'$.status'), '') not in ({placeholders})
-            and not exists(select 1 from hits where run=? and hits.id=items.id)""",  # noqa: S608
-                (p, plan["revision"], r["started"], *unavailable, rid),
-            )
-        ]
-        db.executemany(
-            "update items set missing=? where plan=? and id=?",
-            ((now, p, job["detail"]) for job in r["todo"]),
+        db.execute(
+            "INSERT INTO history(offer_id, version, seen_at, price, title, status) VALUES (?,?,?,?,?,?)",
+            (oid, version, now, offer["price"], offer["title"], offer["status"]),
         )
-
-
-def _handle_step_error(
-    r: dict,
-    seg: dict,
-    t: dict,
-    e: Exception,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> str:
-    error = (
-        str(e)
-        if isinstance(e, (Limited, OSError))
-        else f"Invalid {provider.display_name} response: " + type(e).__name__
-    )
-    seg.update(state="error", last=time.time(), reason=error)
-    if isinstance(e, Limited):
-        r["todo"].insert(0, t)
-        return error
-    # Do not let one bad page prevent a watch from ever starting.
-    # During a complete outage keep the baseline pending.
-    seg["failures"] = seg.get("failures", 0) + 1
-    if seg["failures"] >= MAX_SEGMENT_FAILURES and (
-        "detail" in t
-        or any(s.get("reported") is not None for s in r["segments"].values())
-    ):
-        seg.update(state="unresolved", offset=t.get("offset"))
+        db.execute(
+            "INSERT OR REPLACE INTO search(rowid, content) VALUES (?, ?)",
+            (oid, olx.search_text(offer)),
+        )
+        outcome = "added"
     else:
-        r["todo"].append(t)
-    return error
-
-
-def _finish_run_if_done(
-    db: sqlite3.Connection,
-    p: int,
-    plan: Mapping[str, Any],
-    r: dict[str, Any],
-    rid: int,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> None:
-    if r["todo"]:
-        return
-    # Commit the final page, baseline transition and summary together.
-    current = plan_row(db, p)
-    if r["mode"] == "full" and current["revision"] == plan["revision"]:
-        if current["baseline"] and current["state"] == "active":
-            completed = status(db, p, rid, provider=provider)["run"]
-            emit(
-                db,
-                p,
-                "summary",
-                dict(
-                    run=rid,
-                    unique=completed["coverage"]["search_ids"],
-                    gaps=completed["gaps"],
-                    open="results",
-                ),
-            )
-        if current["state"] in ("once", "active"):
+        old_price = old["price"]
+        changed = (
+            old["title"] != offer["title"]
+            or old["description"] != offer["description"]
+            or old["price"] != offer["price"]
+            or old["currency"] != offer["currency"]
+            or old["price_type"] != offer["price_type"]
+            or old["status"] != offer["status"]
+            or old["params"] != params_json
+            or old["photos"] != photos_json
+            or old["city"] != offer["city"]
+            or old["district"] != offer["district"]
+            or old["seller_type"] != offer["seller_type"]
+            or old["url"] != offer["url"]
+        )
+        version = int(old["version"]) + (1 if changed else 0)
+        if changed:
             db.execute(
-                "update plans set full=?,baseline=0 where id=?",
-                (time.time(), p),
-            )
-
-
-def sync(
-    db: sqlite3.Connection,
-    p: int,
-    budget: int = 8,
-    mode: str = "resume",
-    worker: bool = False,
-    progress: Callable[[int, int, str], None] | None = None,
-    *,
-    provider: MarketplaceProvider = OLX_KZ,
-) -> dict[str, Any]:
-    with lock("collector.lock"):
-        plan = plan_row(db, p)
-        if worker and plan["state"] != "active":
-            return status(db, p, provider=provider)
-        if plan["state"] == "deleted":
-            raise ValueError("Deleted plan")
-        r = _select_run(db, p, plan, mode, worker, provider=provider)
-        rid = r["id"]
-        if mode == "retry" and r["mode"] != "retry":
-            return status(db, p, rid, provider=provider)
-        r["error"] = None
-        for attempt in range(budget):
-            if not r["todo"]:
-                break
-            t = r["todo"].pop(0)
-            detail = t.get("detail")
-            seg = r["segments"].setdefault(
-                task_key(t, provider=provider),
-                dict(started=time.time(), requests=0, unique=0),
-            )
-            seg.pop("reason", None)
-            seg.update(requests=seg["requests"] + 1, state="pending")
-            r["requests"] += 1
-            try:
-                params = (
-                    {}
-                    if detail
-                    else provider.build_search_params(t["filters"], t["offset"])
-                )
-                page = fetch(db, params, detail, provider=provider)
-                db.execute("BEGIN IMMEDIATE")
-                live = plan_row(db, p)
-                if (
-                    live["revision"] != plan["revision"]
-                    or (unfinished_full(db, live) or 0) > rid
-                    or live["state"] == "deleted"
-                    or (worker and live["state"] != "active")
-                ):
-                    db.rollback()
-                    r["todo"].insert(0, t)
-                    r["error"] = "plan changed"
-                    break
-                now = time.time()
-                if detail:
-                    check_detail(db, p, r, detail, page, now, provider=provider)
-                    seg.update(state="observed", unique=1, last=now)
-                else:
-                    advance(db, p, r, t, page, seg, now, provider=provider)
-                    _queue_missing_details(db, p, plan, r, rid, now)
-                seg.pop("failures", None)
-                db.execute("update plans set checked=? where id=?", (now, p))
-            except (Limited, OSError, MalformedResponse) as e:
-                db.rollback()
-                r["error"] = _handle_step_error(r, seg, t, e, provider=provider)
-            if r["todo"] and not r["error"] and attempt == budget - 1:
-                r["error"] = "request budget"
-            db.execute(
-                "update runs set requests=?,todo=?,segments=?,error=?,ended=? where id=?",
+                """UPDATE offers SET
+                    title=?, description=?, price=?, previous_price=COALESCE(?, previous_price),
+                    currency=?, price_type=?, city=?, city_norm=?, city_id=?,
+                    region=?, district=?, category_id=?, seller_id=?, seller_type=?,
+                    status=?, promoted=?,
+                    created_time=COALESCE(?, created_time),
+                    created_ts=COALESCE(?, created_ts),
+                    last_refresh_time=COALESCE(?, last_refresh_time),
+                    refreshed_ts=COALESCE(?, refreshed_ts),
+                    url=?, photos=?, params=?, version=?, last_seen=?
+                WHERE id=?""",
                 (
-                    r["requests"],
-                    dump(r["todo"]),
-                    dump(r["segments"]),
-                    r["error"],
-                    time.time(),
-                    rid,
+                    offer["title"],
+                    offer["description"],
+                    offer["price"],
+                    offer["previous_price"],
+                    offer["currency"],
+                    offer["price_type"],
+                    offer["city"],
+                    offer["city_norm"],
+                    offer["city_id"],
+                    offer["region"],
+                    offer["district"],
+                    offer["category_id"],
+                    offer["seller_id"],
+                    offer["seller_type"],
+                    offer["status"],
+                    int(offer["promoted"]),
+                    offer["created_time"],
+                    offer["created_ts"],
+                    offer["last_refresh_time"],
+                    offer["refreshed_ts"],
+                    offer["url"],
+                    photos_json,
+                    params_json,
+                    version,
+                    now,
+                    oid,
                 ),
             )
-            _finish_run_if_done(db, p, plan, r, rid, provider=provider)
-            db.commit()
-            if progress is not None:
-                label = f"detail/{detail}" if detail else f"page {attempt + 1}/{budget}"
-                msg = f"{label}: {len(r['todo'])} queued"
-                if r["error"]:
-                    msg = f"{label}: error ({r['error']})"
-                progress(attempt + 1, budget, msg)
-            if r["error"]:
+            db.execute(
+                "INSERT INTO history(offer_id, version, seen_at, price, title, status) VALUES (?,?,?,?,?,?)",
+                (oid, version, now, offer["price"], offer["title"], offer["status"]),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO search(rowid, content) VALUES (?, ?)",
+                (oid, olx.search_text(offer)),
+            )
+            outcome = "updated"
+        else:
+            db.execute(
+                """UPDATE offers SET
+                    last_seen = ?,
+                    promoted = ?,
+                    previous_price = COALESCE(?, previous_price),
+                    created_time = COALESCE(?, created_time),
+                    created_ts = COALESCE(?, created_ts),
+                    last_refresh_time = COALESCE(?, last_refresh_time),
+                    refreshed_ts = COALESCE(?, refreshed_ts)
+                WHERE id = ?""",
+                (
+                    now,
+                    int(offer["promoted"]),
+                    offer["previous_price"],
+                    offer["created_time"],
+                    offer["created_ts"],
+                    offer["last_refresh_time"],
+                    offer["refreshed_ts"],
+                    oid,
+                ),
+            )
+            outcome = "unchanged"
+
+    inserted = db.execute(
+        "INSERT OR IGNORE INTO plan_items(plan_id, offer_id, first_seen, last_seen) VALUES (?,?,?,?)",
+        (plan_id, oid, now, now),
+    ).rowcount
+    if not inserted:
+        db.execute(
+            "UPDATE plan_items SET last_seen = ? WHERE plan_id = ? AND offer_id = ?",
+            (now, plan_id, oid),
+        )
+    elif outcome == "unchanged":
+        outcome = "added"
+    return outcome, old_price
+
+
+def _mark_offer_removed(db: sqlite3.Connection, offer_id: int, now: float) -> bool:
+    row = db.execute(
+        "SELECT title, price, status, version FROM offers WHERE id = ?", (offer_id,)
+    ).fetchone()
+    if row is None or row["status"] == "removed":
+        return False
+    version = int(row["version"]) + 1
+    db.execute(
+        "UPDATE offers SET status = 'removed', version = ?, last_seen = ? WHERE id = ?",
+        (version, now, offer_id),
+    )
+    db.execute(
+        "INSERT INTO history(offer_id, version, seen_at, price, title, status) VALUES (?,?,?,?,?,?)",
+        (offer_id, version, now, row["price"], row["title"], "removed"),
+    )
+    return True
+
+
+def verify_offers(
+    db: sqlite3.Connection,
+    plan_id: int,
+    offer_ids: list[int],
+    *,
+    budget: int = 15,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Check live status of specific offers via GET /offers/{id}/ (detects sold/removed)."""
+    with lock("collector.lock"):
+        plan_row(db, plan_id)
+        unique_ids = list(dict.fromkeys(offer_ids))
+        batch = unique_ids[:budget]
+        remaining_ids = unique_ids[budget:]
+        checked = updated = removed = 0
+        errors: list[dict[str, Any]] = []
+        error: str | None = None
+
+        for idx, oid in enumerate(batch):
+            exists = db.execute(
+                "SELECT 1 FROM plan_items WHERE plan_id = ? AND offer_id = ?",
+                (plan_id, oid),
+            ).fetchone()
+            if exists is None:
+                errors.append(
+                    {"offer_id": oid, "error": f"Offer {oid} not in plan {plan_id}"}
+                )
+                continue
+            try:
+                status, offer = olx.fetch_offer_detail(db, oid)
+                now = time.time()
+                checked += 1
+                if status == "removed":
+                    if _mark_offer_removed(db, oid, now):
+                        removed += 1
+                elif offer is not None:
+                    res, _ = _save_offer(db, plan_id, offer, now)
+                    if res == "updated":
+                        updated += 1
+                db.commit()
+            except olx.Limited as exc:
+                error = str(exc)
+                errors.append({"offer_id": oid, "error": error})
+                remaining_ids = [*batch[idx:], *remaining_ids]
                 break
-        return status(db, p, rid, provider=provider)
+            except (OSError, olx.MalformedResponse) as exc:
+                errors.append({"offer_id": oid, "error": str(exc)})
+                continue
+
+            if progress is not None:
+                progress(
+                    idx + 1,
+                    len(batch),
+                    f"verified {idx + 1}/{len(batch)} offers",
+                )
+
+        return {
+            "plan_id": plan_id,
+            "verified": checked,
+            "updated": updated,
+            "removed": removed,
+            "remaining_ids": remaining_ids,
+            "errors": errors,
+            "error": error,
+            "access": read_access(db),
+        }
+
+
+def sync_plan(
+    db: sqlite3.Connection,
+    plan_id: int,
+    budget: int = 15,
+    reset: bool = False,
+    verify_ids: list[int] | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    if verify_ids:
+        return verify_offers(db, plan_id, verify_ids, budget=budget, progress=progress)
+
+    with lock("collector.lock"):
+        plan = plan_row(db, plan_id)
+        state: dict[str, Any] = plan["crawl_state"] or {}
+        if reset or not state.get("tasks"):
+            scopes = olx.build_scopes(
+                plan["queries"],
+                plan["categories"],
+                plan["other_cities"],
+                city_id=plan.get("city_id"),
+                region_id=plan.get("region_id"),
+                district_id=plan.get("district_id"),
+                distance=plan.get("distance"),
+            )
+            state = {
+                "tasks": [{"params": s, "offset": 0} for s in scopes],
+                "failed_tasks": [],
+                "requests": 0,
+                "errors": 0,
+                "last_error": None,
+            }
+        else:
+            state.setdefault("failed_tasks", [])
+
+        added = updated = skipped = reqs_this_call = 0
+        new_offer_ids: list[int] = []
+        price_drops: list[dict[str, Any]] = []
+        seen_in_run: set[int] = set()
+        error: str | None = None
+        tasks: list[dict[str, Any]] = state["tasks"]
+
+        for step in range(budget):
+            if not tasks:
+                break
+            task = tasks.pop(0)
+            params = task["params"]
+            offset = int(task.get("offset", 0))
+            state["requests"] += 1
+            reqs_this_call += 1
+
+            try:
+                page = olx.fetch_page(db, params, offset)
+                pr = olx.parse_page(page, offset)
+                now = time.time()
+                page_skipped = 0
+                page_new_in_run = 0
+                for row_idx, raw in enumerate(pr.rows):
+                    try:
+                        normalized = olx.normalize_listing(
+                            raw, promoted_override=(row_idx in pr.promoted_indices)
+                        )
+                    except olx.MalformedListing:
+                        page_skipped += 1
+                        continue
+                    oid = int(normalized["id"])
+                    if oid not in seen_in_run:
+                        seen_in_run.add(oid)
+                        page_new_in_run += 1
+                    res, old_price = _save_offer(db, plan_id, normalized, now)
+                    if res == "added":
+                        added += 1
+                        new_offer_ids.append(oid)
+                    elif res == "updated":
+                        updated += 1
+                        new_price = normalized["price"]
+                        if (
+                            old_price is not None
+                            and new_price is not None
+                            and 0 < new_price < old_price
+                        ):
+                            price_drops.append(
+                                {
+                                    "id": oid,
+                                    "title": normalized["title"][:120],
+                                    "old_price": old_price,
+                                    "new_price": new_price,
+                                }
+                            )
+                skipped += page_skipped
+                if pr.rows and page_skipped == len(pr.rows):
+                    raise olx.MalformedResponse("All listings on page were malformed")
+
+                # Proactively split overflowing segments at offset=0. OLX caps
+                # total_elements/visible_total_count at 1000 when limit > 0, so
+                # total >= MAX_OFFSET is the signal that the segment hit the cap.
+                proactive_split = (
+                    offset == 0
+                    and pr.total >= olx.MAX_OFFSET
+                    and bool(olx.split_segment(params))
+                )
+                if proactive_split:
+                    for child in olx.split_segment(params):
+                        tasks.append({"params": child, "offset": 0})
+                else:
+                    should_continue = pr.has_next or (
+                        len(pr.rows) >= olx.PAGE_LIMIT
+                        and page_new_in_run > 0
+                        and (pr.total == 0 or pr.next_offset < pr.total)
+                    )
+                    if should_continue:
+                        if offset < pr.next_offset <= olx.MAX_OFFSET:
+                            tasks.append({"params": params, "offset": pr.next_offset})
+                        elif pr.next_offset > olx.MAX_OFFSET:
+                            for child in olx.split_segment(params):
+                                tasks.append({"params": child, "offset": 0})
+
+                state["last_error"] = None
+                db.execute(
+                    "UPDATE plans SET crawl_state = ?, synced_at = ? WHERE id = ?",
+                    (dump(state), now, plan_id),
+                )
+                db.commit()
+            except olx.Limited as exc:
+                tasks.insert(0, task)
+                error = str(exc)
+                state["last_error"] = error
+                db.execute(
+                    "UPDATE plans SET crawl_state = ? WHERE id = ?",
+                    (dump(state), plan_id),
+                )
+                db.commit()
+                break
+            except OSError as exc:
+                error = str(exc)
+                state["errors"] += 1
+                state["last_error"] = error
+                attempts = int(task.get("attempts", 0)) + 1
+                task["attempts"] = attempts
+                if attempts < MAX_TASK_RETRIES:
+                    tasks.insert(0, task)
+                else:
+                    state["failed_tasks"].append(
+                        {"params": params, "offset": offset, "error": error}
+                    )
+                db.execute(
+                    "UPDATE plans SET crawl_state = ? WHERE id = ?",
+                    (dump(state), plan_id),
+                )
+                db.commit()
+                break
+            except olx.MalformedResponse as exc:
+                error = str(exc)
+                state["errors"] += 1
+                state["last_error"] = error
+                state["failed_tasks"].append(
+                    {"params": params, "offset": offset, "error": error}
+                )
+                db.execute(
+                    "UPDATE plans SET crawl_state = ? WHERE id = ?",
+                    (dump(state), plan_id),
+                )
+                db.commit()
+                break
+
+            if progress is not None:
+                progress(
+                    step + 1,
+                    budget,
+                    f"page {step + 1}/{budget}: {len(tasks)} tasks left",
+                )
+
+        total_items = db.execute(
+            "SELECT COUNT(*) FROM plan_items WHERE plan_id = ?", (plan_id,)
+        ).fetchone()[0]
+        return {
+            "plan_id": plan_id,
+            "done": len(tasks) == 0,
+            "remaining_tasks": len(tasks),
+            "failed_tasks": len(state.get("failed_tasks", [])),
+            "requests": reqs_this_call,
+            "total_requests": state["requests"],
+            "added": added,
+            "updated": updated,
+            "skipped": skipped,
+            "new_offer_ids": new_offer_ids[:50],
+            "price_drops": price_drops[:20],
+            "items_in_plan": total_items,
+            "error": error,
+            "access": read_access(db),
+        }
